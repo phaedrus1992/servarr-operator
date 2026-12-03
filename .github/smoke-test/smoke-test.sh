@@ -330,6 +330,22 @@ session_id_from() {
        /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
+# Dump what the pod actually has, so a wrong-answer run is diagnosable from CI alone.
+dump_transmission_context() {
+  local pod
+  pod=$(kubectl get pods -l app.kubernetes.io/instance=media-transmission -o name 2>/dev/null | head -1)
+  [[ -n "$pod" ]] || return 0
+  echo "  --- media-transmission settings ---"
+  kubectl exec "$pod" -c transmission -- sh -c 'grep -E "rpc-(authentication|username|whitelist)" /config/settings.json' 2>&1 || true
+  echo "  --- media-transmission init logs ---"
+  kubectl logs "$pod" -c apply-settings 2>&1 | tail -5 || true
+  echo "  --- media-transmission cont-init logs ---"
+  kubectl logs "$pod" -c transmission 2>&1 | grep -E "custom-init|transmission-auth" | tail -8 || true
+  # Length only: the file holds the salted hash, and CI logs are public.
+  echo "  --- media-transmission credential file sizes ---"
+  kubectl exec "$pod" -c transmission -- sh -c 'wc -c < /run/secrets/admin/username; wc -c < /run/secrets/admin/password' 2>&1 || true
+}
+
 check_transmission_auth() {
   local lport=$1
 
@@ -347,15 +363,7 @@ check_transmission_auth() {
     if [[ -z "$session_id" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-transmission: FAIL (could not obtain a session ID with correct credentials)"
-        # Dump what the pod has, so a failing run is diagnosable from CI alone.
-        local pod
-        pod=$(kubectl get pods -l app.kubernetes.io/instance=media-transmission -o name 2>/dev/null | head -1)
-        if [[ -n "$pod" ]]; then
-          echo "  --- media-transmission settings ---"
-          kubectl exec "$pod" -c transmission -- sh -c 'grep -E "rpc-(authentication|username|whitelist)" /config/settings.json' 2>&1 || true
-          echo "  --- media-transmission init logs ---"
-          kubectl logs "$pod" -c apply-settings 2>&1 | tail -5 || true
-        fi
+        dump_transmission_context
         return 1
       fi
       sleep 10
@@ -387,6 +395,7 @@ check_transmission_auth() {
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
            "got no-creds=${status_no_auth} and correct-creds=${status_with_auth})"
+      dump_transmission_context
       return 1
     fi
     sleep 10
