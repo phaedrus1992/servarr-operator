@@ -32,3 +32,60 @@ fn strategy_type(deployment: &Deployment) -> Option<&str> {
         .type_
         .as_deref()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::must_recreate;
+    use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+    use std::collections::BTreeMap;
+
+    fn deployment(selector: &str, strategy: Option<&str>) -> Deployment {
+        Deployment {
+            spec: Some(DeploymentSpec {
+                selector: LabelSelector {
+                    match_labels: Some(BTreeMap::from([("app".to_string(), selector.to_string())])),
+                    ..Default::default()
+                },
+                strategy: strategy.map(|value| DeploymentStrategy {
+                    type_: Some(value.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn selector_change_needs_recreate() {
+        assert!(must_recreate(
+            &deployment("old", None),
+            &deployment("new", None)
+        ));
+    }
+
+    #[test]
+    fn recreate_strategy_needs_recreate() {
+        assert!(must_recreate(
+            &deployment("same", Some("RollingUpdate")),
+            &deployment("same", Some("Recreate"))
+        ));
+    }
+
+    #[test]
+    fn unchanged_recreate_does_not_need_recreate() {
+        assert!(!must_recreate(
+            &deployment("same", Some("Recreate")),
+            &deployment("same", Some("Recreate"))
+        ));
+    }
+
+    #[test]
+    fn rolling_update_does_not_need_recreate() {
+        assert!(!must_recreate(
+            &deployment("same", None),
+            &deployment("same", Some("RollingUpdate"))
+        ));
+    }
+}
