@@ -842,11 +842,10 @@ async fn cleanup_orphaned_children(
         // removed/renamed app must actually stop running, not linger unmanaged.
         let detach_failure = match servarr_resources::pvc::build_all(child, None) {
             Ok(plan) => {
-                let pvc_names: Vec<&str> = plan
-                    .claims
-                    .iter()
-                    .filter_map(|pvc| pvc.metadata.name.as_deref())
-                    .collect();
+                // `claim_names` also holds a protected claim whose creation is refused, so a
+                // refused config claim still detaches its ownerReference instead of being
+                // garbage-collected with the child (#820).
+                let pvc_names: Vec<&str> = plan.claim_names.iter().map(String::as_str).collect();
                 detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter()).await
             }
             Err(e) => {

@@ -133,3 +133,20 @@ fn existing_claim_skips_creation_and_resolution() {
     assert!(plan.blocked_config_volumes.is_empty());
     assert!(plan.protected_claims.is_empty());
 }
+
+#[test]
+fn a_refused_config_claim_is_still_named_for_orphan_cleanup() {
+    // Orphan cleanup detaches ownerReferences by name before it deletes a child. A refused
+    // claim must appear there, or the API server garbage-collects the config data (#820).
+    let app = app_with_volume(AppType::Cleanuparr, config_volume());
+
+    let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
+
+    assert_eq!(plan.blocked_config_volumes, vec!["config".to_string()]);
+    assert!(
+        plan.claim_names
+            .contains(&"media-cleanuparr-config".to_string()),
+        "claim_names must hold the refused claim: {:?}",
+        plan.claim_names
+    );
+}
