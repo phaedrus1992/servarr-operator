@@ -97,6 +97,9 @@ fn test_configmap_transmission_auth_script_keeps_secrets_out_of_argv() {
     assert!(!script.contains("CRED_PASS=$(cat"));
     assert!(script.contains("umask 077"));
     assert!(script.contains("trap cleanup EXIT"));
+    assert!(script.contains("> \"$TMP\" 2>/dev/null"));
+    assert!(script.contains("is mounted but password is not"));
+    assert!(script.contains("is mounted but username is not"));
 }
 
 #[test]

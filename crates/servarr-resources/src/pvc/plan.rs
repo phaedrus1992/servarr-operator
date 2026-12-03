@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 use crate::common;
 
-/// Apps that keep an embedded SQLite database in `/config` (#820).
+/// The apps #820 marks as protected: each keeps an embedded SQLite database in `/config`.
+/// Adding another app to this list is a policy change with its own ticket.
 const PROTECTED_CONFIG_APPS: [AppType; 3] =
     [AppType::Cleanuparr, AppType::Houndarr, AppType::Unpackerr];
 

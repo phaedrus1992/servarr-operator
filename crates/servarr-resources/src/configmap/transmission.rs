@@ -181,6 +181,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A partial credential mount is a broken projection, not a reason to stay silent.
+if [ -f /run/secrets/admin/username ] && [ ! -f /run/secrets/admin/password ]; then
+  echo "[transmission-auth] Error: username is mounted but password is not. Mount both files, or neither." >&2
+  exit 1
+fi
+if [ ! -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
+  echo "[transmission-auth] Error: password is mounted but username is not. Mount both files, or neither." >&2
+  exit 1
+fi
 if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
   echo "[transmission-auth] No admin credentials mounted, skipping"
   exit 0
@@ -194,12 +203,14 @@ fi
 echo "[transmission-auth] Setting admin credentials..."
 TMP=$(mktemp)
 # --rawfile keeps the values out of the argument list. The password file holds the
-# operator-derived salted hash, not the plaintext (#848).
+# operator-derived salted hash, not the plaintext (#848). jq can quote the operands in
+# its error, and this file holds the hash, so its message is not shown: the else branch
+# names the failure instead.
 if jq \
   --rawfile user /run/secrets/admin/username \
   --rawfile pass /run/secrets/admin/password \
   '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))' \
-  "$SETTINGS_FILE" > "$TMP"; then
+  "$SETTINGS_FILE" > "$TMP" 2>/dev/null; then
   cp "$TMP" "$SETTINGS_FILE"
   echo "[transmission-auth] Admin credentials set successfully."
 else
