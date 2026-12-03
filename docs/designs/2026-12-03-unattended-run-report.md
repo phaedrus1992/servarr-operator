@@ -38,6 +38,19 @@ Sprint bookkeeping:
 
 - #874 — the sprint composite.
 
+## CI
+
+PR #876 targets `release/1.x`. On its final head, every check passes except `smoke-test`. That
+job fails identically on the base commit (`2f559ae`): `media-transmission` never passes its
+startup probe (HTTP 403) and `ssh-bastion` never becomes Available. Both are pre-existing on
+the release line and are filed as #879. The Cleanuparr, Houndarr and Unpackerr apps that the
+base also failed now reach Ready, because the smoke cluster names its default class.
+
+`cargo deny` started failing mid-run on advisories published after the branch opened: tokio,
+url, rustls-webpki and webpki-root-certs are bumped to patched releases, and two unreachable
+advisories are recorded with reasons (#877). Two coverage floors were set from a macOS run and
+fail on Linux CI; the five files are re-floored at the Linux measurement (#878).
+
 ## Work not done
 
 | Issue | State | Why |
