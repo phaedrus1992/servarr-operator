@@ -168,3 +168,126 @@ async fn advise_migration(
     )
     .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+    use servarr_crds::{AppType, PvcVolume, PersistenceSpec, ServarrApp, ServarrAppSpec};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn protected_app() -> ServarrApp {
+        let mut app = ServarrApp {
+            metadata: ObjectMeta {
+                name: Some("media-cleanuparr".into()),
+                namespace: Some("media".into()),
+                uid: Some("uid-820".into()),
+                ..Default::default()
+            },
+            spec: ServarrAppSpec {
+                app: AppType::Cleanuparr,
+                ..Default::default()
+            },
+            status: None,
+        };
+        app.spec.persistence = Some(PersistenceSpec {
+            volumes: vec![PvcVolume {
+                name: "config".into(),
+                mount_path: "/config".into(),
+                size: "1Gi".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        app
+    }
+
+    fn obj_ref() -> ObjectReference {
+        ObjectReference {
+            kind: Some("ServarrApp".into()),
+            name: Some("media-cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("app-uid-1".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_a_protected_config_claim_with_no_class() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = Recorder::new(
+            client.clone(),
+            kube::runtime::events::Reporter {
+                controller: "test-controller".into(),
+                instance: None,
+            },
+        );
+        let app = protected_app();
+        let plan = servarr_resources::pvc::build_all(&app, None).expect("plan");
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: "2026-01-01T00:00:00Z",
+        })
+        .await
+        .expect("apply")
+        .expect("condition");
+
+        assert_eq!(condition.reason, "StorageClassRequired");
+        assert_eq!(condition.status, "False");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reports_a_missing_storage_class_and_creates_nothing() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = Recorder::new(
+            client.clone(),
+            kube::runtime::events::Reporter {
+                controller: "test-controller".into(),
+                instance: None,
+            },
+        );
+        let app = protected_app();
+        let plan = servarr_resources::pvc::build_all(&app, Some("gone-class")).expect("plan");
+
+        Mock::given(method("GET"))
+            .and(path("/apis/storage.k8s.io/v1/storageclasses/gone-class"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "kind": "Status",
+                "apiVersion": "v1",
+                "status": "Failure",
+                "reason": "NotFound",
+                "code": 404
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: "2026-01-01T00:00:00Z",
+        })
+        .await
+        .expect("apply")
+        .expect("condition");
+
+        assert_eq!(condition.reason, "StorageClassNotFound");
+    }
+}
