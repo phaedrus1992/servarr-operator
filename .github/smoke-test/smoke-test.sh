@@ -318,13 +318,12 @@ fi
 
 # --- Transmission: session-set enables RPC auth.
 #
-# Transmission answers a request with no X-Transmission-Session-Id in one of
-# two orders. When the RPC is serving without auth, it returns 409 plus the
-# session ID. When auth is enforced, it returns 401 first. Ask both ways, then
-# prove auth with the session ID:
-#   1. Get a session ID: a bare request, then a credentialed one.
-#   2. Request with session ID, no credentials → 401.
-#   3. Request with session ID + credentials   → 200.
+# Transmission answers a request with no X-Transmission-Session-Id with 409 and
+# that header, before it checks credentials. Get the session ID with the admin
+# credentials, then prove auth with it:
+#   1. Request with credentials, no session ID → 409 + X-Transmission-Session-Id
+#   2. Request with session ID, no credentials → 401
+#   3. Request with session ID + credentials   → 200
 #
 # Retry up to 60s because auth is applied by a custom-cont-init.d script that
 # runs during container startup. ---
@@ -338,28 +337,18 @@ check_transmission_auth() {
 
   local deadline=$(( $(date +%s) + 60 ))
   while true; do
-    # Step 1: get a session ID. Try without credentials first (409 when the RPC
-    # is serving without auth), then with credentials (409 when auth is enforced).
-    local challenge status_bare session_id
+    # Step 1: get the session ID with the admin credentials.
+    local challenge session_id
     challenge=$(curl -si --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
+      -u "${ADMIN_USER}:${ADMIN_PASS}" \
       -d '{"method":"session-get"}' 2>/dev/null || true)
-    status_bare=$(printf '%s\n' "$challenge" | awk 'NR==1{print $2}')
     session_id=$(printf '%s\n' "$challenge" | session_id_from)
-    if [[ -z "$session_id" ]]; then
-      challenge=$(curl -si --max-time 10 \
-        -X POST "http://localhost:${lport}/transmission/rpc" \
-        -H 'Content-Type: application/json' \
-        -u "${ADMIN_USER}:${ADMIN_PASS}" \
-        -d '{"method":"session-get"}' 2>/dev/null || true)
-      session_id=$(printf '%s\n' "$challenge" | session_id_from)
-    fi
 
     if [[ -z "$session_id" ]]; then
-      # Auth not yet enforced (or Transmission not yet ready)
       if [[ $(date +%s) -ge $deadline ]]; then
-        echo "  media-transmission: FAIL (no session ID; bare request returned ${status_bare:-no answer})"
+        echo "  media-transmission: FAIL (could not obtain a session ID with correct credentials)"
         if [[ -n "${PF_POD:-}" ]]; then
           echo "  media-transmission: pod/${PF_POD} settings:"
           kubectl exec "pod/${PF_POD}" -c transmission -- \
