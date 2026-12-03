@@ -71,15 +71,25 @@ fn arb_pvc() -> impl Strategy<Value = PvcVolume> {
         arb_string(),
         arb_string(),
         arb_opt_string(),
+        any::<bool>(),
     )
         .prop_map(
-            |(name, mount_path, access_mode, size, storage_class, existing_claim_name)| PvcVolume {
+            |(
                 name,
                 mount_path,
                 access_mode,
                 size,
                 storage_class,
                 existing_claim_name,
+                allow_cluster_default,
+            )| PvcVolume {
+                name,
+                mount_path,
+                access_mode,
+                size,
+                storage_class,
+                existing_claim_name,
+                allow_cluster_default,
             },
         )
 }
