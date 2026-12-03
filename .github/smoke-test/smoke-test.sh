@@ -341,6 +341,10 @@ dump_transmission_context() {
   kubectl logs "$pod" -c apply-settings 2>&1 | tail -5 || true
   echo "  --- media-transmission cont-init logs ---"
   kubectl logs "$pod" -c transmission 2>&1 | grep -E "custom-init|transmission-auth" | tail -8 || true
+  echo "  --- media-transmission daemon logs ---"
+  kubectl logs "$pod" -c transmission 2>&1 | grep -E "rpc-server|Loading settings" | head -8 || true
+  echo "  --- media-transmission settings mtime vs container start ---"
+  kubectl exec "$pod" -c transmission -- sh -c 'date -u +"file:   %Y-%m-%dT%H:%M:%SZ" -r /config/settings.json; date -u +"now:    %Y-%m-%dT%H:%M:%SZ"' 2>&1 || true
   # Length only: the file holds the salted hash, and CI logs are public.
   echo "  --- media-transmission credential file sizes ---"
   kubectl exec "$pod" -c transmission -- sh -c 'wc -c < /run/secrets/admin/username; wc -c < /run/secrets/admin/password' 2>&1 || true
