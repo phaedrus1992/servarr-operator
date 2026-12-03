@@ -318,37 +318,56 @@ fi
 
 # --- Transmission: session-set enables RPC auth.
 #
-# Transmission 4.x with auth enabled checks credentials BEFORE the CSRF
-# session-ID.  The verification sequence is:
-#   1. Bare request (no creds, no session ID)  → 401 (auth enforced immediately)
-#   2. Request WITH credentials, no session ID → 409 + X-Transmission-Session-Id
-#   3. Request with session ID, no credentials → 401
-#   4. Request with session ID + credentials   → 200
+# Transmission answers a request with no X-Transmission-Session-Id in one of
+# two orders. When the RPC is serving without auth, it returns 409 plus the
+# session ID. When auth is enforced, it returns 401 first. Ask both ways, then
+# prove auth with the session ID:
+#   1. Get a session ID: a bare request, then a credentialed one.
+#   2. Request with session ID, no credentials → 401.
+#   3. Request with session ID + credentials   → 200.
 #
-# We verify both directions: unauthenticated returns 401, authenticated returns 200.
 # Retry up to 60s because auth is applied by a custom-cont-init.d script that
 # runs during container startup. ---
+session_id_from() {
+  awk 'BEGIN { IGNORECASE = 1 }
+       /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
+}
+
 check_transmission_auth() {
   local lport=$1
 
   local deadline=$(( $(date +%s) + 60 ))
   while true; do
-    # Step 1: verify unauthenticated request returns 401 (auth check is first in Tx 4.x).
-    local status_no_creds
-    status_no_creds=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
+    # Step 1: get a session ID. Try without credentials first (409 when the RPC
+    # is serving without auth), then with credentials (409 when auth is enforced).
+    local challenge status_bare session_id
+    challenge=$(curl -si --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
-      -d '{"method":"session-get"}' 2>/dev/null || echo "000")
+      -d '{"method":"session-get"}' 2>/dev/null || true)
+    status_bare=$(printf '%s\n' "$challenge" | awk 'NR==1{print $2}')
+    session_id=$(printf '%s\n' "$challenge" | session_id_from)
+    if [[ -z "$session_id" ]]; then
+      challenge=$(curl -si --max-time 10 \
+        -X POST "http://localhost:${lport}/transmission/rpc" \
+        -H 'Content-Type: application/json' \
+        -u "${ADMIN_USER}:${ADMIN_PASS}" \
+        -d '{"method":"session-get"}' 2>/dev/null || true)
+      session_id=$(printf '%s\n' "$challenge" | session_id_from)
+    fi
 
-    if [[ "$status_no_creds" != "401" ]]; then
+    if [[ -z "$session_id" ]]; then
       # Auth not yet enforced (or Transmission not yet ready)
       if [[ $(date +%s) -ge $deadline ]]; then
-        echo "  media-transmission: FAIL (expected bare request to return 401, got ${status_no_creds})"
+        echo "  media-transmission: FAIL (no session ID; bare request returned ${status_bare:-no answer})"
         if [[ -n "${PF_POD:-}" ]]; then
           echo "  media-transmission: pod/${PF_POD} settings:"
           kubectl exec "pod/${PF_POD}" -c transmission -- \
             sh -c 'grep -E "rpc-(authentication-required|username)" /config/settings.json' 2>&1 |
             sed 's/^/    /'
+          echo "  media-transmission: pod/${PF_POD} startup logs:"
+          kubectl logs "pod/${PF_POD}" -c transmission --tail=40 2>&1 |
+            grep -Ei "custom-init|transmission-auth|Loading settings|Whitelist" | sed 's/^/    /'
         fi
         return 1
       fi
@@ -356,28 +375,7 @@ check_transmission_auth() {
       continue
     fi
 
-    # Step 2: get the session ID using correct credentials.
-    # Transmission 4.x requires credentials before it will hand out a session ID.
-    local session_id
-    session_id=$(curl -si --max-time 10 \
-      -X POST "http://localhost:${lport}/transmission/rpc" \
-      -H 'Content-Type: application/json' \
-      -u "${ADMIN_USER}:${ADMIN_PASS}" \
-      -d '{"method":"session-get"}' 2>/dev/null |
-      awk '
-      BEGIN { IGNORECASE = 1 }
-      /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }')
-
-    if [[ -z "$session_id" ]]; then
-      if [[ $(date +%s) -ge $deadline ]]; then
-        echo "  media-transmission: FAIL (could not obtain session ID with correct credentials)"
-        return 1
-      fi
-      sleep 10
-      continue
-    fi
-
-    # Step 3: with session ID but no credentials → 401
+    # Step 2: with session ID but no credentials → 401
     local status_no_auth
     status_no_auth=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
@@ -385,7 +383,7 @@ check_transmission_auth() {
       -H "X-Transmission-Session-Id: ${session_id}" \
       -d '{"method":"session-get"}' 2>/dev/null || echo "000")
 
-    # Step 4: with session ID + correct credentials → 200
+    # Step 3: with session ID + correct credentials → 200
     local status_with_auth
     status_with_auth=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
@@ -395,7 +393,7 @@ check_transmission_auth() {
       -d '{"method":"session-get"}' 2>/dev/null || echo "000")
 
     if [[ "$status_no_auth" == "401" && "$status_with_auth" == "200" ]]; then
-      echo "  media-transmission: OK (auth enforced: bare=401, no-creds=401, correct-creds=200)"
+      echo "  media-transmission: OK (auth enforced: no-creds=401, correct-creds=200)"
       return 0
     fi
 
