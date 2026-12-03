@@ -62,6 +62,7 @@ fn test_configmap_transmission_settings_script_uses_private_temp_files() {
     let script = script_of(&make_transmission_app());
 
     assert!(script.contains("umask 077"));
+    assert!(script.contains("only one admin credential file is mounted"));
     assert!(script.contains("trap cleanup EXIT"));
     assert!(script.contains(r#"rtrimstr("\n")"#));
 }

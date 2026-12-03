@@ -72,6 +72,9 @@ fi
 # init-transmission-config that occurs when using the FILE__ env var mechanism.
 AUTH_FILE=$(mktemp)
 echo '{{}}' > "$AUTH_FILE"
+if [ -f /run/secrets/admin/username ] != [ -f /run/secrets/admin/password ]; then
+  echo "Warning: only one admin credential file is mounted, so authentication is not configured" >&2
+fi
 if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
   echo "Injecting admin credentials into settings..."
   # --rawfile keeps the values out of the argument list. The password file holds the
@@ -89,11 +92,12 @@ fi
 # different uid, then copy back to settings.json (owner-writable).
 echo "Applying settings overrides..."
 TMP=$(mktemp)
-if jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
+if jq_err=$(jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>&1); then
     cp "$TMP" "$SETTINGS_FILE" 2>/dev/null \
         || echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
 else
-    echo "Warning: could not read settings.json (check file ownership on adopted PVC), skipping merge"
+    echo "Warning: settings merge failed: $jq_err" >&2
+    echo "Warning: check settings.json ownership on an adopted PVC, and that settings-override.json is valid JSON"
 fi
 rm -f "$TMP" "$AUTH_FILE"
 
