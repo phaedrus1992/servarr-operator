@@ -22,8 +22,12 @@ fn make_transmission_app() -> ServarrApp {
 }
 
 fn script_of(app: &ServarrApp) -> String {
+    script_key_of(app, "apply-settings.sh")
+}
+
+fn script_key_of(app: &ServarrApp, key: &str) -> String {
     let cm = servarr_resources::configmap::build(app).expect("transmission configmap");
-    cm.data.expect("configmap data")["apply-settings.sh"].clone()
+    cm.data.expect("configmap data")[key].clone()
 }
 
 #[test]
@@ -62,9 +66,37 @@ fn test_configmap_transmission_settings_script_uses_private_temp_files() {
     let script = script_of(&make_transmission_app());
 
     assert!(script.contains("umask 077"));
-    assert!(script.contains("only one admin credential file is mounted"));
     assert!(script.contains("trap cleanup EXIT"));
     assert!(script.contains(r#"rtrimstr("\n")"#));
+    // jq quotes the operands in its error text, and one of them holds the hash.
+    assert!(!script.contains("$jq_err"));
+    assert!(script.contains("settings-override.json is not valid JSON"));
+}
+
+#[test]
+fn test_configmap_transmission_settings_script_fails_closed_on_a_partial_mount() {
+    // A half-mounted credential pair cannot be a legitimate state, so the script stops
+    // instead of serving RPC without authentication.
+    let script = script_of(&make_transmission_app());
+
+    assert!(script.contains("is mounted but /run/secrets/admin/password is not"));
+    assert!(script.contains("is mounted but /run/secrets/admin/username is not"));
+    assert!(script.contains("Mount both files, or neither."));
+}
+
+#[test]
+fn test_configmap_transmission_auth_script_keeps_secrets_out_of_argv() {
+    // #848: the second init script injects the same salted hash, so it gets the same
+    // treatment as apply-settings.sh.
+    let script = script_key_of(&make_transmission_app(), "99-transmission-auth.sh");
+
+    assert!(script.contains("--rawfile user /run/secrets/admin/username"));
+    assert!(script.contains("--rawfile pass /run/secrets/admin/password"));
+    assert!(!script.contains("--arg user"));
+    assert!(!script.contains("--arg pass"));
+    assert!(!script.contains("CRED_PASS=$(cat"));
+    assert!(script.contains("umask 077"));
+    assert!(script.contains("trap cleanup EXIT"));
 }
 
 #[test]
