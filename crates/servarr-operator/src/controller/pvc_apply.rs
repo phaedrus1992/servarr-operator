@@ -42,12 +42,10 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
         now,
     } = request;
 
-    // A refused volume is reported only when its claim is still missing. A claim that already
-    // exists keeps working, so dropping the operator default must not report a healthy app as
-    // broken. Each claim is independent: a missing downloads claim must not hide behind a
-    // config one, and a refused config claim must not stop the others.
+    // Each claim is independent: a missing downloads claim must not hide behind a config one,
+    // and a refused config claim must not stop the others.
     let mut validated: Vec<String> = Vec::new();
-    let mut drift: Option<Condition> = None;
+    let mut claim_problem: Option<Condition> = None;
 
     let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), ns);
     let sc_api = Api::<StorageClass>::all(client.clone());
@@ -68,7 +66,7 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                 if let Some(condition) =
                     advise_migration(&plan, pvc_name, &existing, recorder, obj_ref, now).await
                 {
-                    drift = Some(condition);
+                    claim_problem = Some(condition);
                 }
             }
             Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
@@ -87,7 +85,7 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                     match check_class(&sc_api, &class, now).await? {
                         ClassCheck::Present => {}
                         ClassCheck::Missing(condition) => {
-                            drift.get_or_insert(condition);
+                            claim_problem.get_or_insert(condition);
                             continue;
                         }
                         // The default namespaced install has no cluster-scoped RBAC for
@@ -95,7 +93,7 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                         // leaves it Pending, which is recoverable, while skipping it breaks
                         // the app outright (#820).
                         ClassCheck::Unreadable(condition) => {
-                            drift.get_or_insert(condition);
+                            claim_problem.get_or_insert(condition);
                         }
                     }
                     validated.push(class);
@@ -109,6 +107,9 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
         }
     }
 
+    // A refused volume is reported only when its claim is still missing. A claim that already
+    // exists keeps working, so dropping the operator default must not report a healthy app as
+    // broken.
     let mut missing: Vec<&str> = Vec::new();
     for (volume, claim) in &plan.blocked_config_claims {
         match pvc_api.get(claim).await {
@@ -132,7 +133,7 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
             now,
         ))
     };
-    Ok(problem.or(drift))
+    Ok(problem.or(claim_problem))
 }
 
 /// What a StorageClass read told us.
