@@ -74,19 +74,22 @@ proptest! {
     fn every_volume_is_accounted_for(
         app_type in protected_app_type(),
         volumes in prop::collection::vec(
-            ("[a-z][a-z0-9-]{0,8}", "/[a-z]{1,6}", prop::option::of("[a-z][a-z0-9-]{0,10}")),
+            ("[a-z][a-z0-9-]{0,8}", prop::option::of("[a-z][a-z0-9-]{0,10}")),
             0..5,
         ),
         operator_default in prop::option::of("[a-z][a-z0-9-]{0,10}"),
     ) {
         // Duplicate names would make the assertion ambiguous; keep the generated set unique.
+        // Both the name and the mount path must be unique; the validator rejects a
+        // collision, and this property is about the resolution, not the validator.
         let mut seen = std::collections::HashSet::new();
         let vols: Vec<PvcVolume> = volumes
             .into_iter()
-            .filter(|(name, _, _)| seen.insert(name.clone()))
-            .map(|(name, mount_path, storage_class)| PvcVolume {
+            .enumerate()
+            .filter(|(_, (name, _))| seen.insert(name.clone()))
+            .map(|(index, (name, storage_class))| PvcVolume {
                 name,
-                mount_path,
+                mount_path: format!("/m{index}"),
                 storage_class: storage_class.unwrap_or_default(),
                 ..Default::default()
             })

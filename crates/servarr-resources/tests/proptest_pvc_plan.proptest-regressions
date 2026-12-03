@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 9924889a123fd28595f8bd688ba2aa6710b4cc2519c9e9602b6bee05c4614970 # shrinks to app_type = Cleanuparr, volumes = [], operator_default = None
 cc d84494bd7ac4094a38ff9facc19091df825556182208ce2688798ac71c1f3910 # shrinks to app_type = Cleanuparr, name = "a", mount = "/a", class = "a", allow_cluster_default = false, operator_default = None
+cc 62a6d07bd3cea6603d50f9c125111a10417aea8a460460e1cd670975e98cc396 # shrinks to app_type = Cleanuparr, volumes = [("a", "/b", None), ("aa", "/b", None)], operator_default = None
