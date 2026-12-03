@@ -840,9 +840,10 @@ async fn cleanup_orphaned_children(
         // cleanup. Everything *else* the child owns (Deployment, Service, Secrets,
         // NetworkPolicy, routes) should still be torn down normally -- a
         // removed/renamed app must actually stop running, not linger unmanaged.
-        let detach_failure = match servarr_resources::pvc::build_all(child) {
-            Ok(pvcs) => {
-                let pvc_names: Vec<&str> = pvcs
+        let detach_failure = match servarr_resources::pvc::build_all(child, None) {
+            Ok(plan) => {
+                let pvc_names: Vec<&str> = plan
+                    .claims
                     .iter()
                     .filter_map(|pvc| pvc.metadata.name.as_deref())
                     .collect();
@@ -1067,6 +1068,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         })
     }
 

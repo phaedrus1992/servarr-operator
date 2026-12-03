@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Secret, Service};
+use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
@@ -34,6 +34,7 @@ use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use download_health::check_download_client_health;
 mod health_throttle;
+mod pvc_apply;
 mod rpc_password;
 mod transmission_access;
 use health_throttle::{
@@ -724,24 +725,36 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .await
         .map_err(Error::Kube)?;
 
-    // Build and apply PVCs (get-or-create to avoid mutating immutable fields)
-    let pvcs = servarr_resources::pvc::build_all(&app).map_err(Error::AppDefaults)?;
-    let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &ns);
-    for pvc in &pvcs {
-        let pvc_name = pvc.metadata.name.as_deref().unwrap_or("unknown");
-        match pvc_api.get(pvc_name).await {
-            Ok(_) => {
-                // PVC exists, don't modify (immutable fields)
-            }
-            Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
-                pvc_api
-                    .patch(pvc_name, &pp, &Patch::Apply(pvc))
-                    .await
-                    .map_err(Error::Kube)?;
-            }
-            Err(e) => return Err(Error::Kube(e)),
-        }
-    }
+    // Build and apply PVCs (get-or-create to avoid mutating immutable fields). A protected
+    // config volume with no resolvable StorageClass is refused with a Condition instead of
+    // landing on the cluster default (#820).
+    let pvc_plan =
+        servarr_resources::pvc::build_all(&app, ctx.default_config_storage_class.as_deref())
+            .map_err(Error::AppDefaults)?;
+    let has_protected_config = !pvc_plan.protected_claims.is_empty();
+    let config_storage_problem = pvc_apply::apply(pvc_apply::PvcApplyRequest {
+        client,
+        ns: &ns,
+        plan: pvc_plan,
+        recorder: &recorder,
+        obj_ref: &obj_ref,
+        now: &chrono_now(),
+    })
+    .await?;
+    // Only reported for apps that own a protected config claim (#820); every other app keeps
+    // its status free of a condition that cannot fail.
+    let config_storage_condition = if has_protected_config {
+        Some(config_storage_problem.unwrap_or_else(|| {
+            Condition::ok(
+                condition_types::CONFIG_STORAGE_READY,
+                "Configured",
+                TenantSafeMessage::new("Protected config claim has a resolved StorageClass"),
+                &chrono_now(),
+            )
+        }))
+    } else {
+        None
+    };
 
     // Build and apply NetworkPolicy.
     // Enabled when: network_policy_config is set (takes precedence), or the
@@ -1216,6 +1229,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             download_data: download_data_condition,
+            config_storage: config_storage_condition,
         },
         backup_status,
     )
@@ -2075,6 +2089,9 @@ struct StatusConditions {
     /// Download-client data health (only set for Transmission apps with health checking
     /// enabled — see [`check_download_client_health`]).
     download_data: Option<Condition>,
+    /// Config-claim storage resolution (only set for apps with a protected config claim,
+    /// #820).
+    config_storage: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2136,6 +2153,7 @@ async fn update_status(
         houndarr_sync: houndarr_sync_condition,
         restore: restore_condition,
         download_data: download_data_condition,
+        config_storage: config_storage_condition,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2187,6 +2205,11 @@ async fn update_status(
         TenantSafeMessage::new("Service applied"),
         &now,
     ));
+
+    // ConfigStorageReady — only for apps that own a protected config claim (#820).
+    if let Some(cond) = config_storage_condition {
+        status.set_condition(cond);
+    }
 
     // Progressing is false now (reconcile completed)
     status.set_condition(Condition::fail(
@@ -7006,6 +7029,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         }
     }
 
@@ -7111,6 +7135,7 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
+                config_storage: None,
             },
             None,
         )
@@ -7192,6 +7217,7 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
+                config_storage: None,
             },
             None,
         )
