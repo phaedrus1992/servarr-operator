@@ -731,14 +731,16 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     let pvc_plan =
         servarr_resources::pvc::build_all(&app, ctx.default_config_storage_class.as_deref())
             .map_err(Error::AppDefaults)?;
-    let has_protected_config = !pvc_plan.protected_claims.is_empty();
+    let has_protected_config =
+        !pvc_plan.blocked_config_volumes.is_empty() || !pvc_plan.protected_claims.is_empty();
+    let pvc_now = chrono_now();
     let config_storage_problem = pvc_apply::apply(pvc_apply::PvcApplyRequest {
         client,
         ns: &ns,
         plan: pvc_plan,
         recorder: &recorder,
         obj_ref: &obj_ref,
-        now: &chrono_now(),
+        now: &pvc_now,
     })
     .await?;
     // Only reported for apps that own a protected config claim (#820); every other app keeps
@@ -749,7 +751,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
                 condition_types::CONFIG_STORAGE_READY,
                 "Configured",
                 TenantSafeMessage::new("Protected config claim has a resolved StorageClass"),
-                &chrono_now(),
+                &pvc_now,
             )
         }))
     } else {

@@ -41,8 +41,12 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
         now,
     } = request;
 
-    if !plan.blocked_config_volumes.is_empty() {
-        return Ok(Some(Condition::fail(
+    // A refused volume is reported, but it does not stop the claims that do resolve: each
+    // claim is independent, and a missing downloads claim must not hide behind a config one.
+    let mut problem = if plan.blocked_config_volumes.is_empty() {
+        None
+    } else {
+        Some(Condition::fail(
             CONFIG_STORAGE_READY,
             "StorageClassRequired",
             TenantSafeMessage::new(format!(
@@ -52,22 +56,39 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                 plan.blocked_config_volumes.join(", ")
             )),
             now,
-        )));
-    }
-
-    if let Some(condition) = validate_classes(client, &plan, now).await? {
-        return Ok(Some(condition));
-    }
+        ))
+    };
 
     let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), ns);
+    let sc_api = Api::<StorageClass>::all(client.clone());
     let pp = PatchParams::apply("servarr-operator").force();
+    let mut validated: Vec<String> = Vec::new();
     for pvc in &plan.claims {
-        let pvc_name = pvc.metadata.name.as_deref().unwrap_or("unknown");
+        let Some(pvc_name) = pvc.metadata.name.as_deref() else {
+            return Err(Error::AppDefaults(format!(
+                "PVC built without a name in namespace {ns}"
+            )));
+        };
         match pvc_api.get(pvc_name).await {
             Ok(existing) => {
                 advise_migration(&plan, pvc_name, &existing, recorder, obj_ref).await;
             }
             Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
+                // Only a claim about to be created needs its class to exist. An existing,
+                // bound claim keeps working even if its class was deleted.
+                let class = pvc
+                    .spec
+                    .as_ref()
+                    .and_then(|spec| spec.storage_class_name.clone());
+                if let Some(class) = class
+                    && !validated.contains(&class)
+                {
+                    if let Some(condition) = check_class(&sc_api, &class, now).await? {
+                        problem.get_or_insert(condition);
+                        continue;
+                    }
+                    validated.push(class);
+                }
                 pvc_api
                     .patch(pvc_name, &pp, &Patch::Apply(pvc))
                     .await
@@ -76,55 +97,40 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
             Err(e) => return Err(Error::Kube(e)),
         }
     }
-    Ok(None)
+    Ok(problem)
 }
 
-/// Check every named class exists before a claim is created with it.
+/// Check one named StorageClass exists.
 ///
 /// Returns `Err(Error::Kube)` only for an unexpected get; a missing class and a permission
 /// denial both become a Condition, because neither is an operator bug.
-async fn validate_classes(
-    client: &Client,
-    plan: &servarr_resources::pvc::PvcPlan,
+async fn check_class(
+    sc_api: &Api<StorageClass>,
+    name: &str,
     now: &str,
 ) -> Result<Option<Condition>, Error> {
-    let sc_api = Api::<StorageClass>::all(client.clone());
-    let mut names: Vec<&str> = plan
-        .protected_claims
-        .iter()
-        .filter_map(|(_, class)| class.as_deref())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        match sc_api.get(name).await {
-            Ok(_) => {}
-            Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
-                return Ok(Some(Condition::fail(
-                    CONFIG_STORAGE_READY,
-                    "StorageClassNotFound",
-                    TenantSafeMessage::new(format!(
-                        "StorageClass '{name}' does not exist. Create it, or correct \
-                         DEFAULT_CONFIG_STORAGE_CLASS."
-                    )),
-                    now,
-                )));
-            }
-            Err(e) if servarr_api::k8s::is_kube_permission_denied(&e) => {
-                return Ok(Some(Condition::unknown(
-                    CONFIG_STORAGE_READY,
-                    "StorageClassCheckFailed",
-                    TenantSafeMessage::new(format!(
-                        "Cannot read StorageClass '{name}' (permission denied). The operator \
-                         needs cluster-scoped get on storageclasses."
-                    )),
-                    now,
-                )));
-            }
-            Err(e) => return Err(Error::Kube(e)),
-        }
+    match sc_api.get(name).await {
+        Ok(_) => Ok(None),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => Ok(Some(Condition::fail(
+            CONFIG_STORAGE_READY,
+            "StorageClassNotFound",
+            TenantSafeMessage::new(format!(
+                "StorageClass '{name}' does not exist. Create it, or correct \
+                 DEFAULT_CONFIG_STORAGE_CLASS."
+            )),
+            now,
+        ))),
+        Err(e) if servarr_api::k8s::is_kube_permission_denied(&e) => Ok(Some(Condition::unknown(
+            CONFIG_STORAGE_READY,
+            "StorageClassCheckFailed",
+            TenantSafeMessage::new(format!(
+                "Cannot read StorageClass '{name}' (permission denied). The operator \
+                 needs cluster-scoped get on storageclasses."
+            )),
+            now,
+        ))),
+        Err(e) => Err(Error::Kube(e)),
     }
-    Ok(None)
 }
 
 /// Publish a one-line advisory when a protected claim already exists on a different class.
@@ -274,6 +280,7 @@ mod tests {
         );
         let app = protected_app();
         let plan = servarr_resources::pvc::build_all(&app, None).expect("plan");
+        mount_other_claims(&server).await;
 
         let condition = apply(PvcApplyRequest {
             client: &client,
@@ -289,7 +296,17 @@ mod tests {
 
         assert_eq!(condition.reason, "StorageClassRequired");
         assert_eq!(condition.status, "False");
-        assert!(server.received_requests().await.unwrap().is_empty());
+        let seen: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.url.path().to_string())
+            .collect();
+        assert!(
+            !seen.iter().any(|p| p.contains("media-cleanuparr-config")),
+            "the refused claim must not be created: {seen:?}"
+        );
     }
 
     #[tokio::test]
@@ -305,6 +322,7 @@ mod tests {
         );
         let app = protected_app();
         let plan = servarr_resources::pvc::build_all(&app, Some("gone-class")).expect("plan");
+        mount_other_claims(&server).await;
 
         Mock::given(method("GET"))
             .and(path("/apis/storage.k8s.io/v1/storageclasses/gone-class"))
@@ -571,5 +589,138 @@ mod tests {
 
         assert_eq!(condition.reason, "StorageClassCheckFailed");
         assert_eq!(condition.status, "Unknown");
+    }
+
+    #[tokio::test]
+    async fn a_blocked_config_claim_does_not_stop_the_other_claims() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        // No operator default and no opt-in: the config claim is refused.
+        let plan = servarr_resources::pvc::build_all(&protected_app(), None).expect("plan");
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-downloads",
+                    "namespace": "media"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply")
+        .expect("condition");
+
+        assert_eq!(condition.reason, "StorageClassRequired");
+        let seen: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url.path()))
+            .collect();
+        assert!(
+            seen.iter()
+                .any(|r| r.starts_with("PATCH ") && r.contains("media-cleanuparr-downloads")),
+            "the resolvable claim must still be created: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|r| r.contains("media-cleanuparr-config")),
+            "the refused claim must not be created: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_existing_claim_survives_a_deleted_storage_class() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        let plan =
+            servarr_resources::pvc::build_all(&protected_app(), Some("gone-class")).expect("plan");
+
+        // The config claim already exists, so its class is never read.
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-config",
+                    "namespace": "media"
+                },
+                "spec": {"storageClassName": "gone-class"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-downloads",
+                    "namespace": "media"
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/apis/events.k8s.io/v1/namespaces/media/events"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "events.k8s.io/v1",
+                "kind": "Event",
+                "metadata": {"name": "advisory", "namespace": "media"}
+            })))
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply");
+
+        assert!(
+            condition.is_none(),
+            "an existing bound claim must not report a missing class"
+        );
     }
 }
