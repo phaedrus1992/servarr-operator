@@ -69,3 +69,4 @@ crates/servarr-resources/src/secret.rs 98
 crates/servarr-resources/src/service.rs 95
 crates/servarr-resources/src/tcproute.rs 94
 crates/servarr-operator/src/controller/pvc_apply.rs 85
+crates/servarr-operator/src/controller/download_health.rs 78
