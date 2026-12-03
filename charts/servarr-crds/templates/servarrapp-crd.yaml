@@ -798,6 +798,17 @@ spec:
                         accessMode:
                           default: ReadWriteOnce
                           type: string
+                        allowClusterDefault:
+                          default: false
+                          description: |-
+                            Opt a protected config volume into the cluster's default StorageClass.
+
+                            Protected config volumes (the `config` volume of an app with an embedded database:
+                            Cleanuparr, Houndarr, Unpackerr) refuse to create a claim when no storage class can be
+                            resolved, because an NFS-backed or unknown default breaks SQLite locking (#820). Set
+                            this to true to accept the cluster default on purpose. It has no effect on any other
+                            volume, which keeps the historical cluster-default meaning.
+                          type: boolean
                         existingClaimName:
                           description: |-
                             Name of a pre-existing PVC to use instead of creating one.
