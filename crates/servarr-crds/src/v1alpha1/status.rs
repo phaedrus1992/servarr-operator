@@ -63,6 +63,9 @@ pub mod condition_types {
     pub const NETWORK_POLICY_READY: &str = "NetworkPolicyReady";
     pub const ROUTE_READY: &str = "RouteReady";
     pub const PVC_READY: &str = "PvcReady";
+    /// Config-claim storage resolution for apps with an embedded database (#820).
+    /// True = every protected config claim has a resolved StorageClass.
+    pub const CONFIG_STORAGE_READY: &str = "ConfigStorageReady";
     pub const PROGRESSING: &str = "Progressing";
     pub const DEGRADED: &str = "Degraded";
     pub const APP_HEALTHY: &str = "AppHealthy";
