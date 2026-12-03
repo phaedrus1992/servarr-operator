@@ -9,9 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] - ReleaseDate
 
-### Changed
+### Added
 
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
+- Add `defaultConfigStorageClass` and the `PvcVolume.allowClusterDefault` field. A protected config claim for Cleanuparr, Houndarr or Unpackerr now resolves its StorageClass explicitly, and the ServarrApp reports a `ConfigStorageReady` condition when it cannot (#820).
+
+### Changed
+
+- Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
+- Publish a `ConfigStorageMigrationAdvisory` Warning Event when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
+
+### Security
+
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed (#848).
 
 ### Fixed
 
