@@ -51,7 +51,13 @@ fn main() {
 
     for (name, cfg) in &apps {
         let probe_path = cfg.probe_path.as_deref().unwrap_or("/");
-        let probe_type = cfg.probe_type.as_deref().unwrap_or("http");
+        let probe_type = match cfg.probe_type.as_deref() {
+            None | Some("http") => "http",
+            Some("tcp") => "tcp",
+            Some(other) => panic!(
+                "image-defaults.toml: [{name}] probe_type = {other:?} is not \"http\" or \"tcp\""
+            ),
+        };
         code.push_str(&format!(
             "        {name:?} => Some(AppImageDefaults {{\n\
              \x20           repository: {:?},\n\
