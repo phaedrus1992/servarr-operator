@@ -17,13 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
-- Publish a `ConfigStorageMigrationAdvisory` Warning Event when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
+- Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
+- Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
 
 ### Security
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
-- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed (#848).
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
 ### Fixed
 

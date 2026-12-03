@@ -50,7 +50,7 @@ fn explicit_class_wins_over_operator_default() {
             .as_deref(),
         Some("fast-local")
     );
-    assert!(plan.blocked_config_volumes.is_empty());
+    assert!(plan.blocked_config_claims.is_empty());
 }
 
 #[test]
@@ -77,7 +77,10 @@ fn protected_config_volume_is_refused_without_a_class() {
     let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
 
     assert!(plan.claims.is_empty(), "no claim may be created");
-    assert_eq!(plan.blocked_config_volumes, vec!["config".to_string()]);
+    assert_eq!(
+        plan.blocked_config_claims,
+        vec![("config".to_string(), "media-cleanuparr-config".to_string())]
+    );
 }
 
 #[test]
@@ -88,7 +91,7 @@ fn allow_cluster_default_opts_a_protected_volume_in() {
 
     let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
 
-    assert!(plan.blocked_config_volumes.is_empty());
+    assert!(plan.blocked_config_claims.is_empty());
     assert_eq!(
         plan.claims[0].spec.as_ref().unwrap().storage_class_name,
         None
@@ -130,7 +133,7 @@ fn existing_claim_skips_creation_and_resolution() {
         !names.contains(&"media-cleanuparr-config"),
         "an existing claim must not be created again: {names:?}"
     );
-    assert!(plan.blocked_config_volumes.is_empty());
+    assert!(plan.blocked_config_claims.is_empty());
     assert!(plan.protected_claims.is_empty());
 }
 
@@ -142,7 +145,10 @@ fn a_refused_config_claim_is_still_named_for_orphan_cleanup() {
 
     let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
 
-    assert_eq!(plan.blocked_config_volumes, vec!["config".to_string()]);
+    assert_eq!(
+        plan.blocked_config_claims,
+        vec![("config".to_string(), "media-cleanuparr-config".to_string())]
+    );
     assert!(
         plan.claim_names
             .contains(&"media-cleanuparr-config".to_string()),
@@ -164,7 +170,10 @@ fn houndarr_config_mounted_at_data_is_still_protected() {
 
     let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
 
-    assert_eq!(plan.blocked_config_volumes, vec!["config".to_string()]);
+    assert_eq!(
+        plan.blocked_config_claims,
+        vec![("config".to_string(), "media-cleanuparr-config".to_string())]
+    );
 }
 
 #[test]

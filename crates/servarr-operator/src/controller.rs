@@ -732,7 +732,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         servarr_resources::pvc::build_all(&app, ctx.default_config_storage_class.as_deref())
             .map_err(Error::AppDefaults)?;
     let has_protected_config =
-        !pvc_plan.blocked_config_volumes.is_empty() || !pvc_plan.protected_claims.is_empty();
+        !pvc_plan.blocked_config_claims.is_empty() || !pvc_plan.protected_claims.is_empty();
     let pvc_now = chrono_now();
     let config_storage_problem = pvc_apply::apply(pvc_apply::PvcApplyRequest {
         client,
@@ -745,7 +745,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     .await?;
     // Only reported for apps that own a protected config claim (#820); every other app keeps
     // its status free of a condition that cannot fail.
-    let config_storage_condition = if has_protected_config || config_storage_problem.is_some() {
+    let config_storage_condition = if has_protected_config {
         Some(config_storage_problem.unwrap_or_else(|| {
             Condition::ok(
                 condition_types::CONFIG_STORAGE_READY,

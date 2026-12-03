@@ -329,9 +329,9 @@ A claim's StorageClass is immutable, so the migration makes a new claim and poin
 it through `existingClaimName`. The old claim is never deleted by the operator.
 
 ```bash
-# 1. Back up the app's /config while the app is stopped, so SQLite is not copied mid-write.
+# 1. Stop the app, so SQLite is not copied mid-write. The operator restores the replica
+#    count on its next reconcile, so run steps 2 and 3 before that happens.
 kubectl -n media scale deploy/media-cleanuparr --replicas=0
-kubectl -n media exec deploy/media-cleanuparr -- tar czf - /config > cleanuparr-config.tgz
 
 # 2. Create a new claim on the safe class the operator default uses (or any class you name).
 kubectl -n media apply -f - <<'EOF'
@@ -347,9 +347,33 @@ spec:
       storage: 1Gi
 EOF
 
-# 3. Restore the config into the new claim, then create a pod that mounts it, and copy in.
+# 3. Copy /config from the old claim to the new one with a one-off pod.
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cleanuparr-config-copy
+spec:
+  restartPolicy: Never
+  containers:
+    - name: copy
+      image: busybox
+      command: ["sh", "-c", "cp -a /old/. /new/"]
+      volumeMounts:
+        - {name: old, mountPath: /old}
+        - {name: new, mountPath: /new}
+  volumes:
+    - name: old
+      persistentVolumeClaim: {claimName: media-cleanuparr-config}
+    - name: new
+      persistentVolumeClaim: {claimName: media-cleanuparr-config-local}
+EOF
+kubectl -n media wait --for=condition=Succeeded pod/cleanuparr-config-copy --timeout=10m
+kubectl -n media logs cleanuparr-config-copy
+kubectl -n media delete pod cleanuparr-config-copy
 
-# 4. Point the ServarrApp at the new claim, then scale back up.
+# 4. Point the ServarrApp at the new claim, then scale back up. The operator restores any
+#    compiled default volume this patch omits, so only the config volume changes.
 kubectl -n media patch servarrapp media-cleanuparr --type merge -p \
   '{"spec":{"persistence":{"volumes":[{"name":"config","mountPath":"/config","size":"1Gi","existingClaimName":"media-cleanuparr-config-local"}]}}}'
 kubectl -n media scale deploy/media-cleanuparr --replicas=1
@@ -359,6 +383,10 @@ kubectl -n media scale deploy/media-cleanuparr --replicas=1
 
 Do not copy a live SQLite database and its WAL file separately: that is not a backup. Stop the
 app first, or use the app's own online backup.
+
+While the claim sits on the wrong class, the ServarrApp reports `ConfigStorageReady=False` with
+reason `StorageClassMigrationRequired`, in addition to the `ConfigStorageMigrationAdvisory`
+Warning Event.
 
 **NfsMount fields:**
 

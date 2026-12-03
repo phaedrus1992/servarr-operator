@@ -221,14 +221,16 @@ refuses to create one from the cluster default. Resolution order, highest first:
 5. Otherwise the claim is not created, and the ServarrApp reports `ConfigStorageReady=False`
    with reason `StorageClassRequired`.
 
-The operator checks that the class exists before it creates a claim. A class that does not
-exist gives reason `StorageClassNotFound` and the claim is not created.
+The operator checks that the class exists before it creates a protected config claim. A class
+that does not exist gives reason `StorageClassNotFound` and the claim is not created.
 
 The default install holds a namespaced Role, so it cannot read cluster-scoped StorageClasses.
 Without that permission the check is best-effort: the claim is created anyway and the app
 reports `ConfigStorageReady=Unknown` with reason `StorageClassCheckFailed`, because a claim on
-a nonexistent class stays Pending, which is recoverable. To get the strict check, grant the
-operator cluster-scoped `get` on `storageclasses`.
+a nonexistent class stays Pending, which is recoverable. An install with
+`watchAllNamespaces: true` holds the ClusterRole that grants this read. A namespaced install
+needs its own ClusterRole and ClusterRoleBinding, because a Role cannot grant a cluster-scoped
+resource.
 
 Every other volume keeps its historical meaning: an empty `storageClass` means the cluster
 default.
@@ -237,8 +239,9 @@ The operator cannot tell from the StorageClass API whether a class provides the 
 needs. Point this at local or block-backed storage, such as `openebs-hostpath` or `local-path`.
 
 A claim is immutable, so this setting never changes an existing one. A protected claim that
-already exists on another class publishes a `ConfigStorageMigrationAdvisory` Warning Event.
-Migrate it with the stopped-app procedure below.
+already exists on another class publishes a `ConfigStorageMigrationAdvisory` Warning Event and
+reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`. Migrate it with
+the stopped-app procedure in [configuration](configuration.md#migrating-a-protected-config-claim-off-nfs).
 
 ### webhook
 

@@ -34,8 +34,10 @@ enum StorageClassChoice {
 pub struct PvcPlan {
     /// Claims to create or verify. Existing claims are never modified.
     pub claims: Vec<PersistentVolumeClaim>,
-    /// Volume names whose protected config claim is refused for lack of a storage class.
-    pub blocked_config_volumes: Vec<String>,
+    /// `(volume name, claim name)` for every protected config claim that is refused for lack
+    /// of a storage class. The claim name lets the apply pass tell a first install (no claim
+    /// yet, so refuse) from an app whose claim already exists and works.
+    pub blocked_config_claims: Vec<(String, String)>,
     /// `(claim name, storageClassName)` for every protected config claim in this plan. The
     /// controller uses it for the migration advisory on claims that already exist.
     pub protected_claims: Vec<(String, Option<String>)>,
@@ -47,7 +49,7 @@ pub struct PvcPlan {
 }
 
 /// True for the `config` volume of an app with an embedded database (#820).
-pub(super) fn is_protected_config_volume(app: &ServarrApp, vol: &PvcVolume) -> bool {
+fn is_protected_config_volume(app: &ServarrApp, vol: &PvcVolume) -> bool {
     // Classify on the volume name, not the mount path: Houndarr mounts its config at
     // /data, and a relocated config volume is still the same database (#606, #820).
     PROTECTED_CONFIG_APPS.contains(&app.spec.app) && vol.name == "config"
@@ -77,11 +79,7 @@ fn resolve_storage_class(
 }
 
 /// Build one claim for an already-resolved storage class.
-pub(super) fn build_one(
-    app: &ServarrApp,
-    vol: &PvcVolume,
-    class: Option<&str>,
-) -> PersistentVolumeClaim {
+fn build_one(app: &ServarrApp, vol: &PvcVolume, class: Option<&str>) -> PersistentVolumeClaim {
     PersistentVolumeClaim {
         metadata: common::metadata(app, &vol.name),
         spec: Some(PersistentVolumeClaimSpec {
@@ -108,7 +106,7 @@ pub(super) fn plan_for(
 ) -> PvcPlan {
     let mut plan = PvcPlan {
         claims: Vec::new(),
-        blocked_config_volumes: Vec::new(),
+        blocked_config_claims: Vec::new(),
         protected_claims: Vec::new(),
         claim_names: Vec::new(),
     };
@@ -119,7 +117,8 @@ pub(super) fn plan_for(
             StorageClassChoice::Named(name) => Some(name),
             StorageClassChoice::ClusterDefault => None,
             StorageClassChoice::Refuse => {
-                plan.blocked_config_volumes.push(vol.name.clone());
+                plan.blocked_config_claims
+                    .push((vol.name.clone(), claim_name.clone()));
                 // The claim is refused but still owned, so cleanup must detach it.
                 plan.claim_names.push(claim_name);
                 continue;
