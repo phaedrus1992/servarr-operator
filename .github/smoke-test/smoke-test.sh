@@ -216,6 +216,8 @@ print(pods[0]["metadata"]["name"] if pods else "")
     echo "  ${deploy}: FAIL (no running pod found)"
     return 1
   fi
+  echo "  ${deploy}: port-forward to pod/${pod}"
+  PF_POD="$pod"
   kubectl port-forward "pod/${pod}" "${lport}:${rport}" &>/dev/null &
   local pf_pid=$!
   sleep 3
@@ -342,6 +344,12 @@ check_transmission_auth() {
       # Auth not yet enforced (or Transmission not yet ready)
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-transmission: FAIL (expected bare request to return 401, got ${status_no_creds})"
+        if [[ -n "${PF_POD:-}" ]]; then
+          echo "  media-transmission: pod/${PF_POD} settings:"
+          kubectl exec "pod/${PF_POD}" -c transmission -- \
+            sh -c 'grep -E "rpc-(authentication-required|username)" /config/settings.json' 2>&1 |
+            sed 's/^/    /'
+        fi
         return 1
       fi
       sleep 10
