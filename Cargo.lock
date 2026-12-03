@@ -2933,6 +2933,7 @@ dependencies = [
  "hex",
  "k8s-openapi",
  "kube",
+ "proptest",
  "serde_json",
  "servarr-crds",
  "sha2",
