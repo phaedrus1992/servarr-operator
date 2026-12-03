@@ -384,9 +384,7 @@ kubectl -n media scale deploy/media-cleanuparr --replicas=1
 Do not copy a live SQLite database and its WAL file separately: that is not a backup. Stop the
 app first, or use the app's own online backup.
 
-While the claim sits on the wrong class, the ServarrApp reports `ConfigStorageReady=False` with
-reason `StorageClassMigrationRequired`, in addition to the `ConfigStorageMigrationAdvisory`
-Warning Event.
+While the claim sits on the wrong class, the ServarrApp reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`, in addition to the `ConfigStorageMigrationAdvisory` Warning Event.
 
 **NfsMount fields:**
 

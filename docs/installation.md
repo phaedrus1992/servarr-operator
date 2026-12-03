@@ -238,10 +238,9 @@ default.
 The operator cannot tell from the StorageClass API whether a class provides the locking the app
 needs. Point this at local or block-backed storage, such as `openebs-hostpath` or `local-path`.
 
-A claim is immutable, so this setting never changes an existing one. A protected claim that
-already exists on another class publishes a `ConfigStorageMigrationAdvisory` Warning Event and
-reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`. Migrate it with
-the stopped-app procedure in [configuration](configuration.md#migrating-a-protected-config-claim-off-nfs).
+A claim is immutable, so this setting never changes an existing one.
+A protected claim that already exists on another class publishes a `ConfigStorageMigrationAdvisory` Warning Event and reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`.
+Migrate it with the stopped-app procedure in [configuration](configuration.md#migrating-a-protected-config-claim-off-nfs).
 
 ### webhook
 
