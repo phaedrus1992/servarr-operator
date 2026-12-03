@@ -194,7 +194,29 @@ sleep 40
 # Usage: with_port_forward <deployment> <remote_port> <local_port> <check_fn>
 with_port_forward() {
   local deploy=$1 rport=$2 lport=$3 check_fn=$4
-  kubectl port-forward "deployment/${deploy}" "${lport}:${rport}" &>/dev/null &
+  # Forward to the newest running pod, not to the Deployment. A RollingUpdate keeps a
+  # terminating replica around for a while, and port-forwarding the Deployment can pick it:
+  # phase 3 patches credentials and rolls the pod, so the old replica still answers with the
+  # pre-patch configuration (#879).
+  local pod
+  pod=$(kubectl get pods -l "app.kubernetes.io/instance=${deploy}" -o json 2>/dev/null |
+    python3 -c '
+import json
+import sys
+
+pods = [
+    p for p in json.load(sys.stdin).get("items", [])
+    if not p["metadata"].get("deletionTimestamp")
+    and p.get("status", {}).get("phase") == "Running"
+]
+pods.sort(key=lambda p: p["metadata"]["creationTimestamp"], reverse=True)
+print(pods[0]["metadata"]["name"] if pods else "")
+')
+  if [[ -z "$pod" ]]; then
+    echo "  ${deploy}: FAIL (no running pod found)"
+    return 1
+  fi
+  kubectl port-forward "pod/${pod}" "${lport}:${rport}" &>/dev/null &
   local pf_pid=$!
   sleep 3
   local result=0
@@ -333,8 +355,10 @@ check_transmission_auth() {
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
       -u "${ADMIN_USER}:${ADMIN_PASS}" \
-      -d '{"method":"session-get"}' 2>/dev/null \
-      | grep -i -m 1 "X-Transmission-Session-Id:" | awk '{print $2}' | tr -d '\r')
+      -d '{"method":"session-get"}' 2>/dev/null |
+      awk '
+      BEGIN { IGNORECASE = 1 }
+      /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }')
 
     if [[ -z "$session_id" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
