@@ -325,6 +325,15 @@ check_transmission_auth() {
     if [[ -z "$session_id" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-transmission: FAIL (could not obtain a session ID with correct credentials)"
+        # Dump what the pod has, so a failing run is diagnosable from CI alone.
+        local pod
+        pod=$(kubectl get pods -l app.kubernetes.io/instance=media-transmission -o name 2>/dev/null | head -1)
+        if [[ -n "$pod" ]]; then
+          echo "  --- media-transmission settings ---"
+          kubectl exec "$pod" -c transmission -- sh -c 'grep -E "rpc-(authentication|username|whitelist)" /config/settings.json' 2>&1 || true
+          echo "  --- media-transmission init logs ---"
+          kubectl logs "$pod" -c apply-settings 2>&1 | tail -5 || true
+        fi
         return 1
       fi
       sleep 10
