@@ -89,3 +89,18 @@ pub(super) fn obj_ref() -> ObjectReference {
         ..Default::default()
     }
 }
+
+/// Answer the cluster-scoped StorageClass read with a class that exists.
+pub(super) async fn mount_class_present(server: &MockServer, name: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/apis/storage.k8s.io/v1/storageclasses/{name}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "apiVersion": "storage.k8s.io/v1",
+            "kind": "StorageClass",
+            "metadata": {"name": name}
+        })))
+        .mount(server)
+        .await;
+}

@@ -15,17 +15,7 @@ async fn creates_a_claim_when_the_class_exists() {
         .expect("plan");
 
     mount_other_claims(&server).await;
-    Mock::given(method("GET"))
-        .and(path(
-            "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "apiVersion": "storage.k8s.io/v1",
-            "kind": "StorageClass",
-            "metadata": {"name": "openebs-hostpath"}
-        })))
-        .mount(&server)
-        .await;
+    mount_class_present(&server, "openebs-hostpath").await;
     Mock::given(method("GET"))
         .and(path(
             "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
