@@ -39,6 +39,12 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # StorageClasses: read-only existence check for a protected config claim (#820).
+  # Cluster-scoped, so only this ClusterRole can grant it; a namespaced install reports
+  # ConfigStorageReady=Unknown and creates the claim anyway.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
   # ConfigMaps: owns() watch + SSA create/patch
   - apiGroups: [""]
     resources: ["configmaps"]
