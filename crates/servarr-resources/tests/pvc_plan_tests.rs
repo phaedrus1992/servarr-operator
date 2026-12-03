@@ -150,3 +150,60 @@ fn a_refused_config_claim_is_still_named_for_orphan_cleanup() {
         plan.claim_names
     );
 }
+
+#[test]
+fn houndarr_config_mounted_at_data_is_still_protected() {
+    // Houndarr mounts its config at /data (#606); classification follows the volume name.
+    let vol = PvcVolume {
+        name: "config".into(),
+        mount_path: "/data".into(),
+        size: "1Gi".into(),
+        ..Default::default()
+    };
+    let app = app_with_volume(AppType::Houndarr, vol);
+
+    let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
+
+    assert_eq!(plan.blocked_config_volumes, vec!["config".to_string()]);
+}
+
+#[test]
+fn ssh_home_claims_are_in_claim_names() {
+    // Orphan cleanup detaches every name here; a missing one is garbage-collected with the
+    // child, and a shell user's ~/.ssh is real state (#820).
+    let mut app = app_with_volume(
+        AppType::SshBastion,
+        PvcVolume {
+            name: "host-keys".into(),
+            mount_path: "/etc/ssh/keys".into(),
+            ..Default::default()
+        },
+    );
+    app.spec.app_config = Some(servarr_crds::AppConfig::SshBastion(
+        servarr_crds::SshBastionConfig {
+            users: vec![servarr_crds::SshUser {
+                name: "ranger".into(),
+                uid: 1000,
+                gid: 1000,
+                mode: servarr_crds::SshMode::Shell,
+                restricted_rsync: None,
+                public_keys: String::new(),
+                shell: None,
+            }],
+            ..Default::default()
+        },
+    ));
+
+    let plan = servarr_resources::pvc::build_all(&app, None).unwrap();
+
+    assert!(
+        plan.claim_names
+            .contains(&"media-cleanuparr-ssh-home-ranger".to_string())
+            || plan
+                .claim_names
+                .iter()
+                .any(|n| n.contains("ssh-home-ranger")),
+        "ssh-home claim missing from claim_names: {:?}",
+        plan.claim_names
+    );
+}

@@ -40,17 +40,17 @@ pub struct PvcBuildPlan {
     /// controller uses it for the migration advisory on claims that already exist.
     pub protected_claims: Vec<(String, Option<String>)>,
     /// Every claim name this app owns, including a protected claim whose creation is
-    /// refused. Orphan cleanup detaches these ownerReferences before it deletes a child, and
-    /// a refused claim must still be detached or the API server garbage-collects the user's
-    /// config data with the child (#820).
+    /// refused and the shell-mode `ssh-home` claims that `build_all` appends. Orphan cleanup
+    /// detaches these ownerReferences before it deletes a child, and a claim missing from
+    /// this list is garbage-collected with the child (#820).
     pub claim_names: Vec<String>,
 }
 
 /// True for the `config` volume of an app with an embedded database (#820).
 pub(super) fn is_protected_config_volume(app: &ServarrApp, vol: &PvcVolume) -> bool {
-    PROTECTED_CONFIG_APPS.contains(&app.spec.app)
-        && vol.name == "config"
-        && vol.mount_path == "/config"
+    // Classify on the volume name, not the mount path: Houndarr mounts its config at
+    // /data, and a relocated config volume is still the same database (#606, #820).
+    PROTECTED_CONFIG_APPS.contains(&app.spec.app) && vol.name == "config"
 }
 
 /// Applies the precedence from the #820 design: explicit class, then the operator default,
@@ -115,20 +115,18 @@ pub(super) fn plan_for(
     for vol in volumes.iter().filter(|v| v.existing_claim_name.is_none()) {
         let protected = is_protected_config_volume(app, vol);
         let claim_name = common::child_name(app, &vol.name);
-        plan.claim_names.push(claim_name.clone());
         let named = match resolve_storage_class(app, vol, default_storage_class) {
             StorageClassChoice::Named(name) => Some(name),
             StorageClassChoice::ClusterDefault => None,
             StorageClassChoice::Refuse => {
                 plan.blocked_config_volumes.push(vol.name.clone());
+                // The claim is refused but still owned, so cleanup must detach it.
+                plan.claim_names.push(claim_name);
                 continue;
             }
         };
         if protected {
-            plan.protected_claims.push((
-                format!("{}-{}", common::app_name(app), vol.name),
-                named.clone(),
-            ));
+            plan.protected_claims.push((claim_name, named.clone()));
         }
         plan.claims.push(build_one(app, vol, named.as_deref()));
     }

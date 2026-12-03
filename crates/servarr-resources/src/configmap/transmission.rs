@@ -72,8 +72,10 @@ fi
 # init-transmission-config that occurs when using the FILE__ env var mechanism.
 AUTH_FILE=$(mktemp)
 echo '{{}}' > "$AUTH_FILE"
-if [ -f /run/secrets/admin/username ] != [ -f /run/secrets/admin/password ]; then
-  echo "Warning: only one admin credential file is mounted, so authentication is not configured" >&2
+if [ -f /run/secrets/admin/username ] || [ -f /run/secrets/admin/password ]; then
+  if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
+    echo "Warning: only one admin credential file is mounted, so authentication is not configured" >&2
+  fi
 fi
 if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
   echo "Injecting admin credentials into settings..."

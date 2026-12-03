@@ -222,9 +222,13 @@ refuses to create one from the cluster default. Resolution order, highest first:
    with reason `StorageClassRequired`.
 
 The operator checks that the class exists before it creates a claim. A class that does not
-exist gives reason `StorageClassNotFound`; a permission error reading StorageClasses gives
-`ConfigStorageReady=Unknown`, reason `StorageClassCheckFailed`, and the operator needs
-cluster-scoped `get` on `storageclasses`.
+exist gives reason `StorageClassNotFound` and the claim is not created.
+
+The default install holds a namespaced Role, so it cannot read cluster-scoped StorageClasses.
+Without that permission the check is best-effort: the claim is created anyway and the app
+reports `ConfigStorageReady=Unknown` with reason `StorageClassCheckFailed`, because a claim on
+a nonexistent class stays Pending, which is recoverable. To get the strict check, grant the
+operator cluster-scoped `get` on `storageclasses`.
 
 Every other volume keeps its historical meaning: an empty `storageClass` means the cluster
 default.

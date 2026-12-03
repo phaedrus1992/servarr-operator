@@ -55,6 +55,16 @@ pub fn build_all(
         }
     }
 
+    // Derive the cleanup list from the final claim set so the two cannot diverge: orphan
+    // cleanup detaches these ownerReferences before it deletes a child.
+    plan.claim_names.extend(
+        plan.claims
+            .iter()
+            .filter_map(|claim| claim.metadata.name.clone()),
+    );
+    plan.claim_names.sort_unstable();
+    plan.claim_names.dedup();
+
     Ok(plan)
 }
 

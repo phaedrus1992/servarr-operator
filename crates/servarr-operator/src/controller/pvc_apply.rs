@@ -83,9 +83,19 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                 if let Some(class) = class
                     && !validated.contains(&class)
                 {
-                    if let Some(condition) = check_class(&sc_api, &class, now).await? {
-                        problem.get_or_insert(condition);
-                        continue;
+                    match check_class(&sc_api, &class, now).await? {
+                        ClassCheck::Present => {}
+                        ClassCheck::Missing(condition) => {
+                            problem.get_or_insert(condition);
+                            continue;
+                        }
+                        // The default namespaced install has no cluster-scoped RBAC for
+                        // storageclasses. Create the claim anyway: an unresolvable class
+                        // leaves it Pending, which is recoverable, while skipping it breaks
+                        // the app outright (#820).
+                        ClassCheck::Unreadable(condition) => {
+                            problem.get_or_insert(condition);
+                        }
                     }
                     validated.push(class);
                 }
@@ -100,7 +110,16 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
     Ok(problem)
 }
 
-/// Check one named StorageClass exists.
+/// What a StorageClass read told us.
+enum ClassCheck {
+    Present,
+    Missing(Condition),
+    /// The operator cannot read StorageClasses, which is the default install: it holds a
+    /// namespaced Role only.
+    Unreadable(Condition),
+}
+
+/// Read one named StorageClass.
 ///
 /// Returns `Err(Error::Kube)` only for an unexpected get; a missing class and a permission
 /// denial both become a Condition, because neither is an operator bug.
@@ -108,27 +127,31 @@ async fn check_class(
     sc_api: &Api<StorageClass>,
     name: &str,
     now: &str,
-) -> Result<Option<Condition>, Error> {
+) -> Result<ClassCheck, Error> {
     match sc_api.get(name).await {
-        Ok(_) => Ok(None),
-        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => Ok(Some(Condition::fail(
-            CONFIG_STORAGE_READY,
-            "StorageClassNotFound",
-            TenantSafeMessage::new(format!(
-                "StorageClass '{name}' does not exist. Create it, or correct \
-                 DEFAULT_CONFIG_STORAGE_CLASS."
-            )),
-            now,
-        ))),
-        Err(e) if servarr_api::k8s::is_kube_permission_denied(&e) => Ok(Some(Condition::unknown(
-            CONFIG_STORAGE_READY,
-            "StorageClassCheckFailed",
-            TenantSafeMessage::new(format!(
-                "Cannot read StorageClass '{name}' (permission denied). The operator \
-                 needs cluster-scoped get on storageclasses."
-            )),
-            now,
-        ))),
+        Ok(_) => Ok(ClassCheck::Present),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
+            Ok(ClassCheck::Missing(Condition::fail(
+                CONFIG_STORAGE_READY,
+                "StorageClassNotFound",
+                TenantSafeMessage::new(format!(
+                    "StorageClass '{name}' does not exist. Create it, or correct \
+                     DEFAULT_CONFIG_STORAGE_CLASS."
+                )),
+                now,
+            )))
+        }
+        Err(e) if servarr_api::k8s::is_kube_permission_denied(&e) => {
+            Ok(ClassCheck::Unreadable(Condition::unknown(
+                CONFIG_STORAGE_READY,
+                "StorageClassCheckFailed",
+                TenantSafeMessage::new(format!(
+                    "Cannot read StorageClass '{name}' (permission denied); the claim was \
+                     created anyway. Grant cluster-scoped get on storageclasses to validate it."
+                )),
+                now,
+            )))
+        }
         Err(e) => Err(Error::Kube(e)),
     }
 }
@@ -151,11 +174,15 @@ async fn advise_migration(
     else {
         return;
     };
+    // `None` means the volume opted into the cluster default, so a bound class is expected.
+    let Some(desired) = desired.as_deref() else {
+        return;
+    };
     let actual = existing
         .spec
         .as_ref()
         .and_then(|s| s.storage_class_name.clone());
-    if &actual == desired {
+    if actual.as_deref() == Some(desired) {
         return;
     }
     let shown = actual.as_deref().unwrap_or("<cluster default>");
@@ -561,6 +588,7 @@ mod tests {
             .expect("plan");
 
         mount_other_claims(&server).await;
+        mount_other_claims(&server).await;
         Mock::given(method("GET"))
             .and(path(
                 "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
@@ -571,6 +599,27 @@ mod tests {
                 "status": "Failure",
                 "reason": "Forbidden",
                 "code": 403
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-config",
+                    "namespace": "media"
+                }
             })))
             .mount(&server)
             .await;
@@ -589,6 +638,18 @@ mod tests {
 
         assert_eq!(condition.reason, "StorageClassCheckFailed");
         assert_eq!(condition.status, "Unknown");
+        let seen: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url.path()))
+            .collect();
+        assert!(
+            seen.iter()
+                .any(|r| r.starts_with("PATCH ") && r.contains("media-cleanuparr-config")),
+            "an unreadable class must not block claim creation: {seen:?}"
+        );
     }
 
     #[tokio::test]

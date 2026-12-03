@@ -745,7 +745,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     .await?;
     // Only reported for apps that own a protected config claim (#820); every other app keeps
     // its status free of a condition that cannot fail.
-    let config_storage_condition = if has_protected_config {
+    let config_storage_condition = if has_protected_config || config_storage_problem.is_some() {
         Some(config_storage_problem.unwrap_or_else(|| {
             Condition::ok(
                 condition_types::CONFIG_STORAGE_READY,
