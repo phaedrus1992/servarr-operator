@@ -1,14 +1,12 @@
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
-    EnvVarSource, ExecAction, HTTPGetAction, LocalObjectReference, NFSVolumeSource,
-    PersistentVolumeClaimVolumeSource, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
-    ResourceRequirements as K8sResources, SeccompProfile, SecretKeySelector, SecurityContext,
-    TCPSocketAction, Volume, VolumeMount,
+    EnvVarSource, LocalObjectReference, NFSVolumeSource, PersistentVolumeClaimVolumeSource,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements as K8sResources,
+    SeccompProfile, SecretKeySelector, SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
-use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::ResourceExt;
 use servarr_crds::*;
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +15,9 @@ use crate::common;
 
 mod entry_patch;
 use entry_patch::ENTRY_PATCH_SCRIPT;
+
+mod probe;
+use probe::{build_probe, build_startup_probe, maybe_override_probes_for_auth};
 
 /// Compute a SHA-256 checksum of any config data that should trigger a pod restart.
 pub fn config_checksum(app: &ServarrApp) -> Option<String> {
@@ -271,7 +272,11 @@ pub fn build(
         pod_spec.node_selector = Some(node_selector);
     }
 
-    let strategy = if has_host_port {
+    // A config volume has one writer. Two pods that share it can corrupt the app's
+    // config, and the old daemon can save stale settings over the new pod's file.
+    // A host port has the same single-writer rule.
+    let has_config_pvc = persistence.volumes.iter().any(|v| v.name == "config");
+    let strategy = if has_host_port || has_config_pvc {
         Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             ..Default::default()
@@ -1144,66 +1149,6 @@ fn shell_to_apk_package(shell: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn build_probe(config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
-    let first_port = svc_spec
-        .ports
-        .first()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "http".into());
-
-    let mut probe = Probe {
-        initial_delay_seconds: Some(config.initial_delay_seconds),
-        period_seconds: Some(config.period_seconds),
-        timeout_seconds: Some(config.timeout_seconds),
-        failure_threshold: Some(config.failure_threshold),
-        ..Default::default()
-    };
-
-    match config.probe_type.unwrap_or_default() {
-        ProbeType::Http => {
-            probe.http_get = Some(HTTPGetAction {
-                path: Some(config.path.clone()),
-                port: IntOrString::String(first_port),
-                ..Default::default()
-            });
-        }
-        ProbeType::Tcp => {
-            probe.tcp_socket = Some(TCPSocketAction {
-                port: IntOrString::String(first_port),
-                ..Default::default()
-            });
-        }
-        ProbeType::Exec => {
-            probe.exec = Some(ExecAction {
-                command: Some(config.command.clone()),
-            });
-        }
-    }
-
-    probe
-}
-
-/// Build a startup probe from the liveness config with generous timeouts.
-/// This gives containers up to 600s to start before the liveness probe takes over.
-///
-/// 600s, not the more common 300s: a real MediaStack deploys many apps at once, and a
-/// modest node (the operator's actual target — home servers, not a beefy cluster) sees
-/// heavy CPU contention for the first minute or so while every container pulls its image
-/// and starts. Measured directly: deploying all 14 apps at once on a kind node briefly
-/// saturated 4+ CPU cores (350-440% in `docker stats`), which stretched a slow-starting
-/// app's own network calls well past 300s in testing (#764) even though the same calls
-/// completed in well under a second in isolation, with no contention. 300s only budgets
-/// for one app's own worst-case startup, not for what "many apps at once" does to that
-/// budget.
-fn build_startup_probe(liveness_config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
-    let mut probe = build_probe(liveness_config, svc_spec);
-    probe.initial_delay_seconds = None; // K8s strips default 0, avoid drift
-    probe.period_seconds = Some(10);
-    probe.timeout_seconds = Some(5);
-    probe.failure_threshold = Some(60);
-    probe
-}
-
 fn build_init_containers(
     app: &ServarrApp,
     image: &str,
@@ -1685,48 +1630,5 @@ apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add fai
             volume_mounts: Some(setup_mounts),
             ..Default::default()
         });
-    }
-}
-
-/// For Transmission with auth enabled, automatically switch to exec probes
-/// that use curl with credentials, matching the legacy Helm chart behavior.
-fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> ProbeSpec {
-    // Only override if user hasn't explicitly set exec probes already
-    if matches!(app.spec.app, AppType::Transmission)
-        && (app
-            .spec
-            .app_config
-            .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()))
-            || app.spec.admin_credentials.is_some())
-        && !matches!(probes.liveness.probe_type, Some(ProbeType::Exec))
-    {
-        let exec_cmd = vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"curl -sf -u "$USER:$PASS" http://localhost:9091/ >/dev/null"#.into(),
-        ];
-        ProbeSpec {
-            liveness: ProbeConfig {
-                probe_type: Some(ProbeType::Exec),
-                command: exec_cmd.clone(),
-                initial_delay_seconds: probes.liveness.initial_delay_seconds,
-                period_seconds: probes.liveness.period_seconds,
-                timeout_seconds: probes.liveness.timeout_seconds,
-                failure_threshold: probes.liveness.failure_threshold,
-                ..Default::default()
-            },
-            readiness: ProbeConfig {
-                probe_type: Some(ProbeType::Exec),
-                command: exec_cmd,
-                initial_delay_seconds: probes.readiness.initial_delay_seconds,
-                period_seconds: probes.readiness.period_seconds,
-                timeout_seconds: probes.readiness.timeout_seconds,
-                failure_threshold: probes.readiness.failure_threshold,
-                ..Default::default()
-            },
-        }
-    } else {
-        probes.clone()
     }
 }

@@ -1,0 +1,34 @@
+//! Deployment update decisions the API server cannot express in one SSA patch.
+
+use k8s_openapi::api::apps::v1::Deployment;
+
+/// Return true when the live Deployment must be deleted before the desired one is applied.
+///
+/// `spec.selector` is immutable. A `Recreate` strategy is also invalid while the live
+/// Deployment has the API-defaulted `rollingUpdate` field, and SSA cannot remove a field
+/// it omits. In both cases the patch fails forever, so delete the object and recreate it.
+pub(super) fn must_recreate(live: &Deployment, desired: &Deployment) -> bool {
+    let live_selector = live
+        .spec
+        .as_ref()
+        .and_then(|s| s.selector.match_labels.as_ref());
+    let desired_selector = desired
+        .spec
+        .as_ref()
+        .and_then(|s| s.selector.match_labels.as_ref());
+    if live_selector != desired_selector {
+        return true;
+    }
+
+    strategy_type(desired) == Some("Recreate") && strategy_type(live) != Some("Recreate")
+}
+
+fn strategy_type(deployment: &Deployment) -> Option<&str> {
+    deployment
+        .spec
+        .as_ref()?
+        .strategy
+        .as_ref()?
+        .type_
+        .as_deref()
+}
