@@ -173,8 +173,8 @@ async fn advise_migration(
 mod tests {
     use super::*;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-    use servarr_crds::{AppType, PvcVolume, PersistenceSpec, ServarrApp, ServarrAppSpec};
-    use wiremock::matchers::{method, path};
+    use servarr_crds::{AppType, PersistenceSpec, PvcVolume, ServarrApp, ServarrAppSpec};
+    use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn protected_app() -> ServarrApp {
@@ -201,6 +201,54 @@ mod tests {
             ..Default::default()
         });
         app
+    }
+
+    const NOW: &str = "2026-01-01T00:00:00Z";
+
+    fn recorder_for(client: &Client) -> Recorder {
+        Recorder::new(
+            client.clone(),
+            kube::runtime::events::Reporter {
+                controller: "test-controller".into(),
+                instance: None,
+            },
+        )
+    }
+
+    fn not_found() -> serde_json::Value {
+        serde_json::json!({
+            "kind": "Status",
+            "apiVersion": "v1",
+            "status": "Failure",
+            "reason": "NotFound",
+            "code": 404
+        })
+    }
+
+    /// The default persistence set for these apps also carries a `downloads` claim. Give it a
+    /// discoverable 404 and a successful create so the test only exercises the config claim.
+    async fn mount_other_claims(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+            .mount(server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-downloads",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-downloads",
+                    "namespace": "media"
+                }
+            })))
+            .mount(server)
+            .await;
     }
 
     fn obj_ref() -> ObjectReference {
@@ -270,7 +318,9 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("PATCH"))
-            .and(path("/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
             .respond_with(ResponseTemplate::new(201))
             .expect(0)
             .mount(&server)
@@ -289,5 +339,237 @@ mod tests {
         .expect("condition");
 
         assert_eq!(condition.reason, "StorageClassNotFound");
+    }
+
+    #[tokio::test]
+    async fn creates_a_claim_when_the_class_exists() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        let plan = servarr_resources::pvc::build_all(&protected_app(), Some("openebs-hostpath"))
+            .expect("plan");
+
+        mount_other_claims(&server).await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "storage.k8s.io/v1",
+                "kind": "StorageClass",
+                "metadata": {"name": "openebs-hostpath"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-config",
+                    "namespace": "media"
+                },
+                "spec": {"storageClassName": "openebs-hostpath"}
+            })))
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply");
+
+        assert!(condition.is_none(), "a resolved class reports nothing");
+    }
+
+    #[tokio::test]
+    async fn advises_migration_for_an_existing_claim_on_another_class() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        let plan = servarr_resources::pvc::build_all(&protected_app(), Some("openebs-hostpath"))
+            .expect("plan");
+
+        mount_other_claims(&server).await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "storage.k8s.io/v1",
+                "kind": "StorageClass",
+                "metadata": {"name": "openebs-hostpath"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-config",
+                    "namespace": "media"
+                },
+                "spec": {"storageClassName": "nfs-synology"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/apis/events.k8s.io/v1/namespaces/media/events"))
+            .and(body_partial_json(serde_json::json!({
+                "reason": "ConfigStorageMigrationAdvisory"
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "apiVersion": "events.k8s.io/v1",
+                "kind": "Event",
+                "metadata": {"name": "advisory", "namespace": "media"},
+                "reason": "ConfigStorageMigrationAdvisory"
+            })))
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply");
+
+        assert!(condition.is_none());
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path().ends_with("/events")),
+            "the advisory event must be published"
+        );
+    }
+
+    #[tokio::test]
+    async fn existing_claim_on_the_same_class_publishes_nothing() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        let plan = servarr_resources::pvc::build_all(&protected_app(), Some("openebs-hostpath"))
+            .expect("plan");
+
+        mount_other_claims(&server).await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "storage.k8s.io/v1",
+                "kind": "StorageClass",
+                "metadata": {"name": "openebs-hostpath"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": "media-cleanuparr-config",
+                    "namespace": "media"
+                },
+                "spec": {"storageClassName": "openebs-hostpath"}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/apis/events.k8s.io/v1/namespaces/media/events"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply");
+
+        assert!(condition.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_permission_denied_class_read_is_unknown() {
+        let server = MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let recorder = recorder_for(&client);
+        let plan = servarr_resources::pvc::build_all(&protected_app(), Some("openebs-hostpath"))
+            .expect("plan");
+
+        mount_other_claims(&server).await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
+            ))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "kind": "Status",
+                "apiVersion": "v1",
+                "status": "Failure",
+                "reason": "Forbidden",
+                "code": 403
+            })))
+            .mount(&server)
+            .await;
+
+        let condition = apply(PvcApplyRequest {
+            client: &client,
+            ns: "media",
+            plan,
+            recorder: &recorder,
+            obj_ref: &obj_ref(),
+            now: NOW,
+        })
+        .await
+        .expect("apply")
+        .expect("condition");
+
+        assert_eq!(condition.reason, "StorageClassCheckFailed");
+        assert_eq!(condition.status, "Unknown");
     }
 }

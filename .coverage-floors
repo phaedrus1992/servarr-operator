@@ -34,7 +34,10 @@ crates/servarr-api/src/tenant_safe_message.rs 98
 crates/servarr-api/src/test_support.rs 85
 crates/servarr-api/src/transmission.rs 96
 crates/servarr-crds/src/v1alpha1/app_config.rs 98
-crates/servarr-crds/src/v1alpha1/defaults.rs 95
+crates/servarr-crds/src/v1alpha1/defaults/mod.rs 95
+crates/servarr-crds/src/v1alpha1/defaults/constructors.rs 95
+crates/servarr-crds/src/v1alpha1/persistence/spec.rs 95
+crates/servarr-crds/src/v1alpha1/persistence/pvc.rs 95
 crates/servarr-crds/src/v1alpha1/legacy_field_aliases.rs 87
 crates/servarr-crds/src/v1alpha1/media_stack.rs 87
 crates/servarr-crds/src/v1alpha1/spec.rs 98
@@ -60,7 +63,9 @@ crates/servarr-resources/src/deployment.rs 93
 crates/servarr-resources/src/httproute.rs 88
 crates/servarr-resources/src/networkpolicy.rs 96
 crates/servarr-resources/src/nfs_server.rs 97
-crates/servarr-resources/src/pvc.rs 96
+crates/servarr-resources/src/pvc/mod.rs 90
+crates/servarr-resources/src/pvc/plan.rs 95
 crates/servarr-resources/src/secret.rs 98
 crates/servarr-resources/src/service.rs 95
 crates/servarr-resources/src/tcproute.rs 94
+crates/servarr-operator/src/controller/pvc_apply.rs 85
