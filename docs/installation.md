@@ -204,6 +204,38 @@ helm install servarr-operator \
 |-----|---------|-------------|
 | `watchAllNamespaces` | `false` | Watch all namespaces (uses ClusterRole/ClusterRoleBinding). Default is namespace-scoped (Role/RoleBinding). |
 
+### defaultConfigStorageClass
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `defaultConfigStorageClass` | `""` | StorageClass for a protected config claim (#820). |
+
+Protected config claims are the `/config` volumes of Cleanuparr, Houndarr and Unpackerr, which
+keep an embedded SQLite database. An NFS-backed claim breaks SQLite locking, so the operator
+refuses to create one from the cluster default. Resolution order, highest first:
+
+1. `existingClaimName` — the operator mounts that claim and creates nothing.
+2. An explicit non-empty `storageClass` on the volume.
+3. This operator setting.
+4. `allowClusterDefault: true` on the volume, which accepts the cluster default on purpose.
+5. Otherwise the claim is not created, and the ServarrApp reports `ConfigStorageReady=False`
+   with reason `StorageClassRequired`.
+
+The operator checks that the class exists before it creates a claim. A class that does not
+exist gives reason `StorageClassNotFound`; a permission error reading StorageClasses gives
+`ConfigStorageReady=Unknown`, reason `StorageClassCheckFailed`, and the operator needs
+cluster-scoped `get` on `storageclasses`.
+
+Every other volume keeps its historical meaning: an empty `storageClass` means the cluster
+default.
+
+The operator cannot tell from the StorageClass API whether a class provides the locking the app
+needs. Point this at local or block-backed storage, such as `openebs-hostpath` or `local-path`.
+
+A claim is immutable, so this setting never changes an existing one. A protected claim that
+already exists on another class publishes a `ConfigStorageMigrationAdvisory` Warning Event.
+Migrate it with the stopped-app procedure below.
+
 ### webhook
 
 | Key | Default | Description |

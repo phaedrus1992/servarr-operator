@@ -310,9 +310,55 @@ Configures persistent storage. Supports PVC-backed volumes and NFS mounts.
 | `size` | `string` | `"1Gi"` |
 | `storageClass` | `string` | `""` (cluster default) |
 | `existingClaimName` | `string` | -- |
+| `allowClusterDefault` | `bool` | `false` |
 
 When `existingClaimName` is set, the operator mounts that pre-existing PVC
 instead of creating a new one (it does not own or delete the claim).
+
+The `/config` volume of Cleanuparr, Houndarr and Unpackerr is a protected config volume: each
+app keeps an embedded SQLite database there, and an NFS-backed claim breaks its locking. For
+those volumes the operator will not create a claim from the cluster default. It uses the
+operator's `defaultConfigStorageClass`, or an explicit `storageClass`, or the volume's
+`allowClusterDefault: true`. If none of those applies, no claim is created and the ServarrApp
+reports `ConfigStorageReady=False` with reason `StorageClassRequired`. See
+[installation](installation.md#defaultconfigstorageclass).
+
+### Migrating a protected config claim off NFS
+
+A claim's StorageClass is immutable, so the migration makes a new claim and points the app at
+it through `existingClaimName`. The old claim is never deleted by the operator.
+
+```bash
+# 1. Back up the app's /config while the app is stopped, so SQLite is not copied mid-write.
+kubectl -n media scale deploy/media-cleanuparr --replicas=0
+kubectl -n media exec deploy/media-cleanuparr -- tar czf - /config > cleanuparr-config.tgz
+
+# 2. Create a new claim on the safe class the operator default uses (or any class you name).
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media-cleanuparr-config-local
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: openebs-hostpath
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# 3. Restore the config into the new claim, then create a pod that mounts it, and copy in.
+
+# 4. Point the ServarrApp at the new claim, then scale back up.
+kubectl -n media patch servarrapp media-cleanuparr --type merge -p \
+  '{"spec":{"persistence":{"volumes":[{"name":"config","mountPath":"/config","size":"1Gi","existingClaimName":"media-cleanuparr-config-local"}]}}}'
+kubectl -n media scale deploy/media-cleanuparr --replicas=1
+
+# 5. Verify the app started and its database is healthy, then retire the old claim yourself.
+```
+
+Do not copy a live SQLite database and its WAL file separately: that is not a backup. Stop the
+app first, or use the app's own online backup.
 
 **NfsMount fields:**
 
