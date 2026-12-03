@@ -154,6 +154,44 @@ fn test_deployment_builder_maintainerr_data_dir_follows_mount() {
 }
 
 #[test]
+fn test_deployment_transmission_probe_uses_localhost_without_credentials() {
+    // A Transmission RPC whitelist rejects an HTTP probe from the node, and an image can
+    // enable auth without the operator supplying credentials (#879).
+    let app = make_app(AppType::Transmission);
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let container = &pod.containers[0];
+    let startup = container.startup_probe.as_ref().expect("startup probe");
+    let exec = startup.exec.as_ref().expect("exec probe");
+    let script = exec.command.as_ref().unwrap().join(" ");
+    assert!(script.contains("curl -sf http://localhost:9091/"));
+    assert!(!script.contains("-u "));
+}
+
+#[test]
+fn test_deployment_transmission_probe_sends_credentials_when_given() {
+    let mut app = make_app(AppType::Transmission);
+    app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
+        secret_name: "tx-admin".into(),
+    });
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let startup = pod.containers[0]
+        .startup_probe
+        .as_ref()
+        .expect("startup probe");
+    let script = startup
+        .exec
+        .as_ref()
+        .expect("exec probe")
+        .command
+        .as_ref()
+        .unwrap()
+        .join(" ");
+    assert!(script.contains(r#"-u "$USER:$PASS""#));
+}
+
+#[test]
 fn test_deployment_builder_transmission() {
     let app = ServarrApp {
         metadata: ObjectMeta {
