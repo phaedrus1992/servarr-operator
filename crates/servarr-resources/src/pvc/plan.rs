@@ -31,7 +31,7 @@ enum StorageClassChoice {
 }
 
 /// One claim the operator will create, plus what a reviewer needs to reason about it.
-pub struct PvcBuildPlan {
+pub struct PvcPlan {
     /// Claims to create or verify. Existing claims are never modified.
     pub claims: Vec<PersistentVolumeClaim>,
     /// Volume names whose protected config claim is refused for lack of a storage class.
@@ -105,8 +105,8 @@ pub(super) fn plan_for(
     app: &ServarrApp,
     volumes: &[PvcVolume],
     default_storage_class: Option<&str>,
-) -> PvcBuildPlan {
-    let mut plan = PvcBuildPlan {
+) -> PvcPlan {
+    let mut plan = PvcPlan {
         claims: Vec::new(),
         blocked_config_volumes: Vec::new(),
         protected_claims: Vec::new(),

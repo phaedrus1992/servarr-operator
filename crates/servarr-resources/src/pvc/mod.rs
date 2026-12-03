@@ -11,11 +11,10 @@ use servarr_crds::{AppConfig, AppDefaults, ServarrApp, SshMode};
 use std::collections::BTreeMap;
 
 use crate::common;
-use plan::PvcBuildPlan;
 
 mod plan;
 
-pub use plan::PvcBuildPlan as PvcPlan;
+pub use plan::PvcPlan;
 
 /// # Errors
 ///
@@ -33,10 +32,7 @@ pub use plan::PvcBuildPlan as PvcPlan;
 ///   after an operator upgrade adds a new operator-reserved mount -- can still exist in-cluster.
 ///
 /// `default_storage_class` is the operator-wide `DEFAULT_CONFIG_STORAGE_CLASS` setting (#820).
-pub fn build_all(
-    app: &ServarrApp,
-    default_storage_class: Option<&str>,
-) -> Result<PvcBuildPlan, String> {
+pub fn build_all(app: &ServarrApp, default_storage_class: Option<&str>) -> Result<PvcPlan, String> {
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let persistence = defaults
