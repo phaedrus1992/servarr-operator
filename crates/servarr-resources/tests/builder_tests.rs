@@ -2175,7 +2175,7 @@ fn test_deployment_custom_probes() {
             app: AppType::Sonarr,
             probes: Some(ProbeSpec {
                 liveness: ProbeConfig {
-                    probe_type: ProbeType::Tcp,
+                    probe_type: Some(ProbeType::Tcp),
                     initial_delay_seconds: 60,
                     period_seconds: 20,
                     timeout_seconds: 5,
@@ -2183,7 +2183,7 @@ fn test_deployment_custom_probes() {
                     ..Default::default()
                 },
                 readiness: ProbeConfig {
-                    probe_type: ProbeType::Tcp,
+                    probe_type: Some(ProbeType::Tcp),
                     initial_delay_seconds: 15,
                     period_seconds: 5,
                     timeout_seconds: 2,

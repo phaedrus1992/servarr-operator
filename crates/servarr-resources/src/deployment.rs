@@ -1159,7 +1159,7 @@ fn build_probe(config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
         ..Default::default()
     };
 
-    match config.probe_type {
+    match config.probe_type.unwrap_or_default() {
         ProbeType::Http => {
             probe.http_get = Some(HTTPGetAction {
                 path: Some(config.path.clone()),
@@ -1699,7 +1699,7 @@ fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> Probe
             .as_ref()
             .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()))
             || app.spec.admin_credentials.is_some())
-        && !matches!(probes.liveness.probe_type, ProbeType::Exec)
+        && !matches!(probes.liveness.probe_type, Some(ProbeType::Exec))
     {
         let exec_cmd = vec![
             "/bin/sh".into(),
@@ -1708,7 +1708,7 @@ fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> Probe
         ];
         ProbeSpec {
             liveness: ProbeConfig {
-                probe_type: ProbeType::Exec,
+                probe_type: Some(ProbeType::Exec),
                 command: exec_cmd.clone(),
                 initial_delay_seconds: probes.liveness.initial_delay_seconds,
                 period_seconds: probes.liveness.period_seconds,
@@ -1717,7 +1717,7 @@ fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> Probe
                 ..Default::default()
             },
             readiness: ProbeConfig {
-                probe_type: ProbeType::Exec,
+                probe_type: Some(ProbeType::Exec),
                 command: exec_cmd,
                 initial_delay_seconds: probes.readiness.initial_delay_seconds,
                 period_seconds: probes.readiness.period_seconds,

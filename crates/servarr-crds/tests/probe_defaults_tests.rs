@@ -8,11 +8,11 @@ fn ssh_bastion_uses_tcp_probes() {
 
     assert!(matches!(
         defaults.probes.liveness.probe_type,
-        ProbeType::Tcp
+        Some(ProbeType::Tcp)
     ));
     assert!(matches!(
         defaults.probes.readiness.probe_type,
-        ProbeType::Tcp
+        Some(ProbeType::Tcp)
     ));
 }
 
@@ -24,12 +24,31 @@ fn transmission_uses_tcp_probes() {
 
     assert!(matches!(
         defaults.probes.liveness.probe_type,
-        ProbeType::Tcp
+        Some(ProbeType::Tcp)
     ));
     assert!(matches!(
         defaults.probes.readiness.probe_type,
-        ProbeType::Tcp
+        Some(ProbeType::Tcp)
     ));
+}
+
+#[test]
+fn partial_probe_override_keeps_the_app_probe_type() {
+    // A partial override must not revert a TCP default to HTTP. probe_type is None
+    // when the CR omits it, and merge_with inherits the app default.
+    let defaults = AppDefaults::try_for_app(&AppType::Transmission).unwrap();
+    let user = ProbeSpec {
+        liveness: ProbeConfig {
+            initial_delay_seconds: 60,
+            ..Default::default()
+        },
+        readiness: ProbeConfig::default(),
+    };
+
+    let merged = user.merge_with(&defaults.probes);
+
+    assert!(matches!(merged.liveness.probe_type, Some(ProbeType::Tcp)));
+    assert_eq!(merged.liveness.initial_delay_seconds, 60);
 }
 
 #[test]
@@ -81,11 +100,11 @@ fn http_apps_use_http_probes_not_tcp() {
     for app_type in &http_apps {
         let defaults = AppDefaults::try_for_app(app_type).unwrap();
         assert!(
-            matches!(defaults.probes.liveness.probe_type, ProbeType::Http),
+            matches!(defaults.probes.liveness.probe_type, Some(ProbeType::Http)),
             "{app_type} should use Http liveness probe"
         );
         assert!(
-            matches!(defaults.probes.readiness.probe_type, ProbeType::Http),
+            matches!(defaults.probes.readiness.probe_type, Some(ProbeType::Http)),
             "{app_type} should use Http readiness probe"
         );
         assert!(
@@ -100,9 +119,10 @@ fn http_apps_use_http_probes_not_tcp() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn probe_config_default_is_http_with_standard_values() {
+fn probe_config_default_leaves_probe_type_unset() {
     let probe = ProbeConfig::default();
-    assert!(matches!(probe.probe_type, ProbeType::Http));
+    // None inherits the app default; the HTTP fallback is applied at build time.
+    assert!(probe.probe_type.is_none());
     assert_eq!(probe.path, "/");
     assert!(probe.command.is_empty());
     assert_eq!(probe.initial_delay_seconds, 30);

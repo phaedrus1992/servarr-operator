@@ -641,13 +641,13 @@ fn single_port_service(name: &str, port: i32) -> ServiceSpec {
 fn tcp_probes(liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
     ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Tcp,
+            probe_type: Some(ProbeType::Tcp),
             initial_delay_seconds: liveness_delay,
             period_seconds: 10,
             ..Default::default()
         },
         readiness: ProbeConfig {
-            probe_type: ProbeType::Tcp,
+            probe_type: Some(ProbeType::Tcp),
             initial_delay_seconds: readiness_delay,
             period_seconds: default_readiness_period(),
             ..Default::default()
@@ -658,14 +658,14 @@ fn tcp_probes(liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
 fn http_probes(path: &str, liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
     ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: path.into(),
             initial_delay_seconds: liveness_delay,
             period_seconds: 10,
             ..Default::default()
         },
         readiness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: path.into(),
             initial_delay_seconds: readiness_delay,
             period_seconds: default_readiness_period(),
