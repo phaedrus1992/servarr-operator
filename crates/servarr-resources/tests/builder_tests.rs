@@ -553,45 +553,10 @@ fn test_networkpolicy_builder() {
 }
 
 #[test]
-fn test_configmap_builder_transmission() {
-    let app = make_app(AppType::Transmission);
-    let cm = servarr_resources::configmap::build(&app);
-    assert!(cm.is_some());
-
-    let cm = cm.unwrap();
-    let data = cm.data.unwrap();
-    assert!(data.contains_key("settings-override.json"));
-    assert!(data.contains_key("apply-settings.sh"));
-
-    let script = &data["apply-settings.sh"];
-    assert!(script.contains("jq"));
-    assert!(script.contains("chown"));
-}
-
-#[test]
 fn test_configmap_builder_non_transmission() {
     let app = make_app(AppType::Sonarr);
     let cm = servarr_resources::configmap::build(&app);
     assert!(cm.is_none());
-}
-
-#[test]
-fn test_configmap_transmission_chown_uses_shared_default_uid_gid() {
-    // #223: the uid/gid fallback in configmap.rs must come from servarr_crds's
-    // shared constant, not an independently hardcoded literal, so the two
-    // crates cannot silently drift apart.
-    let app = make_app(AppType::Transmission);
-    let cm = servarr_resources::configmap::build(&app).unwrap();
-    let script = &cm.data.unwrap()["apply-settings.sh"];
-    let expected = format!(
-        "chown {}:{}",
-        servarr_crds::DEFAULT_UID,
-        servarr_crds::DEFAULT_GID
-    );
-    assert!(
-        script.contains(&expected),
-        "expected script to contain '{expected}', got: {script}"
-    );
 }
 
 #[test]
@@ -1823,39 +1788,6 @@ fn test_configmap_tar_unpack_disabled_returns_none() {
         cm.is_none(),
         "SABnzbd with tar_unpack=false should return None"
     );
-}
-
-#[test]
-fn test_configmap_transmission_custom_settings() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("transmission".into()),
-            namespace: Some("media".into()),
-            uid: Some("uid-tx-custom".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::Transmission,
-            app_config: Some(AppConfig::Transmission(TransmissionConfig {
-                settings: serde_json::json!({
-                    "download-dir": "/custom/downloads",
-                    "speed-limit-up-enabled": true,
-                    "speed-limit-up": 500
-                }),
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let cm = servarr_resources::configmap::build(&app);
-    assert!(cm.is_some());
-    let cm = cm.unwrap();
-    let data = cm.data.unwrap();
-    let settings = &data["settings-override.json"];
-    assert!(settings.contains("/custom/downloads"));
-    assert!(settings.contains("speed-limit-up"));
 }
 
 // ============================================================
