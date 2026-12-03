@@ -41,8 +41,17 @@ pub(super) fn apply_settings_script(uid: i64, gid: i64) -> String {
     format!(
         r#"#!/bin/sh
 set -e
+# Temp files hold credential-derived JSON, so they must be owner-only and cleaned on
+# every exit path, including a failed jq or copy (#848).
+umask 077
 SETTINGS_FILE="/config/settings.json"
 OVERRIDE_FILE="/scripts/settings-override.json"
+AUTH_FILE=""
+TMP=""
+cleanup() {{
+  rm -f "$AUTH_FILE" "$TMP"
+}}
+trap cleanup EXIT
 
 # Install jq if not present
 if ! command -v jq >/dev/null 2>&1; then
@@ -65,13 +74,13 @@ AUTH_FILE=$(mktemp)
 echo '{{}}' > "$AUTH_FILE"
 if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
   echo "Injecting admin credentials into settings..."
-  CRED_USER=$(cat /run/secrets/admin/username)
-  # The password file holds the operator-derived salted hash, not the plaintext (#848).
-  CRED_PASS=$(cat /run/secrets/admin/password)
+  # --rawfile keeps the values out of the argument list. The password file holds the
+  # operator-derived salted hash, not the plaintext (#848). A single trailing newline is
+  # stripped explicitly, because shell command substitution used to do that implicitly.
   jq -n \
-    --arg user "$CRED_USER" \
-    --arg pass "$CRED_PASS" \
-    '{{"rpc-authentication-required": true, "rpc-username": $user, "rpc-password": $pass}}' \
+    --rawfile user /run/secrets/admin/username \
+    --rawfile pass /run/secrets/admin/password \
+    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n"))}}' \
     > "$AUTH_FILE"
 fi
 
