@@ -51,6 +51,10 @@ jobs:
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
+          # zizmor 1.30 reports the workspace-relative uses: ./... lines in release.yaml.
+          # actionlint rejects the $/... replacement, so stay on the last audited release
+          # that accepts the current syntax.
+          version: 1.29.0
 
   pre-commit-config-lint:
     runs-on: ubuntu-latest
