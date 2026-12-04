@@ -338,6 +338,13 @@ dump_transmission_pod() {
   kubectl exec "pod/${PF_POD}" -c transmission -- \
     sh -c 'ls -ln /config/settings.json; cat /config/settings.json' 2>&1 |
     sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} config dir and uids:"
+  kubectl exec "pod/${PF_POD}" -c transmission -- \
+    sh -c 'ls -ldn /config; id; ps -eo uid,user,comm 2>/dev/null | grep -Ei "transmission|init|s6" | head -10' 2>&1 |
+    sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} security context:"
+  kubectl get pod "${PF_POD}" -o jsonpath='{.spec.securityContext}{"\n"}{.spec.containers[0].securityContext}{"\n"}' 2>&1 |
+    sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} startup logs:"
   kubectl logs "pod/${PF_POD}" -c transmission --tail=80 2>&1 | sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} apply-settings logs:"
