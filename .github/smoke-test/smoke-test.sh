@@ -346,13 +346,17 @@ dump_transmission_pod() {
   kubectl get pod "${PF_POD}" -o jsonpath='{.spec.securityContext}{"\n"}{.spec.containers[0].securityContext}{"\n"}' 2>&1 |
     sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} startup logs:"
-  kubectl logs "pod/${PF_POD}" -c transmission --tail=80 2>&1 | sed 's/^/    /'
+  kubectl logs "pod/${PF_POD}" -c transmission --timestamps --tail=80 2>&1 | sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} apply-settings logs:"
   kubectl logs "pod/${PF_POD}" -c apply-settings --tail=40 2>&1 | sed 's/^/    /'
 }
 
 check_transmission_auth() {
   local lport=$1
+
+  echo "  media-transmission: $(date -u +%FT%TZ) pre-check stat:"
+  kubectl exec "pod/${PF_POD}" -c transmission -- \
+    stat -c '%u:%g %a %n' /config /config/settings.json 2>&1 | sed 's/^/    /'
 
   local deadline=$(( $(date +%s) + 60 ))
   while true; do
