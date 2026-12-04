@@ -340,8 +340,15 @@ dump_transmission_pod() {
     sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} config dir and uids:"
   kubectl exec "pod/${PF_POD}" -c transmission -- \
-    sh -c 'ls -ldn /config; ls -ln /config/settings.json; id abc; ps -eo uid,args | grep transmission-da; mount | grep -E "on /config|on /downloads"; s6-setuidgid abc sh -c "echo x >> /config/settings.json" 2>&1; echo "write-as-abc=$?"' 2>&1 |
+    sh -c 'stat -c "%n %u:%g %a %y" /config /config/settings.json; ls -ldn /config; ls -ln /config/settings.json; id abc; ps -eo uid,args | grep transmission-da; mount | grep -E "on /config|on /downloads"; s6-setuidgid abc sh -c "echo x >> /config/settings.json" 2>&1; echo "write-as-abc=$?"' 2>&1 |
     sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} lsm and inode flags:"
+  kubectl exec "pod/${PF_POD}" -c transmission -- \
+    sh -c 'ls -Z /config/settings.json 2>&1; lsattr /config/settings.json 2>&1; echo "daemon: $(cat /proc/$(pgrep -x transmission-da)/attr/current 2>&1)"; echo "exec:   $(cat /proc/self/attr/current 2>&1)"' 2>&1 |
+    sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} node audit:"
+  node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+  docker exec "$node" dmesg 2>/dev/null | grep -iE "apparmor|avc|denied" | tail -20 | sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} security context:"
   kubectl get pod "${PF_POD}" -o jsonpath='{.spec.securityContext}{"\n"}{.spec.containers[0].securityContext}{"\n"}' 2>&1 |
     sed 's/^/    /'
@@ -356,7 +363,7 @@ check_transmission_auth() {
 
   echo "  media-transmission: $(date -u +%FT%TZ) pre-check stat:"
   kubectl exec "pod/${PF_POD}" -c transmission -- \
-    stat -c '%u:%g %a %n' /config /config/settings.json 2>&1 | sed 's/^/    /'
+    stat -c '%n %u:%g %a %y' /config /config/settings.json 2>&1 | sed 's/^/    /'
 
   local deadline=$(( $(date +%s) + 60 ))
   while true; do
