@@ -332,6 +332,17 @@ session_id_from() {
        /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
+dump_transmission_pod() {
+  [[ -n "${PF_POD:-}" ]] || return 0
+  echo "  media-transmission: pod/${PF_POD} settings:"
+  kubectl exec "pod/${PF_POD}" -c transmission -- \
+    sh -c 'grep -E "rpc-(authentication-required|username)" /config/settings.json' 2>&1 |
+    sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} startup logs:"
+  kubectl logs "pod/${PF_POD}" -c transmission --tail=60 2>&1 |
+    grep -Ei "custom-init|transmission-auth|Loading settings|Whitelist" | sed 's/^/    /'
+}
+
 check_transmission_auth() {
   local lport=$1
 
@@ -349,15 +360,7 @@ check_transmission_auth() {
     if [[ -z "$session_id" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-transmission: FAIL (could not obtain a session ID with correct credentials)"
-        if [[ -n "${PF_POD:-}" ]]; then
-          echo "  media-transmission: pod/${PF_POD} settings:"
-          kubectl exec "pod/${PF_POD}" -c transmission -- \
-            sh -c 'grep -E "rpc-(authentication-required|username)" /config/settings.json' 2>&1 |
-            sed 's/^/    /'
-          echo "  media-transmission: pod/${PF_POD} startup logs:"
-          kubectl logs "pod/${PF_POD}" -c transmission --tail=40 2>&1 |
-            grep -Ei "custom-init|transmission-auth|Loading settings|Whitelist" | sed 's/^/    /'
-        fi
+        dump_transmission_pod
         return 1
       fi
       sleep 10
@@ -389,6 +392,7 @@ check_transmission_auth() {
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
            "got no-creds=${status_no_auth} and correct-creds=${status_with_auth})"
+      dump_transmission_pod
       return 1
     fi
     sleep 10
