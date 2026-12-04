@@ -8,6 +8,11 @@ use tracing::warn;
 
 use crate::common;
 
+/// Default Transmission settings written by the init container.
+///
+/// The RPC IP whitelist is off. A whitelisted client is exempt from the RPC credentials,
+/// so leaving it on would exempt localhost and the LAN from authentication. A user can
+/// enable it through `settings`.
 pub(super) fn default_transmission_settings() -> String {
     #[expect(
         clippy::unwrap_used,
@@ -29,7 +34,7 @@ pub(super) fn default_transmission_settings() -> String {
         "seed-queue-enabled": true,
         "seed-queue-size": 10,
         "rpc-host-whitelist-enabled": false,
-        "rpc-whitelist-enabled": true,
+        "rpc-whitelist-enabled": false,
         "rpc-whitelist": "127.0.0.1,::1,10.*,172.*,192.168.*",
         "cache-size-mb": 4,
         "umask": "002",
