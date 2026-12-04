@@ -199,6 +199,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Unload the host transmission-daemon AppArmor profile
+        # The runner image's apparmor package loads a profile attached to
+        # /usr/bin/transmission-daemon. That profile is part of the host, not the
+        # operator: it denies the container's daemon /config/settings.json, so the
+        # daemon runs on built-in defaults and the credential check measures the
+        # host. Remove it before the cluster starts.
+        run: |
+          if [ -f /etc/apparmor.d/transmission ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          else
+            echo "no transmission AppArmor profile on this runner"
+          fi
+
       - name: Set up kind cluster
         uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
         with:

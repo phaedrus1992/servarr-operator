@@ -73,6 +73,10 @@ ignore = [
     # serde_yaml 0.9 (deprecated) pulls in unsafe-libyaml. The crate parses and emits only
     # operator-owned YAML (CRD output and test fixtures), never untrusted input. Replacement: #853.
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; only trusted CRD YAML is emitted or parsed (#853 tracks replacement)" },
+    # chrono is unmaintained but has no vulnerability. It arrives through cron 0.17 and through
+    # direct use in the operator, so a kube upgrade alone does not remove it. #877 re-checks the
+    # tree and replaces what remains.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no vulnerability; #877 re-checks the tree and replaces what remains" },
     #"RUSTSEC-0000-0000",
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
