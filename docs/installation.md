@@ -263,7 +263,7 @@ Default container images for each managed application. These are used when a
 | lidarr | `linuxserver/lidarr` | `2.9.6` |
 | tautulli | `linuxserver/tautulli` | `2.16.0` |
 | seerr | `ghcr.io/seerr-team/seerr` | `v3.4.1` |
-| maintainerr | `ghcr.io/jorenn92/maintainerr` | `2.19.0` |
+| maintainerr | `ghcr.io/maintainerr/maintainerr` | `3.30.1` |
 | prowlarr | `linuxserver/prowlarr` | `2.3.0` |
 | jackett | `linuxserver/jackett` | `0.24.988` |
 
