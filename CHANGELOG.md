@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).
