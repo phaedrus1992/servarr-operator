@@ -341,6 +341,8 @@ dump_transmission_pod() {
   echo "  media-transmission: pod/${PF_POD} startup logs:"
   kubectl logs "pod/${PF_POD}" -c transmission --tail=60 2>&1 |
     grep -Ei "custom-init|transmission-auth|Loading settings|Whitelist" | sed 's/^/    /'
+  echo "  media-transmission: pod/${PF_POD} apply-settings logs:"
+  kubectl logs "pod/${PF_POD}" -c apply-settings --tail=40 2>&1 | sed 's/^/    /'
 }
 
 check_transmission_auth() {
