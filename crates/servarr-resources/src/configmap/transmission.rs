@@ -79,13 +79,21 @@ if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; the
 fi
 
 # Merge override settings and auth credentials into existing settings.
-# Write to /tmp first so we never touch a stale /config/*.tmp owned by a
-# different uid, then copy back to settings.json (owner-writable).
+# Build the file under a same-directory temp name and rename it into place, so a reader
+# never sees a partial file and the final inode is born with the intended owner and mode.
 echo "Applying settings overrides..."
 TMP=$(mktemp)
+DEST_TMP="$(dirname "$SETTINGS_FILE")/.settings.json.$$"
 if jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
-    cp "$TMP" "$SETTINGS_FILE" 2>/dev/null \
-        || echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
+    if cp "$TMP" "$DEST_TMP" 2>/dev/null &&
+        chown {uid}:{gid} "$DEST_TMP" 2>/dev/null &&
+        chmod 0644 "$DEST_TMP" 2>/dev/null &&
+        mv -f "$DEST_TMP" "$SETTINGS_FILE" 2>/dev/null; then
+        echo "settings.json replaced atomically"
+    else
+        rm -f "$DEST_TMP"
+        echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
+    fi
 else
     echo "Warning: could not read settings.json (check file ownership on adopted PVC), skipping merge"
 fi
