@@ -310,7 +310,7 @@ fn arb_probe_type() -> impl Strategy<Value = ProbeType> {
 
 prop_compose! {
     fn arb_probe_config()(
-        probe_type in arb_probe_type(),
+        probe_type in prop::option::of(arb_probe_type()),
         path in arb_string(),
         command in prop::collection::vec(arb_string(), 0..3),
         initial_delay_seconds in any::<i32>(),
@@ -747,7 +747,7 @@ fn network_policy_defaults_inject() {
 #[test]
 fn probe_config_defaults_inject() {
     let v: ProbeConfig = serde_json::from_str("{}").expect("deserialize");
-    assert!(matches!(v.probe_type, ProbeType::Http));
+    assert!(v.probe_type.is_none());
     // Field-level `#[serde(default)]` uses `String::default()` ("") here, NOT
     // the struct's `Default` impl ("/"). The numeric fields, by contrast, carry
     // explicit `default = "fn"` attributes, so they inject real values.
@@ -766,7 +766,7 @@ fn probe_spec_merge_with_empty_path() {
     // with the default path instead of replacing it entirely.
     let defaults = ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: "/api/health".to_string(),
             ..Default::default()
         },
@@ -775,7 +775,7 @@ fn probe_spec_merge_with_empty_path() {
 
     let user = ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: "".to_string(), // Deserialized from CR without path field
             ..Default::default()
         },
@@ -787,7 +787,7 @@ fn probe_spec_merge_with_empty_path() {
     // Empty path should inherit from defaults
     assert_eq!(merged.liveness.path, "/api/health");
     // Other fields should come from user spec
-    assert!(matches!(merged.liveness.probe_type, ProbeType::Http));
+    assert!(matches!(merged.liveness.probe_type, Some(ProbeType::Http)));
 }
 
 #[test]

@@ -1,14 +1,12 @@
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
-    EnvVarSource, ExecAction, HTTPGetAction, LocalObjectReference, NFSVolumeSource,
-    PersistentVolumeClaimVolumeSource, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
-    ResourceRequirements as K8sResources, SeccompProfile, SecretKeySelector, SecurityContext,
-    TCPSocketAction, Volume, VolumeMount,
+    EnvVarSource, LocalObjectReference, NFSVolumeSource, PersistentVolumeClaimVolumeSource,
+    PodSpec, PodTemplateSpec, ResourceRequirements as K8sResources, SecretKeySelector,
+    SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
-use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::ResourceExt;
 use servarr_crds::*;
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +15,12 @@ use crate::common;
 
 mod entry_patch;
 use entry_patch::ENTRY_PATCH_SCRIPT;
+
+mod probe;
+use probe::{build_probe, build_startup_probe, maybe_override_probes_for_auth};
+
+mod security;
+use security::{build_security_contexts, shell_to_apk_package};
 
 /// Compute a SHA-256 checksum of any config data that should trigger a pod restart.
 pub fn config_checksum(app: &ServarrApp) -> Option<String> {
@@ -271,7 +275,11 @@ pub fn build(
         pod_spec.node_selector = Some(node_selector);
     }
 
-    let strategy = if has_host_port {
+    // A config volume has one writer. Two pods that share it can corrupt the app's
+    // config, and the old daemon can save stale settings over the new pod's file.
+    // A host port has the same single-writer rule.
+    let has_config_pvc = persistence.volumes.iter().any(|v| v.name == "config");
+    let strategy = if has_host_port || has_config_pvc {
         Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             ..Default::default()
@@ -432,6 +440,20 @@ fn build_volume_mounts(persistence: &PersistenceSpec, app: &ServarrApp) -> Vec<V
                 read_only: Some(true),
                 ..Default::default()
             });
+            // init-transmission-config has no s6-rc dependency on init-envfile, so the
+            // two run in parallel. It can then miss FILE__USER/FILE__PASS and write
+            // rpc-authentication-required=false, which the custom script fixes only
+            // after the daemon may have read the file. This marker makes the ordering
+            // explicit.
+            mounts.push(VolumeMount {
+                name: "scripts".into(),
+                mount_path:
+                    "/etc/s6-overlay/s6-rc.d/init-transmission-config/dependencies.d/init-envfile"
+                        .into(),
+                sub_path: Some("init-envfile-dep".into()),
+                read_only: Some(true),
+                ..Default::default()
+            });
         }
     }
 
@@ -540,6 +562,11 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
                     k8s_openapi::api::core::v1::KeyToPath {
                         key: "99-transmission-auth.sh".into(),
                         path: "99-transmission-auth.sh".into(),
+                        mode: None,
+                    },
+                    k8s_openapi::api::core::v1::KeyToPath {
+                        key: "init-envfile-dep".into(),
+                        path: "init-envfile-dep".into(),
                         mode: None,
                     },
                 ]),
@@ -1019,189 +1046,6 @@ fn build_env_vars(
     }
 
     env
-}
-
-fn build_security_contexts(
-    profile: &SecurityProfile,
-    app: &ServarrApp,
-    defaults: &AppDefaults,
-    _uid: i64,
-    gid: i64,
-) -> (SecurityContext, PodSecurityContext) {
-    match profile.profile_type {
-        SecurityProfileType::LinuxServer => (
-            SecurityContext {
-                allow_privilege_escalation: Some(false),
-                read_only_root_filesystem: Some(false),
-                run_as_non_root: Some(false),
-                capabilities: Some(Capabilities {
-                    drop: Some(vec!["ALL".into()]),
-                    add: Some(vec![
-                        "CHOWN".into(),
-                        "FOWNER".into(),
-                        "SETGID".into(),
-                        "SETUID".into(),
-                    ]),
-                }),
-                ..Default::default()
-            },
-            PodSecurityContext {
-                fs_group: Some(gid),
-                seccomp_profile: Some(SeccompProfile {
-                    type_: "RuntimeDefault".into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        ),
-        SecurityProfileType::NonRoot => (
-            SecurityContext {
-                allow_privilege_escalation: Some(false),
-                read_only_root_filesystem: Some(false),
-                run_as_non_root: Some(true),
-                run_as_user: Some(profile.user),
-                run_as_group: Some(profile.group),
-                capabilities: Some(Capabilities {
-                    drop: Some(vec!["ALL".into()]),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            PodSecurityContext {
-                fs_group: Some(profile.group),
-                seccomp_profile: Some(SeccompProfile {
-                    type_: "RuntimeDefault".into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        ),
-        SecurityProfileType::Custom => {
-            let run_as_non_root = profile.run_as_non_root.unwrap_or(true);
-            let read_only_root = profile.read_only_root_filesystem.unwrap_or(false);
-            let allow_priv_esc = profile.allow_privilege_escalation.unwrap_or(false);
-            // Always set runAsUser/runAsGroup explicitly for Custom profiles.
-            // The default uid (65534/nobody) is safe; if a user explicitly sets 0
-            // they get root, which is an intentional (if inadvisable) choice.
-            let run_as_user = Some(profile.user);
-            let run_as_group = Some(profile.group);
-            if profile.user == 0 {
-                // Only warn if root is a deviation from the app's defaults.
-                // Apps like SshBastion intentionally run as root (bind :22, SYS_CHROOT, etc.)
-                // — silent for them, loud for everything else.
-                if defaults.security.user != 0 {
-                    tracing::warn!(
-                        app = %app.name_any(),
-                        "Custom security profile runs as root (user=0); this may be intentional for \
-                         the app type but unexpected for others"
-                    );
-                }
-            }
-            let caps_drop = if profile.capabilities_drop.is_empty() {
-                Some(vec!["ALL".into()])
-            } else {
-                Some(profile.capabilities_drop.clone())
-            };
-            (
-                SecurityContext {
-                    allow_privilege_escalation: Some(allow_priv_esc),
-                    read_only_root_filesystem: Some(read_only_root),
-                    run_as_non_root: Some(run_as_non_root),
-                    run_as_user,
-                    run_as_group,
-                    capabilities: Some(Capabilities {
-                        drop: caps_drop,
-                        add: if profile.capabilities_add.is_empty() {
-                            None
-                        } else {
-                            Some(profile.capabilities_add.clone())
-                        },
-                    }),
-                    ..Default::default()
-                },
-                PodSecurityContext {
-                    fs_group: run_as_group,
-                    seccomp_profile: Some(SeccompProfile {
-                        type_: "RuntimeDefault".into(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            )
-        }
-    }
-}
-
-/// Map a shell binary path to its Alpine apk package name.
-/// Returns `None` for the default `/bin/sh` (already present in Alpine) and for
-/// unknown paths (let the user handle those manually).
-fn shell_to_apk_package(shell: Option<&str>) -> Option<&'static str> {
-    match shell {
-        Some("/bin/bash") | Some("/usr/bin/bash") => Some("bash"),
-        Some("/bin/zsh") | Some("/usr/bin/zsh") => Some("zsh"),
-        Some("/bin/fish") | Some("/usr/bin/fish") | Some("/usr/local/bin/fish") => Some("fish"),
-        _ => None,
-    }
-}
-
-fn build_probe(config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
-    let first_port = svc_spec
-        .ports
-        .first()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "http".into());
-
-    let mut probe = Probe {
-        initial_delay_seconds: Some(config.initial_delay_seconds),
-        period_seconds: Some(config.period_seconds),
-        timeout_seconds: Some(config.timeout_seconds),
-        failure_threshold: Some(config.failure_threshold),
-        ..Default::default()
-    };
-
-    match config.probe_type {
-        ProbeType::Http => {
-            probe.http_get = Some(HTTPGetAction {
-                path: Some(config.path.clone()),
-                port: IntOrString::String(first_port),
-                ..Default::default()
-            });
-        }
-        ProbeType::Tcp => {
-            probe.tcp_socket = Some(TCPSocketAction {
-                port: IntOrString::String(first_port),
-                ..Default::default()
-            });
-        }
-        ProbeType::Exec => {
-            probe.exec = Some(ExecAction {
-                command: Some(config.command.clone()),
-            });
-        }
-    }
-
-    probe
-}
-
-/// Build a startup probe from the liveness config with generous timeouts.
-/// This gives containers up to 600s to start before the liveness probe takes over.
-///
-/// 600s, not the more common 300s: a real MediaStack deploys many apps at once, and a
-/// modest node (the operator's actual target — home servers, not a beefy cluster) sees
-/// heavy CPU contention for the first minute or so while every container pulls its image
-/// and starts. Measured directly: deploying all 14 apps at once on a kind node briefly
-/// saturated 4+ CPU cores (350-440% in `docker stats`), which stretched a slow-starting
-/// app's own network calls well past 300s in testing (#764) even though the same calls
-/// completed in well under a second in isolation, with no contention. 300s only budgets
-/// for one app's own worst-case startup, not for what "many apps at once" does to that
-/// budget.
-fn build_startup_probe(liveness_config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
-    let mut probe = build_probe(liveness_config, svc_spec);
-    probe.initial_delay_seconds = None; // K8s strips default 0, avoid drift
-    probe.period_seconds = Some(10);
-    probe.timeout_seconds = Some(5);
-    probe.failure_threshold = Some(60);
-    probe
 }
 
 fn build_init_containers(
@@ -1685,48 +1529,5 @@ apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add fai
             volume_mounts: Some(setup_mounts),
             ..Default::default()
         });
-    }
-}
-
-/// For Transmission with auth enabled, automatically switch to exec probes
-/// that use curl with credentials, matching the legacy Helm chart behavior.
-fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> ProbeSpec {
-    // Only override if user hasn't explicitly set exec probes already
-    if matches!(app.spec.app, AppType::Transmission)
-        && (app
-            .spec
-            .app_config
-            .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()))
-            || app.spec.admin_credentials.is_some())
-        && !matches!(probes.liveness.probe_type, ProbeType::Exec)
-    {
-        let exec_cmd = vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"curl -sf -u "$USER:$PASS" http://localhost:9091/ >/dev/null"#.into(),
-        ];
-        ProbeSpec {
-            liveness: ProbeConfig {
-                probe_type: ProbeType::Exec,
-                command: exec_cmd.clone(),
-                initial_delay_seconds: probes.liveness.initial_delay_seconds,
-                period_seconds: probes.liveness.period_seconds,
-                timeout_seconds: probes.liveness.timeout_seconds,
-                failure_threshold: probes.liveness.failure_threshold,
-                ..Default::default()
-            },
-            readiness: ProbeConfig {
-                probe_type: ProbeType::Exec,
-                command: exec_cmd,
-                initial_delay_seconds: probes.readiness.initial_delay_seconds,
-                period_seconds: probes.readiness.period_seconds,
-                timeout_seconds: probes.readiness.timeout_seconds,
-                failure_threshold: probes.readiness.failure_threshold,
-                ..Default::default()
-            },
-        }
-    } else {
-        probes.clone()
     }
 }

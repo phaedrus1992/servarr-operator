@@ -396,8 +396,9 @@ pub struct ProbeSpec {
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeConfig {
+    /// `None` inherits the app default. An explicit value overrides it.
     #[serde(default)]
-    pub probe_type: ProbeType,
+    pub probe_type: Option<ProbeType>,
     #[serde(default)]
     pub path: String,
     /// Command to run for Exec probes. Ignored for Http/Tcp probe types.
@@ -416,7 +417,7 @@ pub struct ProbeConfig {
 impl Default for ProbeConfig {
     fn default() -> Self {
         Self {
-            probe_type: ProbeType::Http,
+            probe_type: None,
             path: "/".to_string(),
             command: Vec::new(),
             initial_delay_seconds: 30,
@@ -430,7 +431,7 @@ impl Default for ProbeConfig {
 impl ProbeConfig {
     fn merge_with(self, defaults: &ProbeConfig) -> ProbeConfig {
         ProbeConfig {
-            probe_type: self.probe_type,
+            probe_type: self.probe_type.or(defaults.probe_type),
             path: if self.path.is_empty() {
                 defaults.path.clone()
             } else {
@@ -474,7 +475,7 @@ impl ProbeSpec {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, JsonSchema)]
 pub enum ProbeType {
     #[default]
     Http,

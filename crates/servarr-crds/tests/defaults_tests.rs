@@ -291,87 +291,6 @@ fn ssh_bastion_has_no_app_config() {
     assert!(defaults.app_config.is_none());
 }
 
-// ---------------------------------------------------------------------------
-// TCP probe configuration (used by SSH bastion and tcp-probe-type apps)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn ssh_bastion_uses_tcp_probes() {
-    let defaults = AppDefaults::try_for_app(&AppType::SshBastion).unwrap();
-
-    assert!(matches!(
-        defaults.probes.liveness.probe_type,
-        ProbeType::Tcp
-    ));
-    assert!(matches!(
-        defaults.probes.readiness.probe_type,
-        ProbeType::Tcp
-    ));
-}
-
-#[test]
-fn tcp_probe_liveness_parameters() {
-    let defaults = AppDefaults::try_for_app(&AppType::SshBastion).unwrap();
-    let liveness = &defaults.probes.liveness;
-
-    assert_eq!(liveness.initial_delay_seconds, 30);
-    assert_eq!(liveness.period_seconds, 10);
-    // #173: 5s timeout / 5 failures gives .NET *arr apps room for GC pauses
-    // without silently disabling liveness detection.
-    assert_eq!(liveness.timeout_seconds, 5);
-    assert_eq!(liveness.failure_threshold, 5);
-    // TCP probes inherit the default path from ProbeConfig::default() but it is
-    // unused at runtime -- the operator ignores `path` for Tcp probe types.
-}
-
-#[test]
-fn tcp_probe_readiness_parameters() {
-    let defaults = AppDefaults::try_for_app(&AppType::SshBastion).unwrap();
-    let readiness = &defaults.probes.readiness;
-
-    assert_eq!(readiness.initial_delay_seconds, 10);
-    assert_eq!(readiness.period_seconds, 5);
-    assert_eq!(readiness.timeout_seconds, 5);
-    assert_eq!(readiness.failure_threshold, 5);
-}
-
-#[test]
-fn tcp_probes_have_empty_command() {
-    let defaults = AppDefaults::try_for_app(&AppType::SshBastion).unwrap();
-    assert!(defaults.probes.liveness.command.is_empty());
-    assert!(defaults.probes.readiness.command.is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// HTTP probe apps for comparison (ensure they are NOT tcp)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn http_apps_use_http_probes_not_tcp() {
-    let http_apps = vec![
-        AppType::Sonarr,
-        AppType::Radarr,
-        AppType::Lidarr,
-        AppType::Prowlarr,
-    ];
-
-    for app_type in &http_apps {
-        let defaults = AppDefaults::try_for_app(app_type).unwrap();
-        assert!(
-            matches!(defaults.probes.liveness.probe_type, ProbeType::Http),
-            "{app_type} should use Http liveness probe"
-        );
-        assert!(
-            matches!(defaults.probes.readiness.probe_type, ProbeType::Http),
-            "{app_type} should use Http readiness probe"
-        );
-        assert!(
-            !defaults.probes.liveness.path.is_empty(),
-            "{app_type} should have a probe path"
-        );
-    }
-}
-
 #[test]
 fn http_apps_liveness_timeout_tolerates_dotnet_gc_pauses() {
     // #173: Sonarr/Radarr/Lidarr are .NET apps whose HTTP server briefly stalls
@@ -425,22 +344,6 @@ fn ssh_bastion_is_tier_zero() {
 #[test]
 fn ssh_bastion_display_name() {
     assert_eq!(AppType::SshBastion.to_string(), "ssh-bastion");
-}
-
-// ---------------------------------------------------------------------------
-// ProbeConfig default values
-// ---------------------------------------------------------------------------
-
-#[test]
-fn probe_config_default_is_http_with_standard_values() {
-    let probe = ProbeConfig::default();
-    assert!(matches!(probe.probe_type, ProbeType::Http));
-    assert_eq!(probe.path, "/");
-    assert!(probe.command.is_empty());
-    assert_eq!(probe.initial_delay_seconds, 30);
-    assert_eq!(probe.period_seconds, 10);
-    assert_eq!(probe.timeout_seconds, 5);
-    assert_eq!(probe.failure_threshold, 5);
 }
 
 // ---------------------------------------------------------------------------

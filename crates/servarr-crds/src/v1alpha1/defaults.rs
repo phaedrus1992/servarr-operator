@@ -3,6 +3,9 @@ use super::types::*;
 
 include!(concat!(env!("OUT_DIR"), "/image_defaults.rs"));
 
+mod reserved;
+pub use reserved::*;
+
 #[derive(Clone, Debug)]
 pub struct AppDefaults {
     pub image: ImageSpec,
@@ -321,101 +324,6 @@ impl AppDefaults {
     }
 }
 
-/// Mount paths the operator injects outside `PersistenceSpec` for certain app
-/// types — see `servarr_resources::deployment::build_volume_mounts`, which
-/// must inject exactly these paths (plus per-user ones this function
-/// deliberately excludes, see below). A user's persistence override must not
-/// collide with these either, even though they never appear in
-/// `PersistenceSpec` (#402). Scoped to the fixed, non-per-user mounts a real
-/// override could plausibly name; per-user paths (SSH bastion's
-/// `/home/<user>/.ssh`, restricted-rsync scripts) are parameterized by user
-/// name and not sensible collision targets for a persistence override.
-///
-/// `servarr-crds` has no compile-time link to `servarr-resources` (the
-/// dependency runs the other way), so this list and `build_volume_mounts`'s
-/// literals can drift silently if one is updated without the other (#408).
-/// `servarr-resources`' `test_operator_reserved_mounts_matches_build_volume_mounts`
-/// integration test is the drift guard — it fails if the two fall out of sync.
-///
-/// `pub` (rather than `pub(crate)`) only so that cross-crate test can call it;
-/// not meant as stable public API for downstream consumers of this crate.
-#[doc(hidden)]
-pub fn operator_reserved_mounts(spec: &super::ServarrAppSpec) -> Vec<(&'static str, &'static str)> {
-    let mut reserved = Vec::new();
-    if matches!(spec.app, super::AppType::Transmission) {
-        reserved.push(("/watch", "watch"));
-        if spec.admin_credentials.is_some() {
-            reserved.push(("/run/secrets/admin", "admin-credentials"));
-            reserved.push(("/custom-cont-init.d/99-transmission-auth.sh", "scripts"));
-        }
-    }
-    if let Some(super::AppConfig::Prowlarr(pc)) = &spec.app_config
-        && !pc.custom_definitions.is_empty()
-    {
-        reserved.push(("/config/Definitions/Custom", "prowlarr-definitions"));
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| !u.public_keys.is_empty())
-    {
-        reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
-        reserved.push(("/etc/authorized_keys", "authorized-keys"));
-    }
-    reserved
-}
-
-/// Fixed pod-level volume *names* `build_volume_mounts`'s sibling, `build_volumes`, injects
-/// that `operator_reserved_mounts` above doesn't cover — either because the volume has no
-/// `PersistenceSpec`-relevant mount path at all (a ConfigMap/Secret mounted only inside an
-/// init container, e.g. Bazarr's init-script/api-key volumes), because its mount path is
-/// per-user while its *name* is fixed (e.g. SSH bastion's `restricted-rsync` ConfigMap, whose
-/// path/subPath are per-user but whose volume name is the fixed literal `"restricted-rsync"`),
-/// or because the volume itself is unconditional while its *mount path* is only conditionally
-/// injected (Transmission's `"scripts"` ConfigMap volume always exists, but the mount at
-/// `/custom-cont-init.d/99-transmission-auth.sh` — the only path `operator_reserved_mounts`
-/// tracks for it — only appears once `adminCredentials` is set, so that list can't reserve the
-/// name unconditionally without also over-reserving the path). Excludes `nfs-<name>` (already
-/// covered by `find_volume_name_collision`'s own prefix handling) and `ssh-home-<user>`
-/// (parameterized by username, not enumerable statically the same way per-user paths are
-/// excluded from `operator_reserved_mounts`). Used only by `find_volume_name_collision` —
-/// these names have no meaningful *always-fixed* mount path, so they don't belong in
-/// `operator_reserved_mounts`'s path-collision list (#485 follow-up, SEC-001/SEC-002). May
-/// overlap with `operator_reserved_mounts`'s names (Transmission's `"scripts"`, conditionally,
-/// is in both) — callers must dedupe the combined list before feeding it to
-/// `find_volume_name_collision`, or a duplicate reserved entry trips a false self-collision.
-#[doc(hidden)]
-pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'static str> {
-    let mut reserved = Vec::new();
-    if matches!(spec.app, super::AppType::Transmission) {
-        reserved.push("scripts");
-    }
-    if matches!(spec.app, super::AppType::Bazarr) {
-        reserved.push("bazarr-init-scripts");
-        reserved.push("bazarr-api-key");
-    }
-    if matches!(spec.app, super::AppType::Unpackerr) {
-        reserved.push("unpackerr-init-scripts");
-    }
-    if let Some(super::AppConfig::Sabnzbd(sc)) = &spec.app_config {
-        if sc.tar_unpack {
-            reserved.push("tar-unpack-scripts");
-        }
-        if !sc.host_whitelist.is_empty() {
-            reserved.push("sabnzbd-scripts");
-        }
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| {
-            matches!(
-                u.mode,
-                super::SshMode::RestrictedRsync | super::SshMode::Rsync
-            )
-        })
-    {
-        reserved.push("restricted-rsync");
-    }
-    reserved
-}
-
 /// Path prefixes known to be symlinks to a different path in the base images most *arr
 /// apps run on (LSIO/Alpine/Debian all symlink `/var/run` -> `/run`) — a persistence
 /// override naming the symlinked form resolves to the same inode as one naming the real
@@ -641,13 +549,13 @@ fn single_port_service(name: &str, port: i32) -> ServiceSpec {
 fn tcp_probes(liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
     ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Tcp,
+            probe_type: Some(ProbeType::Tcp),
             initial_delay_seconds: liveness_delay,
             period_seconds: 10,
             ..Default::default()
         },
         readiness: ProbeConfig {
-            probe_type: ProbeType::Tcp,
+            probe_type: Some(ProbeType::Tcp),
             initial_delay_seconds: readiness_delay,
             period_seconds: default_readiness_period(),
             ..Default::default()
@@ -658,14 +566,14 @@ fn tcp_probes(liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
 fn http_probes(path: &str, liveness_delay: i32, readiness_delay: i32) -> ProbeSpec {
     ProbeSpec {
         liveness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: path.into(),
             initial_delay_seconds: liveness_delay,
             period_seconds: 10,
             ..Default::default()
         },
         readiness: ProbeConfig {
-            probe_type: ProbeType::Http,
+            probe_type: Some(ProbeType::Http),
             path: path.into(),
             initial_delay_seconds: readiness_delay,
             period_seconds: default_readiness_period(),

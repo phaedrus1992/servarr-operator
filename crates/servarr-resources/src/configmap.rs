@@ -1,17 +1,16 @@
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use servarr_crds::{AppConfig, AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp, SshMode};
+use servarr_crds::{AppConfig, AppType, ServarrApp, SshMode};
 use std::collections::BTreeMap;
 use tracing::warn;
 
 use crate::common;
 
 mod transmission;
-use transmission::default_transmission_settings;
 
 pub fn build(app: &ServarrApp) -> Option<ConfigMap> {
     match app.spec.app {
-        AppType::Transmission => build_transmission(app),
+        AppType::Transmission => transmission::build(app),
         AppType::Sabnzbd => build_sabnzbd(app),
         _ => None,
     }
@@ -396,85 +395,6 @@ echo "SABnzbd host_whitelist set to: $WHITELIST_VALUE"
     })
 }
 
-fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
-    if !matches!(app.spec.app, AppType::Transmission) {
-        return None;
-    }
-
-    let uid = app.spec.uid.unwrap_or(DEFAULT_UID);
-    let gid = app.spec.gid.unwrap_or(DEFAULT_GID);
-
-    let settings_json = if let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config {
-        if tc.settings.is_null() {
-            default_transmission_settings()
-        } else {
-            serde_json::to_string_pretty(&tc.settings).unwrap_or_else(|e| {
-                warn!(error = %e, "failed to serialize Transmission settings; ConfigMap will have empty settings");
-                String::new()
-            })
-        }
-    } else {
-        default_transmission_settings()
-    };
-
-    let apply_script = transmission::apply_settings_script(uid, gid);
-
-    // Custom cont-init.d script that runs AFTER init-transmission-config.
-    // Dependency chain: init-transmission-config → init-config-end → init-mods
-    //   → init-mods-package-install → init-mods-end → init-custom-files
-    // So this script is guaranteed to execute after init-transmission-config has
-    // already written rpc-authentication-required (which may be false if USER/PASS
-    // were not yet in the s6 container env due to the init-envfile race).
-    //
-    // This script re-applies auth settings from the mounted secret, winning the race.
-    let auth_script = r#"#!/bin/sh
-set -e
-SETTINGS_FILE="/config/settings.json"
-
-if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] No admin credentials mounted, skipping"
-  exit 0
-fi
-
-if [ ! -f "$SETTINGS_FILE" ]; then
-  echo "[transmission-auth] settings.json not found, skipping"
-  exit 0
-fi
-
-CRED_USER=$(cat /run/secrets/admin/username)
-# The password file holds the operator-derived salted hash, not the plaintext (#848).
-CRED_PASS=$(cat /run/secrets/admin/password)
-
-echo "[transmission-auth] Setting admin credentials..."
-TMP=$(mktemp)
-jq \
-  --arg user "$CRED_USER" \
-  --arg pass "$CRED_PASS" \
-  '.["rpc-authentication-required"] = true | .["rpc-username"] = $user | .["rpc-password"] = $pass' \
-  "$SETTINGS_FILE" > "$TMP"
-cp "$TMP" "$SETTINGS_FILE"
-rm -f "$TMP"
-echo "[transmission-auth] Admin credentials set successfully."
-"#;
-
-    let mut data = BTreeMap::new();
-    data.insert("settings-override.json".into(), settings_json);
-    data.insert("apply-settings.sh".into(), apply_script);
-    data.insert("99-transmission-auth.sh".into(), auth_script.to_string());
-
-    Some(ConfigMap {
-        metadata: ObjectMeta {
-            name: Some(common::app_name(app)),
-            namespace: Some(common::app_namespace(app)),
-            labels: Some(common::labels(app)),
-            owner_references: Some(vec![common::owner_reference(app)]),
-            ..Default::default()
-        },
-        data: Some(data),
-        ..Default::default()
-    })
-}
-
 /// Build the ConfigMap containing the Bazarr init script.
 ///
 /// The init script writes `/config/config/config.yaml` if it does not already
@@ -684,16 +604,14 @@ mod tests {
     }
 
     #[test]
-    fn transmission_apply_script_leaves_settings_group_readable() {
-        // A 0600 file is unreadable to LSIO init (root without DAC_OVERRIDE). Regress to 0600 and
-        // this test fails (#834).
+    fn transmission_apply_script_leaves_settings_world_readable() {
+        // The daemon can run as a uid the LinuxServer init did not map to the operator's uid.
         let cm = build(&minimal_transmission_app()).expect("transmission ConfigMap");
         let script = cm.data.expect("data")["apply-settings.sh"].clone();
         assert!(
-            script.contains("chmod 660 \"$SETTINGS_FILE\""),
+            script.contains("chmod 644 \"$SETTINGS_FILE\""),
             "script: {script}"
         );
-        assert!(!script.contains("chmod 600"), "script: {script}");
     }
 
     #[test]

@@ -30,6 +30,7 @@ use crate::metrics::{
 };
 
 mod cleanup;
+mod deploy;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use download_health::check_download_client_health;
@@ -633,25 +634,12 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
                 .unwrap_or_default()
                 .iter()
                 .any(|r| Some(r.uid.as_str()) == app.metadata.uid.as_deref());
-            if owned_by_app {
-                let live_selector = existing
-                    .spec
-                    .as_ref()
-                    .and_then(|s| s.selector.match_labels.as_ref());
-                let desired_selector = deployment
-                    .spec
-                    .as_ref()
-                    .and_then(|s| s.selector.match_labels.as_ref());
-                if live_selector != desired_selector {
-                    warn!(
-                        %name,
-                        "Deployment selector changed (immutable field) — deleting to recreate"
-                    );
-                    deploy_api
-                        .delete(&name, &DeleteParams::default())
-                        .await
-                        .map_err(Error::Kube)?;
-                }
+            if owned_by_app && deploy::must_recreate(&existing, &deployment) {
+                warn!(%name, "Deployment selector or strategy changed — deleting to recreate");
+                deploy_api
+                    .delete(&name, &DeleteParams::default())
+                    .await
+                    .map_err(Error::Kube)?;
             }
         }
     }

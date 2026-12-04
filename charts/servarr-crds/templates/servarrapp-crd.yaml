@@ -839,7 +839,7 @@ spec:
                       initialDelaySeconds: 30
                       path: /
                       periodSeconds: 10
-                      probeType: Http
+                      probeType: null
                       timeoutSeconds: 5
                     properties:
                       command:
@@ -864,11 +864,13 @@ spec:
                         format: int32
                         type: integer
                       probeType:
-                        default: Http
+                        description: '`None` inherits the app default. An explicit value overrides it.'
                         enum:
                         - Http
                         - Tcp
                         - Exec
+                        - null
+                        nullable: true
                         type: string
                       timeoutSeconds:
                         default: 5
@@ -882,7 +884,7 @@ spec:
                       initialDelaySeconds: 30
                       path: /
                       periodSeconds: 10
-                      probeType: Http
+                      probeType: null
                       timeoutSeconds: 5
                     properties:
                       command:
@@ -907,11 +909,13 @@ spec:
                         format: int32
                         type: integer
                       probeType:
-                        default: Http
+                        description: '`None` inherits the app default. An explicit value overrides it.'
                         enum:
                         - Http
                         - Tcp
                         - Exec
+                        - null
+                        nullable: true
                         type: string
                       timeoutSeconds:
                         default: 5

@@ -10,6 +10,7 @@
 #   port        - primary container port
 #   security    - "linuxserver" (s6-overlay) or "nonroot"
 #   downloads   - whether the app needs a downloads PVC
+#   probe_type  - (optional) "http" (default) or "tcp"
 #   probe_path  - (optional) HTTP probe path, defaults to "/"
 
 [sonarr]
@@ -53,6 +54,9 @@ tag = "4.1.3"
 port = 9091
 security = "linuxserver"
 downloads = true
+# The RPC IP whitelist can reject a kubelet HTTP probe with 403, which says nothing about
+# whether the daemon is ready. A TCP probe checks that the RPC port is listening.
+probe_type = "tcp"
 
 [tautulli]
 repository = "linuxserver/tautulli"
