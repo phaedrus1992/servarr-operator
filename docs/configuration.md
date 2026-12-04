@@ -149,6 +149,8 @@ Controls the container and pod security context. The `profileType` field selects
 | `NonRoot` | For images that run as non-root natively. Sets `runAsUser`/`runAsGroup`/`fsGroup` from `user`/`group`. |
 | `Custom` | Full manual control over all security context fields. |
 
+Every profile also sets the container's AppArmor profile to `RuntimeDefault`. The container inherits the runtime's profile, so a profile the node attaches to a binary path, such as the distribution's `transmission-daemon` profile, does not take over when the app starts.
+
 ```yaml
 spec:
   security:

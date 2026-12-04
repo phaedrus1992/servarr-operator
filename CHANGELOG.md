@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Run app containers under the container runtime's AppArmor profile (`RuntimeDefault`). A profile attached to a binary path on the node no longer transitions onto the container when the app starts.
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
 
 ### Fixed
