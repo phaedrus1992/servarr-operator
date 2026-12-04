@@ -336,11 +336,10 @@ dump_transmission_pod() {
   [[ -n "${PF_POD:-}" ]] || return 0
   echo "  media-transmission: pod/${PF_POD} settings:"
   kubectl exec "pod/${PF_POD}" -c transmission -- \
-    sh -c 'grep -E "rpc-(authentication-required|username)" /config/settings.json' 2>&1 |
+    sh -c 'ls -ln /config/settings.json; cat /config/settings.json' 2>&1 |
     sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} startup logs:"
-  kubectl logs "pod/${PF_POD}" -c transmission --tail=60 2>&1 |
-    grep -Ei "custom-init|transmission-auth|Loading settings|Whitelist" | sed 's/^/    /'
+  kubectl logs "pod/${PF_POD}" -c transmission --tail=80 2>&1 | sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} apply-settings logs:"
   kubectl logs "pod/${PF_POD}" -c apply-settings --tail=40 2>&1 | sed 's/^/    /'
 }
