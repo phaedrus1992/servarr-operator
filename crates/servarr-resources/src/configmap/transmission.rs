@@ -92,10 +92,14 @@ fi
 rm -f "$TMP" "$AUTH_FILE"
 
 # Fix ownership (best-effort: may not be possible on adopted PVCs owned by a different uid).
-# Mode 644 lets the daemon read the file when the LinuxServer init did not map its user to the
-# operator's uid. The file holds a salted password hash, not plaintext.
+# The daemon may run as a uid this init container did not create. Make the config directory
+# traversable and settings.json readable, so the daemon reads what this script wrote. The
+# file holds a salted password hash, not plaintext.
 if ! chown_err=$(chown {uid}:{gid} "$SETTINGS_FILE" 2>&1); then
     echo "Warning: could not chown settings.json to {uid}:{gid} (continuing): $chown_err"
+fi
+if ! chmod_err=$(chmod 755 "$(dirname "$SETTINGS_FILE")" 2>&1); then
+    echo "Warning: could not chmod the config directory to 755 (continuing): $chmod_err"
 fi
 if ! chmod_err=$(chmod 644 "$SETTINGS_FILE" 2>&1); then
     echo "Warning: could not chmod settings.json to 644 (continuing): $chmod_err"
