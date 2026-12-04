@@ -515,7 +515,7 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The operator's default settings disable the RPC IP whitelist (`rpc-whitelist-enabled: false`). A client whose address is on the whitelist is exempt from the RPC credentials, so the whitelist would let localhost and the LAN skip the `adminCredentials` authentication. Set `settings.rpc-whitelist-enabled` to `true` only if that exemption is what you want.
+The operator's default settings disable the RPC IP whitelist (`rpc-whitelist-enabled: false`). A client whose address is on the whitelist is exempt from the RPC credentials, so the whitelist would let localhost and the LAN skip the `adminCredentials` authentication. The operator writes these defaults only when the app has no `settings` map. A `settings` map replaces the defaults in full, so set `rpc-whitelist-enabled: false` in it as well. Set it to `true` only if that exemption is what you want.
 
 **PeerPortConfig fields:**
 
