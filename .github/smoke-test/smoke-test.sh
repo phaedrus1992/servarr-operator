@@ -340,7 +340,7 @@ dump_transmission_pod() {
     sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} config dir and uids:"
   kubectl exec "pod/${PF_POD}" -c transmission -- \
-    sh -c 'ls -ldn /config; id; ps -eo uid,user,comm 2>/dev/null | grep -Ei "transmission|init|s6" | head -10' 2>&1 |
+    sh -c 'ls -ldn /config; ls -ln /config/settings.json; id abc; ps -eo uid,args | grep transmission-da; mount | grep -E "on /config|on /downloads"; s6-setuidgid abc sh -c "echo x >> /config/settings.json" 2>&1; echo "write-as-abc=$?"' 2>&1 |
     sed 's/^/    /'
   echo "  media-transmission: pod/${PF_POD} security context:"
   kubectl get pod "${PF_POD}" -o jsonpath='{.spec.securityContext}{"\n"}{.spec.containers[0].securityContext}{"\n"}' 2>&1 |
