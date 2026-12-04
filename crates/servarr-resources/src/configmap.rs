@@ -445,7 +445,7 @@ CRED_USER=$(cat /run/secrets/admin/username)
 # The password file holds the operator-derived salted hash, not the plaintext (#848).
 CRED_PASS=$(cat /run/secrets/admin/password)
 
-echo "[transmission-auth] Setting admin credentials..."
+echo "[transmission-auth] $(date -u +%FT%TZ) Setting admin credentials..."
 TMP=$(mktemp)
 jq \
   --arg user "$CRED_USER" \
@@ -454,7 +454,7 @@ jq \
   "$SETTINGS_FILE" > "$TMP"
 cp "$TMP" "$SETTINGS_FILE"
 rm -f "$TMP"
-echo "[transmission-auth] Admin credentials set successfully."
+echo "[transmission-auth] $(date -u +%FT%TZ) Admin credentials set successfully."
 "#;
 
     let mut data = BTreeMap::new();
