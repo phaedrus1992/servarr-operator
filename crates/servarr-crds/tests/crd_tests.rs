@@ -133,6 +133,7 @@ fn test_crd_serde_roundtrip_all_fields() {
                 size: "2Gi".into(),
                 storage_class: "fast".into(),
                 existing_claim_name: None,
+                allow_cluster_default: false,
             }],
             nfs_mounts: vec![NfsMount {
                 name: "media".into(),

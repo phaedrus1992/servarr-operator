@@ -1,11 +1,19 @@
-//! Default Transmission `settings.json` written by the init container (#834).
+//! The Transmission ConfigMap: the default `settings.json` and the init scripts (#834, #848).
+
+use k8s_openapi::api::core::v1::ConfigMap;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use servarr_crds::{AppConfig, AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp};
+use std::collections::BTreeMap;
+use tracing::warn;
+
+use crate::common;
 
 /// Default Transmission settings written by the init container.
 ///
 /// The RPC IP whitelist is off. A whitelisted client is exempt from the RPC credentials,
 /// so leaving it on would exempt localhost and the LAN from authentication. A user can
 /// enable it through `settings`.
-pub(super) fn default_transmission_settings() -> String {
+fn default_transmission_settings() -> String {
     #[expect(
         clippy::unwrap_used,
         reason = "serde_json::json! literal is always serializable"
@@ -37,12 +45,21 @@ pub(super) fn default_transmission_settings() -> String {
 }
 
 /// Build the init script that merges settings and credentials into `settings.json` (#834, #848).
-pub(super) fn apply_settings_script(uid: i64, gid: i64) -> String {
+fn apply_settings_script(uid: i64, gid: i64) -> String {
     format!(
         r#"#!/bin/sh
 set -e
+# Temp files hold credential-derived JSON, so they must be owner-only and cleaned on
+# every exit path, including a failed jq or copy (#848).
+umask 077
 SETTINGS_FILE="/config/settings.json"
 OVERRIDE_FILE="/scripts/settings-override.json"
+AUTH_FILE=""
+TMP=""
+cleanup() {{
+  rm -f "$AUTH_FILE" "$TMP"
+}}
+trap cleanup EXIT
 
 # Install jq if not present
 if ! command -v jq >/dev/null 2>&1; then
@@ -63,15 +80,24 @@ fi
 # init-transmission-config that occurs when using the FILE__ env var mechanism.
 AUTH_FILE=$(mktemp)
 echo '{{}}' > "$AUTH_FILE"
+# A partial credential mount is a broken projection, not a reason to serve RPC without auth.
+if [ -f /run/secrets/admin/username ] && [ ! -f /run/secrets/admin/password ]; then
+  echo "Error: /run/secrets/admin/username is mounted but /run/secrets/admin/password is not. Mount both files, or neither." >&2
+  exit 1
+fi
+if [ ! -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
+  echo "Error: /run/secrets/admin/password is mounted but /run/secrets/admin/username is not. Mount both files, or neither." >&2
+  exit 1
+fi
 if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
   echo "Injecting admin credentials into settings..."
-  CRED_USER=$(cat /run/secrets/admin/username)
-  # The password file holds the operator-derived salted hash, not the plaintext (#848).
-  CRED_PASS=$(cat /run/secrets/admin/password)
+  # --rawfile keeps the values out of the argument list. The password file holds the
+  # operator-derived salted hash, not the plaintext (#848). A single trailing newline is
+  # stripped explicitly, because shell command substitution used to do that implicitly.
   jq -n \
-    --arg user "$CRED_USER" \
-    --arg pass "$CRED_PASS" \
-    '{{"rpc-authentication-required": true, "rpc-username": $user, "rpc-password": $pass}}' \
+    --rawfile user /run/secrets/admin/username \
+    --rawfile pass /run/secrets/admin/password \
+    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n"))}}' \
     > "$AUTH_FILE"
 fi
 
@@ -80,11 +106,19 @@ fi
 # different uid, then copy back to settings.json (owner-writable).
 echo "Applying settings overrides..."
 TMP=$(mktemp)
-if jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
+# jq quotes the operands in its error text, and one operand holds the rpc-password hash, so
+# the cause is determined here instead of echoing jq's message (#848).
+cause=""
+if ! jq empty "$OVERRIDE_FILE" >/dev/null 2>&1; then
+  cause="settings-override.json is not valid JSON"
+elif ! jq empty "$SETTINGS_FILE" >/dev/null 2>&1; then
+  cause="settings.json is not readable JSON (check file ownership on an adopted PVC)"
+fi
+if [ -z "$cause" ] && jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
     cp "$TMP" "$SETTINGS_FILE" 2>/dev/null \
         || echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
 else
-    echo "Warning: could not read settings.json (check file ownership on adopted PVC), skipping merge"
+    echo "Warning: settings merge failed: ${{cause:-a settings file is not a JSON object}}" >&2
 fi
 rm -f "$TMP" "$AUTH_FILE"
 
@@ -101,4 +135,104 @@ fi
 echo "Settings applied; see any warnings above."
 "#
     )
+}
+
+/// Build the ConfigMap that holds the Transmission settings and init scripts.
+pub(super) fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
+    if !matches!(app.spec.app, AppType::Transmission) {
+        return None;
+    }
+
+    let uid = app.spec.uid.unwrap_or(DEFAULT_UID);
+    let gid = app.spec.gid.unwrap_or(DEFAULT_GID);
+
+    let settings_json = if let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config {
+        if tc.settings.is_null() {
+            default_transmission_settings()
+        } else {
+            serde_json::to_string_pretty(&tc.settings).unwrap_or_else(|e| {
+                warn!(error = %e, "failed to serialize Transmission settings; ConfigMap will have empty settings");
+                String::new()
+            })
+        }
+    } else {
+        default_transmission_settings()
+    };
+
+    let apply_script = apply_settings_script(uid, gid);
+
+    // Custom cont-init.d script that runs AFTER init-transmission-config.
+    // Dependency chain: init-transmission-config → init-config-end → init-mods
+    //   → init-mods-package-install → init-mods-end → init-custom-files
+    // So this script is guaranteed to execute after init-transmission-config has
+    // already written rpc-authentication-required (which may be false if USER/PASS
+    // were not yet in the s6 container env due to the init-envfile race).
+    //
+    // This script re-applies auth settings from the mounted secret, winning the race.
+    let auth_script = r#"#!/bin/sh
+set -e
+# The temp file holds the settings with the rpc-password hash, so it is owner-only and
+# removed on every exit path (#848).
+umask 077
+SETTINGS_FILE="/config/settings.json"
+TMP=""
+cleanup() {
+  rm -f "$TMP"
+}
+trap cleanup EXIT
+
+# A partial credential mount is a broken projection, not a reason to stay silent.
+if [ -f /run/secrets/admin/username ] && [ ! -f /run/secrets/admin/password ]; then
+  echo "[transmission-auth] Error: username is mounted but password is not. Mount both files, or neither." >&2
+  exit 1
+fi
+if [ ! -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
+  echo "[transmission-auth] Error: password is mounted but username is not. Mount both files, or neither." >&2
+  exit 1
+fi
+if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
+  echo "[transmission-auth] No admin credentials mounted, skipping"
+  exit 0
+fi
+
+if [ ! -f "$SETTINGS_FILE" ]; then
+  echo "[transmission-auth] settings.json not found, skipping"
+  exit 0
+fi
+
+echo "[transmission-auth] Setting admin credentials..."
+TMP=$(mktemp)
+# --rawfile keeps the values out of the argument list. The password file holds the
+# operator-derived salted hash, not the plaintext (#848). jq can quote the operands in
+# its error, and this file holds the hash, so its message is not shown: the else branch
+# names the failure instead.
+if jq \
+  --rawfile user /run/secrets/admin/username \
+  --rawfile pass /run/secrets/admin/password \
+  '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))' \
+  "$SETTINGS_FILE" > "$TMP" 2>/dev/null; then
+  cp "$TMP" "$SETTINGS_FILE"
+  echo "[transmission-auth] Admin credentials set successfully."
+else
+  echo "[transmission-auth] Could not apply the admin credentials to settings.json" >&2
+  exit 1
+fi
+"#;
+
+    let mut data = BTreeMap::new();
+    data.insert("settings-override.json".into(), settings_json);
+    data.insert("apply-settings.sh".into(), apply_script);
+    data.insert("99-transmission-auth.sh".into(), auth_script.to_string());
+
+    Some(ConfigMap {
+        metadata: ObjectMeta {
+            name: Some(common::app_name(app)),
+            namespace: Some(common::app_namespace(app)),
+            labels: Some(common::labels(app)),
+            owner_references: Some(vec![common::owner_reference(app)]),
+            ..Default::default()
+        },
+        data: Some(data),
+        ..Default::default()
+    })
 }

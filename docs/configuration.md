@@ -310,9 +310,81 @@ Configures persistent storage. Supports PVC-backed volumes and NFS mounts.
 | `size` | `string` | `"1Gi"` |
 | `storageClass` | `string` | `""` (cluster default) |
 | `existingClaimName` | `string` | -- |
+| `allowClusterDefault` | `bool` | `false` |
 
 When `existingClaimName` is set, the operator mounts that pre-existing PVC
 instead of creating a new one (it does not own or delete the claim).
+
+The `/config` volume of Cleanuparr, Houndarr and Unpackerr is a protected config volume: each
+app keeps an embedded SQLite database there, and an NFS-backed claim breaks its locking. For
+those volumes the operator will not create a claim from the cluster default. It uses the
+operator's `defaultConfigStorageClass`, or an explicit `storageClass`, or the volume's
+`allowClusterDefault: true`. If none of those applies, no claim is created and the ServarrApp
+reports `ConfigStorageReady=False` with reason `StorageClassRequired`. See
+[installation](installation.md#defaultconfigstorageclass).
+
+### Migrating a protected config claim off NFS
+
+A claim's StorageClass is immutable, so the migration makes a new claim and points the app at
+it through `existingClaimName`. The old claim is never deleted by the operator.
+
+```bash
+# 1. Stop the app, so SQLite is not copied mid-write. The operator restores the replica
+#    count on its next reconcile, so run steps 2 and 3 before that happens.
+kubectl -n media scale deploy/media-cleanuparr --replicas=0
+
+# 2. Create a new claim on the safe class the operator default uses (or any class you name).
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media-cleanuparr-config-local
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: openebs-hostpath
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# 3. Copy /config from the old claim to the new one with a one-off pod.
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cleanuparr-config-copy
+spec:
+  restartPolicy: Never
+  containers:
+    - name: copy
+      image: busybox
+      command: ["sh", "-c", "cp -a /old/. /new/"]
+      volumeMounts:
+        - {name: old, mountPath: /old}
+        - {name: new, mountPath: /new}
+  volumes:
+    - name: old
+      persistentVolumeClaim: {claimName: media-cleanuparr-config}
+    - name: new
+      persistentVolumeClaim: {claimName: media-cleanuparr-config-local}
+EOF
+kubectl -n media wait --for=condition=Succeeded pod/cleanuparr-config-copy --timeout=10m
+kubectl -n media logs cleanuparr-config-copy
+kubectl -n media delete pod cleanuparr-config-copy
+
+# 4. Point the ServarrApp at the new claim, then scale back up. The operator restores any
+#    compiled default volume this patch omits, so only the config volume changes.
+kubectl -n media patch servarrapp media-cleanuparr --type merge -p \
+  '{"spec":{"persistence":{"volumes":[{"name":"config","mountPath":"/config","size":"1Gi","existingClaimName":"media-cleanuparr-config-local"}]}}}'
+kubectl -n media scale deploy/media-cleanuparr --replicas=1
+
+# 5. Verify the app started and its database is healthy, then retire the old claim yourself.
+```
+
+Do not copy a live SQLite database and its WAL file separately: that is not a backup. Stop the
+app first, or use the app's own online backup.
+
+While the claim sits on the wrong class, the ServarrApp reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`, in addition to the `ConfigStorageMigrationAdvisory` Warning Event.
 
 **NfsMount fields:**
 

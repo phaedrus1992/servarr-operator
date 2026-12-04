@@ -1691,42 +1691,53 @@ apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add fai
 /// For Transmission with auth enabled, automatically switch to exec probes
 /// that use curl with credentials, matching the legacy Helm chart behavior.
 fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> ProbeSpec {
-    // Only override if user hasn't explicitly set exec probes already
-    if matches!(app.spec.app, AppType::Transmission)
-        && (app
+    // A Transmission RPC whitelist, which the operator's defaults enable, rejects a plain HTTP
+    // probe from the node (403). curl against localhost always passes, and it is the only
+    // probe that survives an image that enables auth without the operator supplying it (#879).
+    let has_operator_credentials = app.spec.admin_credentials.is_some()
+        || app
             .spec
             .app_config
             .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()))
-            || app.spec.admin_credentials.is_some())
-        && !matches!(probes.liveness.probe_type, ProbeType::Exec)
+            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()));
+    if !matches!(app.spec.app, AppType::Transmission)
+        || !matches!(probes.liveness.probe_type, ProbeType::Http)
     {
-        let exec_cmd = vec![
+        return probes.clone();
+    }
+
+    let command = if has_operator_credentials {
+        vec![
             "/bin/sh".into(),
             "-c".into(),
             r#"curl -sf -u "$USER:$PASS" http://localhost:9091/ >/dev/null"#.into(),
-        ];
-        ProbeSpec {
-            liveness: ProbeConfig {
-                probe_type: ProbeType::Exec,
-                command: exec_cmd.clone(),
-                initial_delay_seconds: probes.liveness.initial_delay_seconds,
-                period_seconds: probes.liveness.period_seconds,
-                timeout_seconds: probes.liveness.timeout_seconds,
-                failure_threshold: probes.liveness.failure_threshold,
-                ..Default::default()
-            },
-            readiness: ProbeConfig {
-                probe_type: ProbeType::Exec,
-                command: exec_cmd,
-                initial_delay_seconds: probes.readiness.initial_delay_seconds,
-                period_seconds: probes.readiness.period_seconds,
-                timeout_seconds: probes.readiness.timeout_seconds,
-                failure_threshold: probes.readiness.failure_threshold,
-                ..Default::default()
-            },
-        }
+        ]
     } else {
-        probes.clone()
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "curl -sf http://localhost:9091/ >/dev/null".into(),
+        ]
+    };
+
+    ProbeSpec {
+        liveness: ProbeConfig {
+            probe_type: ProbeType::Exec,
+            command: command.clone(),
+            initial_delay_seconds: probes.liveness.initial_delay_seconds,
+            period_seconds: probes.liveness.period_seconds,
+            timeout_seconds: probes.liveness.timeout_seconds,
+            failure_threshold: probes.liveness.failure_threshold,
+            ..Default::default()
+        },
+        readiness: ProbeConfig {
+            probe_type: ProbeType::Exec,
+            command,
+            initial_delay_seconds: probes.readiness.initial_delay_seconds,
+            period_seconds: probes.readiness.period_seconds,
+            timeout_seconds: probes.readiness.timeout_seconds,
+            failure_threshold: probes.readiness.failure_threshold,
+            ..Default::default()
+        },
     }
 }

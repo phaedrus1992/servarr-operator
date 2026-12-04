@@ -3,6 +3,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use super::app_config::AppConfig;
+use super::persistence::*;
 use super::status::ServarrAppStatus;
 use super::types::*;
 

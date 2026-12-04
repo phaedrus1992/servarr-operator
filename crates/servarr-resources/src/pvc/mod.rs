@@ -1,11 +1,20 @@
+//! PVC claims for a `ServarrApp`.
+//!
+//! Storage-class resolution lives in [`plan`], so the #820 precedence is testable without a
+//! cluster. This module only turns the plan into the claim list for one app.
+
 use k8s_openapi::api::core::v1::{
     PersistentVolumeClaim, PersistentVolumeClaimSpec, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
-use servarr_crds::{AppConfig, AppDefaults, PvcVolume, ServarrApp, SshMode};
+use servarr_crds::{AppConfig, AppDefaults, ServarrApp, SshMode};
 use std::collections::BTreeMap;
 
 use crate::common;
+
+mod plan;
+
+pub use plan::PvcPlan;
 
 /// # Errors
 ///
@@ -21,31 +30,38 @@ use crate::common;
 ///   `ServarrApp`: the admission webhook that normally catches it at apply-time is optional
 ///   (`WEBHOOK_ENABLED`), so a CR created without it running -- or whose collision only appears
 ///   after an operator upgrade adds a new operator-reserved mount -- can still exist in-cluster.
-pub fn build_all(app: &ServarrApp) -> Result<Vec<PersistentVolumeClaim>, String> {
+///
+/// `default_storage_class` is the operator-wide `DEFAULT_CONFIG_STORAGE_CLASS` setting (#820).
+pub fn build_all(app: &ServarrApp, default_storage_class: Option<&str>) -> Result<PvcPlan, String> {
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let persistence = defaults
         .resolve_persistence(app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
 
-    let mut pvcs: Vec<PersistentVolumeClaim> = persistence
-        .volumes
-        .iter()
-        .filter(|v| v.existing_claim_name.is_none())
-        .map(|v| build_one(app, v))
-        .collect();
+    let mut plan = plan::plan_for(app, &persistence.volumes, default_storage_class);
 
     // Shell mode: one read-write PVC per user for persistent ~/.ssh state
     // (known_hosts, config, identity files).
     if let Some(AppConfig::SshBastion(ref sc)) = app.spec.app_config {
         for user in &sc.users {
             if user.mode == SshMode::Shell {
-                pvcs.push(build_ssh_home_pvc(app, &user.name));
+                plan.claims.push(build_ssh_home_pvc(app, &user.name));
             }
         }
     }
 
-    Ok(pvcs)
+    // Derive the cleanup list from the final claim set so the two cannot diverge: orphan
+    // cleanup detaches these ownerReferences before it deletes a child.
+    plan.claim_names.extend(
+        plan.claims
+            .iter()
+            .filter_map(|claim| claim.metadata.name.clone()),
+    );
+    plan.claim_names.sort_unstable();
+    plan.claim_names.dedup();
+
+    Ok(plan)
 }
 
 fn build_ssh_home_pvc(app: &ServarrApp, username: &str) -> PersistentVolumeClaim {
@@ -60,31 +76,6 @@ fn build_ssh_home_pvc(app: &ServarrApp, username: &str) -> PersistentVolumeClaim
                 )])),
                 ..Default::default()
             }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
-fn build_one(app: &ServarrApp, vol: &PvcVolume) -> PersistentVolumeClaim {
-    let storage_class = if vol.storage_class.is_empty() {
-        None
-    } else {
-        Some(vol.storage_class.clone())
-    };
-
-    PersistentVolumeClaim {
-        metadata: common::metadata(app, &vol.name),
-        spec: Some(PersistentVolumeClaimSpec {
-            access_modes: Some(vec![vol.access_mode.clone()]),
-            resources: Some(VolumeResourceRequirements {
-                requests: Some(BTreeMap::from([(
-                    "storage".into(),
-                    Quantity(vol.size.clone()),
-                )])),
-                ..Default::default()
-            }),
-            storage_class_name: storage_class,
             ..Default::default()
         }),
         ..Default::default()
