@@ -703,3 +703,38 @@ spec:
     enabled: true
     intervalSeconds: 30
 ```
+
+## 6. Transmission RPC Accepts Requests Without Credentials
+
+### Symptom
+
+A `Transmission` app has `adminCredentials` set, but its RPC endpoint answers a request that carries no credentials.
+The daemon may also log a read failure for `/config/settings.json`.
+
+### Diagnosis
+
+On the node, check for the distribution's AppArmor profile:
+
+```bash
+sudo aa-status | grep transmission
+```
+
+If the `transmission-daemon` profile is loaded, it is attached to `/usr/bin/transmission-daemon` and applies to the container's daemon.
+The profile denies the read of `/config/settings.json`, so the daemon starts on its built-in defaults: the RPC IP whitelist is on and authentication is off.
+
+The node audit log shows the denial:
+
+```text
+apparmor="DENIED" operation="open" class="file" profile="transmission-daemon"
+  name="/config/settings.json" requested_mask="r" denied_mask="r"
+```
+
+### Fix
+
+Unload the host profile. This is a host fix, not an operator setting:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/transmission
+```
+
+The operator does not set `appArmorProfile: RuntimeDefault`, because that stops every app container on a node where the kernel does not enforce AppArmor (#887).
