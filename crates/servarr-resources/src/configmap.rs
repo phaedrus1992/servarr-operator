@@ -604,16 +604,14 @@ mod tests {
     }
 
     #[test]
-    fn transmission_apply_script_leaves_settings_group_readable() {
-        // A 0600 file is unreadable to LSIO init (root without DAC_OVERRIDE). Regress to 0600 and
-        // this test fails (#834).
+    fn transmission_apply_script_leaves_settings_world_readable() {
+        // The daemon can run as a uid the LinuxServer init did not map to the operator's uid.
         let cm = build(&minimal_transmission_app()).expect("transmission ConfigMap");
         let script = cm.data.expect("data")["apply-settings.sh"].clone();
         assert!(
-            script.contains("chmod 660 \"$SETTINGS_FILE\""),
+            script.contains("chmod 644 \"$SETTINGS_FILE\""),
             "script: {script}"
         );
-        assert!(!script.contains("chmod 600"), "script: {script}");
     }
 
     #[test]

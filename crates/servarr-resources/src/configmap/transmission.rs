@@ -91,14 +91,14 @@ else
 fi
 rm -f "$TMP" "$AUTH_FILE"
 
-# Fix ownership (best-effort: may not be possible on adopted PVCs owned by a different uid)
-# Mode 660 keeps the group bit set. LSIO init runs as root without CAP_DAC_OVERRIDE, so it
-# reads this file through the pod fsGroup (#834).
+# Fix ownership (best-effort: may not be possible on adopted PVCs owned by a different uid).
+# Mode 644 lets the daemon read the file when the LinuxServer init did not map its user to the
+# operator's uid. The file holds a salted password hash, not plaintext.
 if ! chown_err=$(chown {uid}:{gid} "$SETTINGS_FILE" 2>&1); then
     echo "Warning: could not chown settings.json to {uid}:{gid} (continuing): $chown_err"
 fi
-if ! chmod_err=$(chmod 660 "$SETTINGS_FILE" 2>&1); then
-    echo "Warning: could not chmod settings.json to 660 (continuing): $chmod_err"
+if ! chmod_err=$(chmod 644 "$SETTINGS_FILE" 2>&1); then
+    echo "Warning: could not chmod settings.json to 644 (continuing): $chmod_err"
 fi
 
 echo "Settings applied; see any warnings above."
