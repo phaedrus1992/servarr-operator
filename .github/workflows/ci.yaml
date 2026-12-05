@@ -54,7 +54,7 @@ jobs:
           # zizmor 1.30 reports the workspace-relative uses: ./... lines in release.yaml.
           # actionlint rejects the $/... replacement, so stay on the last audited release
           # that accepts the current syntax.
-          version: 1.29.0
+          version: 1.33.1
 
   pre-commit-config-lint:
     runs-on: ubuntu-latest
