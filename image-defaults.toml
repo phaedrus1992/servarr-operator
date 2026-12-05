@@ -83,7 +83,7 @@ downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.48"
+tag = "0.25.56"
 port = 9117
 security = "linuxserver"
 downloads = false
