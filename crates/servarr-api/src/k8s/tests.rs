@@ -341,3 +341,39 @@ fn kube_err_public_summary_collapses_non_api_variants() {
         assert!(is_tenant_safe_charset(&summary));
     }
 }
+
+#[tokio::test]
+async fn read_secret_key_rejects_non_utf8_value() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    // "/w==" is base64 for the single byte 0xFF, which is not valid UTF-8.
+    let body = serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "my-secret", "namespace": "ns"},
+        "data": {"password": "/w=="},
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/ns/secrets/my-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let config = kube::Config::new(
+        server
+            .uri()
+            .parse()
+            .expect("mock server URI is a valid URI"),
+    );
+    let client = Client::try_from(config).expect("client builds from a plain HTTP config");
+
+    let err = read_secret_key(&client, "ns", "my-secret", "password")
+        .await
+        .expect_err("0xFF is not valid UTF-8");
+    assert!(
+        matches!(&err, SecretError::InvalidUtf8 { name, key }
+            if name == "my-secret" && key == "password"),
+        "got {err:?}"
+    );
+}
