@@ -433,12 +433,11 @@ mod tests {
     fn is_kube_permission_denied_true_for_auth_variant() {
         let err = kube::Error::Auth(kube::client::AuthError::AuthExecRun {
             cmd: "kubectl".into(),
-            status: std::process::ExitStatus::default(),
-            out: std::process::Output {
+            out: Box::new(std::process::Output {
                 status: std::process::ExitStatus::default(),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
-            },
+            }),
         });
         assert!(is_kube_permission_denied(&err));
     }
@@ -455,12 +454,11 @@ mod tests {
             kube::Error::LinesCodecMaxLineLengthExceeded,
             kube::Error::Auth(kube::client::AuthError::AuthExecRun {
                 cmd: format!("kubectl --token={seed}"),
-                status: std::process::ExitStatus::default(),
-                out: std::process::Output {
+                out: Box::new(std::process::Output {
                     status: std::process::ExitStatus::default(),
                     stdout: seed.as_bytes().to_vec(),
                     stderr: Vec::new(),
-                },
+                }),
             }),
         ];
         for err in errs {
