@@ -61,7 +61,7 @@ impl ClassifyCleanupSeverity for kube::Error {
     }
 
     fn retry_outlook(&self) -> RetryOutlook {
-        // Matched exhaustively (kube::Error is not #[non_exhaustive] as of kube 3.1.0) rather
+        // Matched exhaustively (kube::Error is not #[non_exhaustive] as of kube 5.3.0) rather
         // than an if/else with an implicit catch-all: a boolean check that only special-cased
         // permission errors would silently default every other variant to MaySelfResolve,
         // exactly the "new error type defaults to one outcome silently" failure mode this
