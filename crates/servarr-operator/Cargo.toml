@@ -78,7 +78,7 @@ md5 = "=0.8.1"
 servarr-operator = { path = ".", features = ["test-util"] }
 wiremock.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-http = "=1.5.0"
+http = "=1.6.0"
 temp-env = "=0.3.6"
 tower = "=0.5.3"
 proptest.workspace = true
