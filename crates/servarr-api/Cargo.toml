@@ -16,7 +16,7 @@ base64 = "=0.23.1"
 kube.workspace = true
 k8s-openapi.workspace = true
 overseerr = "=0.1.1"
-sonarr = "=0.1.1"
+sonarr = "=0.1.2"
 radarr = "=0.1.1"
 lidarr = "=0.1.1"
 prowlarr = "=0.1.1"
