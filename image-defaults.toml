@@ -60,7 +60,7 @@ probe_type = "tcp"
 
 [tautulli]
 repository = "linuxserver/tautulli"
-tag = "2.18.2"
+tag = "2.19.1"
 port = 8181
 security = "linuxserver"
 downloads = false
@@ -76,14 +76,14 @@ probe_path = "/api/v1/settings/public"
 
 [maintainerr]
 repository = "ghcr.io/maintainerr/maintainerr"
-tag = "3.33.0"
+tag = "3.34.0"
 port = 6246
 security = "nonroot"
 downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.57"
+tag = "0.25.89"
 port = 9117
 security = "linuxserver"
 downloads = false
@@ -121,7 +121,7 @@ downloads = true
 
 [houndarr]
 repository = "ghcr.io/av1155/houndarr"
-tag = "v1.13.4"
+tag = "v1.14.0"
 port = 8877
 security = "nonroot"
 downloads = false
@@ -135,7 +135,7 @@ downloads = false
 
 [plex]
 repository = "linuxserver/plex"
-tag = "1.43.4"
+tag = "1.43.5"
 port = 32400
 security = "linuxserver"
 downloads = false
