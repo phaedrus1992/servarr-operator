@@ -107,7 +107,7 @@ probe_path = "/status"
 
 [unpackerr]
 repository = "ghcr.io/unpackerr/unpackerr"
-tag = "0.16.1"
+tag = "v1.1.0"
 port = 5656
 security = "nonroot"
 downloads = true
