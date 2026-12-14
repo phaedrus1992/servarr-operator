@@ -33,6 +33,7 @@ mod cleanup;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use download_health::check_download_client_health;
+use peer_blocklist::PeerCheck;
 mod health_throttle;
 mod peer_blocklist;
 mod pvc_apply;
@@ -1209,8 +1210,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         None
     };
 
-    let blocklist_route =
-        peer_blocklist::find_blocked_route(client, &app, &ns, transmission_access.as_ref()).await;
+    let peer_check =
+        peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
 
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
@@ -1235,7 +1236,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             download_data: download_data_condition,
-            blocklist_route,
+            peer_check,
             config_storage: config_storage_condition,
         },
         backup_status,
@@ -2096,8 +2097,8 @@ struct StatusConditions {
     /// Download-client data health (only set for Transmission apps with health checking
     /// enabled — see [`check_download_client_health`]).
     download_data: Option<Condition>,
-    /// TCPRoute that exposes the peer port of an app with a peer blocklist (#873).
-    blocklist_route: Option<String>,
+    /// Whether a peer blocklist sits behind a Gateway (#873).
+    peer_check: PeerCheck,
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
     config_storage: Option<Condition>,
@@ -2162,7 +2163,7 @@ async fn update_status(
         houndarr_sync: houndarr_sync_condition,
         restore: restore_condition,
         download_data: download_data_condition,
-        blocklist_route,
+        peer_check,
         config_storage: config_storage_condition,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
@@ -2249,7 +2250,7 @@ async fn update_status(
     status.set_condition(peer_blocklist::degraded_condition(
         ready,
         ready_replicas,
-        blocklist_route.as_deref(),
+        &peer_check,
         &now,
     ));
 
@@ -7135,7 +7136,7 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
-                blocklist_route: None,
+                peer_check: PeerCheck::Clear,
                 config_storage: None,
             },
             None,
@@ -7218,7 +7219,7 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
-                blocklist_route: None,
+                peer_check: PeerCheck::Clear,
                 config_storage: None,
             },
             None,

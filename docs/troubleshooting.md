@@ -670,7 +670,10 @@ The operator reports `Degraded` when the blocklist is on and a TCPRoute in the a
 It reads the blocklist state from Transmission when `apiHealthCheck.enabled` is `true`, and from `appConfig.transmission.settings` if not.
 It does not read a UDPRoute, or a route in another namespace.
 
-To fix it, turn the blocklist off:
+`Degraded` is `Unknown` with reason `BlocklistCheckFailed` when the operator cannot finish the check.
+
+To fix it, turn the blocklist off in the Transmission preferences, or in the CR.
+A `settings` map replaces every operator default. If the app has no `settings` map today, copy the values that you want to keep, such as `download-dir` and `incomplete-dir`.
 
 ```yaml
 spec:
