@@ -1,7 +1,7 @@
 //! Registration of *arr apps into the companion apps Cleanuparr and Houndarr (#776, #789).
 
 use kube::{Client, ResourceExt};
-use servarr_api::TenantSafeMessage;
+use servarr_api::{HoundarrSearchModes, TenantSafeMessage};
 use servarr_crds::{AppType, ServarrApp};
 use tracing::{error, info, warn};
 
@@ -80,6 +80,21 @@ pub(super) async fn sync_cross_app<T: servarr_api::CrossAppSync>(
         }
     }
     counts
+}
+
+fn search_modes(houndarr: &ServarrApp) -> HoundarrSearchModes {
+    houndarr
+        .spec
+        .houndarr_sync
+        .as_ref()
+        .and_then(|sync| sync.search_defaults.as_ref())
+        .map_or_else(HoundarrSearchModes::default, |defaults| {
+            HoundarrSearchModes {
+                missing: defaults.missing_enabled,
+                cutoff: defaults.cutoff_enabled,
+                upgrade: defaults.upgrade_enabled,
+            }
+        })
 }
 
 /// Count the apps of these kinds whose API key the operator could not read. A failed read
@@ -237,7 +252,8 @@ pub(super) async fn sync_houndarr_apps(
         .await
         .map_err(|e| {
             TenantSafeMessage::new(format!("failed to log in to Houndarr: {}", e.log_summary()))
-        })?;
+        })?
+        .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;
     let counts = sync_cross_app(

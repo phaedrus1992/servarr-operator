@@ -666,6 +666,23 @@ spec:
                     description: Namespace to discover companion apps in. Defaults to Houndarr's own namespace.
                     nullable: true
                     type: string
+                  searchDefaults:
+                    description: Search modes of newly registered instances. All modes are on when absent.
+                    nullable: true
+                    properties:
+                      cutoffEnabled:
+                        default: true
+                        description: Search for items below the quality cutoff.
+                        type: boolean
+                      missingEnabled:
+                        default: true
+                        description: Search for missing items.
+                        type: boolean
+                      upgradeEnabled:
+                        default: true
+                        description: Search for upgrades.
+                        type: boolean
+                    type: object
                 required:
                 - adminCredentialsSecret
                 type: object

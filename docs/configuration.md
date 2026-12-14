@@ -1138,6 +1138,9 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 |---|---|---|
 | `enabled` | `bool` | `false` |
 | `namespaceScope` | `string` | Same namespace as the Houndarr CR |
+| `searchDefaults.missingEnabled` | `bool` | `true` |
+| `searchDefaults.cutoffEnabled` | `bool` | `true` |
+| `searchDefaults.upgradeEnabled` | `bool` | `true` |
 | `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
 
 ```yaml
@@ -1147,6 +1150,10 @@ spec:
     enabled: true
     adminCredentialsSecret: houndarr-admin
 ```
+
+`searchDefaults` applies only when the operator registers an instance.
+The operator does not change an instance that Houndarr already has.
+An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 ---
 

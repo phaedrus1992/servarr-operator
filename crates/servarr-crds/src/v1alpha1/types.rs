@@ -695,6 +695,9 @@ pub struct HoundarrSyncSpec {
     /// Secret shape as the existing admin-credentials pattern
     /// (`docs/admin-credentials.md`).
     pub admin_credentials_secret: String,
+    /// Search modes of newly registered instances. All modes are on when absent.
+    #[serde(default)]
+    pub search_defaults: Option<super::HoundarrSearchDefaults>,
 }
 
 /// Configuration for the in-cluster NFS server deployed by the MediaStack operator.

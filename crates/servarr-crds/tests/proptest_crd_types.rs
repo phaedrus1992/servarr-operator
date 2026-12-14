@@ -944,6 +944,7 @@ proptest::proptest! {
             enabled,
             namespace_scope: namespace_scope.clone(),
             admin_credentials_secret: admin_credentials_secret.clone(),
+            search_defaults: None,
         };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: HoundarrSyncSpec = serde_json::from_str(&json).expect("deserialize");
