@@ -465,6 +465,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_made_service_counts_as_a_route_to_the_app() {
+        let empty = app(json!({}), None);
+        let services = [peer_service(1, json!(2))];
+        let failed: LiveSession = Some(Err(()));
+        assert!(matches!(
+            judge(&empty, &backends("peer-svc", 1), &services, &failed),
+            PeerCheck::Unknown(_)
+        ));
+        assert_eq!(
+            judge(&empty, &backends("other", 1), &services, &failed),
+            PeerCheck::Clear
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_client_is_a_failed_live_read() {
+        let access: Result<TransmissionAccess, String> = Err("no client".into());
+        let live = read_live_session(&app(json!({}), None), Some(&access)).await;
+        assert!(matches!(live, Some(Err(()))));
+        assert!(
+            read_live_session(&app(json!({}), None), None)
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
     fn selects_app_requires_a_non_empty_matching_selector() {
         let app = app(json!({}), None);
         let service = |selector: serde_json::Value| -> Service {
