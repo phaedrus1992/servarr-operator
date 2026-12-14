@@ -1840,7 +1840,8 @@ fn test_configmap_tar_unpack_disabled_returns_none() {
 /// the current owner.
 #[test]
 fn test_deployment_seerr_config_ownership_migration_init_container() {
-    let app = make_app(AppType::Seerr);
+    let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     let deploy =
         servarr_resources::deployment::build(&app, &std::collections::HashMap::new()).unwrap();
     let pod_spec = deploy.spec.unwrap().template.spec.unwrap();
@@ -1933,6 +1934,7 @@ fn has_migrate_config_ownership_container(app: &ServarrApp) -> bool {
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_when_uid_overridden() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.uid = Some(1001);
     assert!(
         !has_migrate_config_ownership_container(&app),
@@ -1944,6 +1946,7 @@ fn test_deployment_seerr_config_ownership_migration_skipped_when_uid_overridden(
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_when_security_overridden() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.security = Some(SecurityProfile {
         profile_type: SecurityProfileType::NonRoot,
         user: 2000,
@@ -1960,6 +1963,7 @@ fn test_deployment_seerr_config_ownership_migration_skipped_when_security_overri
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_for_existing_claim_name() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.persistence = Some(PersistenceSpec {
         volumes: vec![PvcVolume {
             name: "config".into(),
@@ -4096,4 +4100,20 @@ fn test_deployment_disables_service_links_for_every_app_type() {
              <SERVICE>_PORT env vars colliding with app-level env vars of the same name"
         );
     }
+}
+
+/// A Seerr app that asks for the ownership migration (#547).
+fn migrating_seerr(app: &mut ServarrApp) {
+    app.spec.app_config = Some(AppConfig::Seerr(Box::new(servarr_crds::SeerrConfig {
+        migrate_config_ownership: true,
+        ..Default::default()
+    })));
+}
+
+#[test]
+fn test_deployment_seerr_config_ownership_migration_is_off_by_default() {
+    let mut app = make_app(AppType::Seerr);
+    assert!(!has_migrate_config_ownership_container(&app));
+    app.spec.app_config = Some(AppConfig::Seerr(Box::default()));
+    assert!(!has_migrate_config_ownership_container(&app));
 }

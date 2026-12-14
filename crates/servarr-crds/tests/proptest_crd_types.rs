@@ -505,8 +505,13 @@ fn arb_seerr_config() -> impl Strategy<Value = SeerrConfig> {
     (
         prop::option::of(arb_seerr_server_defaults()),
         prop::option::of(arb_seerr_server_defaults()),
+        any::<bool>(),
     )
-        .prop_map(|(sonarr, radarr)| SeerrConfig { sonarr, radarr })
+        .prop_map(|(sonarr, radarr, migrate_config_ownership)| SeerrConfig {
+            sonarr,
+            radarr,
+            migrate_config_ownership,
+        })
 }
 
 fn arb_app_config() -> impl Strategy<Value = AppConfig> {

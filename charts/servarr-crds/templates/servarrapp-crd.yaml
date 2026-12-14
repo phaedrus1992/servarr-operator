@@ -182,6 +182,12 @@ spec:
                       Provides default Sonarr and Radarr server settings used when the operator
                       auto-registers discovered instances in Seerr.
                     properties:
+                      migrateConfigOwnership:
+                        default: false
+                        description: |-
+                          Run a root init container that gives the config files to the Seerr user. Needed only
+                          for a volume that Overseerr wrote. A namespace with restricted Pod Security rejects it.
+                        type: boolean
                       radarr:
                         description: Default Radarr server settings for Seerr registration.
                         nullable: true

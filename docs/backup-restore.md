@@ -474,3 +474,19 @@ above).
 For the full 1.2.x → 1.3.x upgrade path — including `MediaStack` app renames, the Helm
 `defaultImages` key rename, and config-volume ownership — see
 [Upgrading from 1.2.x to 1.3.x](upgrade-1.3.md).
+
+### Config file ownership
+
+Seerr runs as user `1000`. A volume that Overseerr wrote can belong to another user.
+Set `migrateConfigOwnership` to run a root init container that changes the owner:
+
+```yaml
+spec:
+  app: Seerr
+  appConfig:
+    seerr:
+      migrateConfigOwnership: true
+```
+
+The option is off by default. The container does not run when `uid`, `gid`, `security`, or an `existingClaimName` for `config` is set, and admission rejects the combination.
+A namespace with restricted Pod Security rejects the root container. In that namespace, change the file owner outside the workload.

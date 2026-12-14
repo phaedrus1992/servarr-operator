@@ -725,3 +725,24 @@ spec:
     enabled: true
     intervalSeconds: 30
 ```
+
+## 11. Seerr Cannot Write Its Config
+
+### Symptom
+
+A Seerr pod that replaced an Overseerr pod restarts, and its log reports `permission denied` under `/app/config`.
+
+### Diagnosis
+
+Seerr runs as user `1000`. The config volume still belongs to the Overseerr user.
+
+```bash
+kubectl get events --field-selector reason=SeerrMigrationSkipped
+```
+
+That event means that the migration is requested, but `uid`, `gid`, `security`, or `existingClaimName` stops it.
+
+### Fix
+
+Set `appConfig.seerr.migrateConfigOwnership: true`.
+See [Config file ownership](backup-restore.md#config-file-ownership) for the limits of this option.
