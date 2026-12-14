@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Register Lidarr instances in Cleanuparr. Cleanuparr could not see failed Lidarr imports, because the operator registered only Sonarr and Radarr (#789).
 - Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
 - Add `defaultConfigStorageClass` and the `PvcVolume.allowClusterDefault` field. A protected config claim for Cleanuparr, Houndarr or Unpackerr now resolves its StorageClass explicitly, and the ServarrApp reports a `ConfigStorageReady` condition when it cannot (#820).
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).
 - Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
