@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
+mod backup;
 mod history;
 mod queue;
 
@@ -25,8 +26,7 @@ pub enum AppKind {
 /// Client for the Servarr v3 REST API shared by Sonarr, Radarr, Lidarr, and Prowlarr.
 ///
 /// Internally dispatches to the devopsarr SDK crate matching [`AppKind`].
-/// The `create_backup` endpoint is not present in the SDK, so it falls
-/// back to a direct HTTP call.
+/// `create_backup` runs a command and reads the history of commands with a direct HTTP call.
 #[derive(Debug, Clone)]
 pub struct ServarrClient {
     kind: AppKind,
@@ -34,7 +34,7 @@ pub struct ServarrClient {
     radarr_config: radarr::apis::configuration::Configuration,
     lidarr_config: lidarr::apis::configuration::Configuration,
     prowlarr_config: prowlarr::apis::configuration::Configuration,
-    /// Kept for `create_backup` which has no SDK endpoint.
+    /// For the calls that the SDK types cannot make.
     http: HttpClient,
 }
 
@@ -522,16 +522,6 @@ impl ServarrClient {
                     .map_err(map_sdk_err)
             }
         }
-    }
-
-    /// POST `/api/v3/system/backup` — create a new backup.
-    ///
-    /// The SDK crates do not expose a create-backup endpoint, so this
-    /// falls back to a direct HTTP POST.
-    pub async fn create_backup(&self) -> Result<Backup, ApiError> {
-        self.http
-            .post("system/backup", &serde_json::json!({}))
-            .await
     }
 
     /// POST `/api/v3/system/backup/restore/{id}` — restore from a backup.

@@ -13,10 +13,14 @@ Supported app types (Servarr v3):
 - Lidarr
 - Prowlarr
 
-The operator calls the `/api/v3/system/backup` endpoints during its
-reconciliation loop whenever the configured cron schedule fires. Backup
-metadata (last run time, result, count) is reported in the ServarrApp status,
-and Prometheus metrics are emitted for every backup and restore operation.
+During its reconciliation loop, the operator creates a backup when the cron schedule fires.
+It runs the `Backup` command of the app (`/api/v3/command`, or `/api/v1/command` for Lidarr and Prowlarr), and waits up to 60 seconds for it.
+A backup that takes longer is reported as `pending`, and the app finishes it.
+The operator does not read the result of a pending backup.
+On that run it keeps one backup more than `retentionCount`, because the newest file can be incomplete.
+The backup operations metric counts it with the result `pending`.
+It lists and prunes backups through the `system/backup` endpoints.
+Each backup and restore operation emits Kubernetes events and Prometheus metrics.
 
 ## Prerequisites
 
