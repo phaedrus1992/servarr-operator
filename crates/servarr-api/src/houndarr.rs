@@ -32,6 +32,7 @@
 //! against wiremock. This is explicitly a stopgap (per the design spec)
 //! pending #775's investigation into a proper upstream JSON API.
 
+use crate::bounded_body::BoundedBody;
 use serde::Deserialize;
 
 use crate::client::ApiError;
@@ -133,7 +134,7 @@ impl HoundarrClient {
         }
         if !status.is_redirection() {
             let status = status.as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Houndarr error response body");
                 String::new()
             });
@@ -240,14 +241,14 @@ impl CrossAppSync for HoundarrClient {
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Houndarr error response body");
                 String::new()
             });
             return Err(ApiError::ApiResponse { status, body });
         }
 
-        let envelope: StatusEnvelope = resp.json().await.map_err(ApiError::Request)?;
+        let envelope: StatusEnvelope = resp.bounded_json().await?;
         Ok(envelope
             .instances
             .into_iter()
@@ -304,7 +305,7 @@ impl CrossAppSync for HoundarrClient {
             self.confirm_registered(kind, &instance.name).await
         } else {
             let status = status.as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Houndarr error response body");
                 String::new()
             });

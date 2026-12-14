@@ -1,5 +1,6 @@
 //! Bazarr API client for subtitle manager configuration.
 
+use crate::bounded_body::BoundedBody;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -57,7 +58,7 @@ impl BazarrClient {
         if resp.status().is_success() {
             Ok(())
         } else {
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }

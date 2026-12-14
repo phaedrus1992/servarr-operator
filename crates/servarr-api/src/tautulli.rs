@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
@@ -43,7 +44,7 @@ impl TautulliClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -67,7 +68,7 @@ impl HealthCheck for TautulliClient {
         if !resp.status().is_success() {
             return Ok(false);
         }
-        let body: serde_json::Value = resp.json().await.map_err(ApiError::Request)?;
+        let body: serde_json::Value = resp.bounded_json().await?;
         // Tautulli returns {"response": {"result": "success", ...}}
         Ok(body
             .get("response")

@@ -30,6 +30,20 @@ pub(super) struct SyncCounts {
     pub(super) failed: Vec<String>,
 }
 
+/// Log a failed registration change and keep it for the condition message.
+pub(super) fn record_failure(
+    failed: &mut Vec<String>,
+    action: &str,
+    name: &str,
+    error: Option<servarr_api::ApiError>,
+) {
+    if let Some(error) = error {
+        let summary = error.log_summary();
+        warn!(app = %name, error = %summary, "failed to {action}");
+        failed.push(format!("{action} {name}: {summary}"));
+    }
+}
+
 /// The names that one condition message lists.
 const NAMED_FAILURES: usize = 5;
 
@@ -138,12 +152,14 @@ fn search_modes(houndarr: &ServarrApp) -> HoundarrSearchModes {
 
 /// The apps of these kinds whose API key the operator could not read. A failed read is a
 /// failed registration, not an absent app.
-fn unreadable_names(kinds: Kinds, unreadable: &[(AppType, String)]) -> Vec<String> {
+fn unreadable_names(kinds: Kinds, unreadable: &[(AppType, String, String)]) -> Vec<String> {
     unreadable
         .iter()
-        .filter_map(|(app_type, name)| {
+        .filter_map(|(app_type, name, cause)| {
             let (_, kind) = kinds.iter().find(|(kind, _)| kind == app_type)?;
-            Some(format!("{kind} {name}: cannot read the API key Secret"))
+            Some(format!(
+                "{kind} {name}: cannot read the API key Secret: {cause}"
+            ))
         })
         .collect()
 }
@@ -417,8 +433,8 @@ mod tests {
     #[test]
     fn unreadable_names_include_only_the_kinds_of_the_caller() {
         let unreadable = [
-            (AppType::Lidarr, "lidarr".to_string()),
-            (AppType::Seerr, "seerr".to_string()),
+            (AppType::Lidarr, "lidarr".to_string(), "403".to_string()),
+            (AppType::Seerr, "seerr".to_string(), "403".to_string()),
         ];
         assert_eq!(unreadable_names(CLEANUPARR_KINDS, &unreadable).len(), 1);
         assert!(unreadable_names(HOUNDARR_KINDS, &unreadable).is_empty());

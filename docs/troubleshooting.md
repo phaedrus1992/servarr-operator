@@ -623,6 +623,21 @@ kubectl logs deploy/servarr-operator | grep -i orphan
 
 ---
 
+### A child app is refused
+
+The stack status shows a `ChildrenApplied: False` condition when the API server refuses a child `ServarrApp`.
+The condition message names each refused child.
+For a denial by the operator webhook, the message gives the cause.
+For an invalid object, the message names the field.
+The stack applies the other apps.
+A tier after the refused app waits, because the refused app is not ready.
+
+```bash
+kubectl get ms <name> -o jsonpath='{.status.conditions[?(@.type=="ChildrenApplied")]}' | jq .
+```
+
+Correct the cause in `spec.apps` or `spec.defaults` of the `MediaStack`.
+
 ## 10. Stuck Download Queues
 
 ### Symptom

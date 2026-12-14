@@ -25,6 +25,7 @@ use crate::metrics::{
     increment_managed_stacks_list_failure, increment_stack_reconcile_total,
     observe_stack_reconcile_duration, set_managed_stacks,
 };
+use crate::stack_rejects;
 
 const FIELD_MANAGER: &str = "servarr-operator-stack";
 const TIER_TIMEOUT_SECS: i64 = 300; // 5 minutes
@@ -222,6 +223,8 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         })
         .unwrap_or_default();
 
+    let mut rejected: Vec<String> = Vec::new();
+
     // Iterate tiers in order
     for (&tier, apps) in &tiers {
         if tier > 0 && !all_previous_ready {
@@ -300,10 +303,18 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
                 }),
             );
 
-            sa_api
+            if let Err(e) = sa_api
                 .patch(child_name, &pp, &Patch::Apply(child_value))
                 .await
-                .map_err(Error::Kube)?;
+            {
+                // One refused child must not stop the other apps (#931).
+                let Some(cause) = stack_rejects::rejection(&e) else {
+                    return Err(Error::Kube(e));
+                };
+                warn!(%name, child = %child_name, error = %kube_err_summary(&e),
+                    "the API server refused a child app");
+                rejected.push(format!("{child_name}: {cause}"));
+            }
 
             // Read back child status.  Bypassed apps count as "ready" for tier
             // advancement but the actual ready flag is preserved in status.
@@ -396,6 +407,7 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         TenantSafeMessage::new("Spec is valid"),
         &now,
     ));
+    status.set_condition(stack_rejects::condition(&rejected, &now));
 
     if stuck_orphans.is_empty() {
         status.set_condition(Condition::ok(

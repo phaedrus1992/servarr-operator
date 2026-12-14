@@ -43,8 +43,14 @@ mod health_throttle;
 mod loop_analysis;
 mod observation;
 mod peer_blocklist;
+mod prowlarr_sync;
 mod pvc_apply;
 mod rpc_password;
+mod seerr_sync;
+mod series_prune;
+
+use prowlarr_sync::sync_prowlarr_apps;
+use seerr_sync::sync_seerr_servers;
 mod transmission_access;
 use health_throttle::{
     CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
@@ -158,19 +164,21 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
         Api::<ServarrApp>::all(ctx.client.clone())
     };
     tokio::spawn(async move {
+        let mut seen = series_prune::SeenApps::default();
         reflector::reflector(
             app_writer,
             watcher::watcher(apps_for_reflector, watcher::Config::default()),
         )
         // A deleted app must not leave its metric series behind (#835).
-        .for_each(|event| {
+        .for_each(move |event| {
             match event {
-                Ok(watcher::Event::Delete(ref app)) => {
-                    observation::remove_series(app);
-                    download_loops::remove_series(app);
+                Ok(ref event) => {
+                    for app in seen.gone(event) {
+                        observation::remove_series(&app);
+                        download_loops::remove_series(&app);
+                    }
                 }
                 Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
-                Ok(_) => {}
             }
             std::future::ready(())
         })
@@ -2939,13 +2947,15 @@ impl DiscoveredApp {
     }
 }
 
-/// Discover all Servarr v3 apps (Sonarr/Radarr/Lidarr) in a namespace
-/// and resolve their service URLs and API keys.
-async fn discover_namespace_apps(
-    client: &Client,
-    namespace: &str,
-) -> Result<Vec<DiscoveredApp>, TenantSafeMessage> {
-    Ok(discover_apps(client, namespace).await?.apps)
+/// The Sonarr, Radarr, and Lidarr apps whose API key the operator could not read.
+fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> Vec<String> {
+    unreadable
+        .iter()
+        .filter(|(kind, ..)| matches!(kind, AppType::Sonarr | AppType::Radarr | AppType::Lidarr))
+        .map(|(kind, name, cause)| {
+            format!("{kind} {name}: cannot read the API key Secret: {cause}")
+        })
+        .collect()
 }
 
 /// Result of a namespace discovery pass.
@@ -2953,7 +2963,7 @@ async fn discover_namespace_apps(
 struct Discovery {
     apps: Vec<DiscoveredApp>,
     /// Apps that have an `apiKeySecret` which the operator could not read.
-    unreadable: Vec<(AppType, String)>,
+    unreadable: Vec<(AppType, String, String)>,
 }
 
 async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, TenantSafeMessage> {
@@ -2995,7 +3005,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
             Ok(k) => k,
             Err(e) => {
                 warn!(app = %app.name_any(), error = %e.log_summary(), "skipping app: failed to read API key");
-                unreadable.push((app.spec.app.clone(), app.name_any()));
+                unreadable.push((app.spec.app.clone(), app.name_any(), e.public_summary()));
                 continue;
             }
         };
@@ -3023,180 +3033,6 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
     })
 }
 
-/// Sync discovered namespace apps into Prowlarr as registered applications.
-async fn sync_prowlarr_apps(
-    client: &Client,
-    prowlarr: &ServarrApp,
-    target_ns: &str,
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let prowlarr_name = prowlarr.name_any();
-    let ns = prowlarr.namespace().unwrap_or_else(|| "default".into());
-
-    // Build Prowlarr client
-    let secret_name = prowlarr
-        .spec
-        .api_key_secret
-        .as_deref()
-        .ok_or_else(|| TenantSafeMessage::new("Prowlarr sync requires api_key_secret"))?;
-    let prowlarr_key = servarr_api::read_secret_key(client, &ns, secret_name, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Prowlarr API key: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let prowlarr_app_name = servarr_resources::common::service_name(prowlarr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&prowlarr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = prowlarr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let prowlarr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{prowlarr_app_name}.{ns}.svc:{port}"));
-
-    let prowlarr_client =
-        servarr_api::ProwlarrClient::new(&prowlarr_url, &prowlarr_key).map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to create Prowlarr client: {}",
-                e.log_summary()
-            ))
-        })?;
-
-    // Discover apps in target namespace
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-
-    // Get current Prowlarr applications
-    let existing = prowlarr_client.list_applications().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Prowlarr applications: {}",
-            e.log_summary()
-        ))
-    })?;
-
-    // Build a map of existing apps by base URL for diffing
-    let existing_by_url: std::collections::HashMap<String, &servarr_api::prowlarr::ProwlarrApp> =
-        existing
-            .iter()
-            .filter_map(|a| {
-                a.fields
-                    .iter()
-                    .find(|f| f.name == "baseUrl")
-                    .and_then(|f| f.value.as_str())
-                    .map(|url| (url.to_string(), a))
-            })
-            .collect();
-
-    let auto_remove = prowlarr
-        .spec
-        .prowlarr_sync
-        .as_ref()
-        .map(|s| s.auto_remove)
-        .unwrap_or(true);
-
-    // Add or update discovered apps
-    let mut synced_urls = std::collections::HashSet::new();
-    for app in &discovered {
-        synced_urls.insert(app.base_url());
-
-        let implementation = match app.app_type {
-            AppType::Sonarr => "Sonarr",
-            AppType::Radarr => "Radarr",
-            AppType::Lidarr => "Lidarr",
-            _ => continue,
-        };
-
-        let config_contract = match app.app_type {
-            AppType::Sonarr => "SonarrSettings",
-            AppType::Radarr => "RadarrSettings",
-            AppType::Lidarr => "LidarrSettings",
-            _ => continue,
-        };
-
-        let new_app = servarr_api::prowlarr::ProwlarrApp {
-            id: 0,
-            name: app.name.clone(),
-            sync_level: "fullSync".into(),
-            implementation: implementation.into(),
-            config_contract: config_contract.into(),
-            fields: vec![
-                servarr_api::prowlarr::ProwlarrAppField {
-                    name: "baseUrl".into(),
-                    value: serde_json::Value::String(app.base_url()),
-                },
-                servarr_api::prowlarr::ProwlarrAppField {
-                    name: "apiKey".into(),
-                    value: serde_json::Value::String(app.api_key.clone()),
-                },
-            ],
-            tags: Vec::new(),
-        };
-
-        if let Some(existing_app) = existing_by_url.get(&app.base_url()) {
-            // Update if name changed
-            if existing_app.name != app.name {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "updating Prowlarr application");
-                let mut updated = new_app;
-                updated.id = existing_app.id;
-                if let Err(e) = prowlarr_client
-                    .update_application(existing_app.id, &updated)
-                    .await
-                {
-                    let summary = e.log_summary();
-                    warn!(
-                        app = %app.name,
-                        error = %summary,
-                        "failed to update Prowlarr application"
-                    );
-                }
-            }
-        } else {
-            // Add new
-            info!(prowlarr = %prowlarr_name, app = %app.name, "adding application to Prowlarr");
-            if let Err(e) = prowlarr_client.add_application(&new_app).await {
-                let summary = e.log_summary();
-                warn!(app = %app.name, error = %summary, "failed to add Prowlarr application");
-            }
-        }
-    }
-
-    // Remove stale apps (those in Prowlarr but not discovered)
-    if auto_remove {
-        for app in &existing {
-            let url = app
-                .fields
-                .iter()
-                .find(|f| f.name == "baseUrl")
-                .and_then(|f| f.value.as_str())
-                .unwrap_or("");
-            if !url.is_empty() && !synced_urls.contains(url) {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "removing stale application from Prowlarr");
-                if let Err(e) = prowlarr_client.delete_application(app.id).await {
-                    warn!(app = %app.name, error = %e.log_summary(), "failed to remove Prowlarr application");
-                }
-            }
-        }
-    }
-
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "ProwlarrSyncComplete",
-            note: TenantSafeMessage::new(format!("Synced {} apps to Prowlarr", discovered.len())),
-            action: "ProwlarrSync",
-        },
-    )
-    .await;
-
-    Ok(())
-}
-
 /// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
 async fn prowlarr_sync_exists(client: &Client, namespace: &str) -> bool {
     use kube::api::ListParams;
@@ -3211,261 +3047,6 @@ async fn prowlarr_sync_exists(client: &Client, namespace: &str) -> bool {
             false
         }
     }
-}
-
-/// Sync discovered Sonarr/Radarr apps into Seerr as registered servers.
-async fn sync_seerr_servers(
-    client: &Client,
-    seerr: &ServarrApp,
-    target_ns: &str,
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let seerr_name = seerr.name_any();
-    let ns = seerr.namespace().unwrap_or_else(|| "default".into());
-
-    // Build Seerr client
-    let secret_name = seerr
-        .spec
-        .api_key_secret
-        .as_deref()
-        .ok_or_else(|| TenantSafeMessage::new("Seerr sync requires api_key_secret"))?;
-    let seerr_key = servarr_api::read_secret_key(client, &ns, secret_name, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Seerr API key: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let seerr_app_name = servarr_resources::common::service_name(seerr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&seerr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = seerr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let seerr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{seerr_app_name}.{ns}.svc:{port}"));
-
-    let seerr_client = servarr_api::SeerrClient::new(&seerr_url, &seerr_key);
-
-    // Discover Sonarr/Radarr apps in target namespace
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-
-    // Get existing server registrations
-    let existing_sonarr = seerr_client.list_sonarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Sonarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
-    let existing_radarr = seerr_client.list_radarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Radarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
-
-    // Get Seerr config for default profile/directory settings
-    let seerr_config = match &seerr.spec.app_config {
-        Some(servarr_crds::AppConfig::Seerr(c)) => Some(c.as_ref()),
-        _ => None,
-    };
-
-    let auto_remove = seerr
-        .spec
-        .seerr_sync
-        .as_ref()
-        .map(|s| s.auto_remove)
-        .unwrap_or(true);
-
-    // Track which hostname:port combos we sync so we can detect stale entries
-    let mut synced_sonarr_keys: std::collections::HashSet<(String, i32)> =
-        std::collections::HashSet::new();
-    let mut synced_radarr_keys: std::collections::HashSet<(String, i32)> =
-        std::collections::HashSet::new();
-
-    for app in &discovered {
-        let hostname = app.host.clone();
-        let port = f64::from(app.port); // Seerr API uses f64 for port numbers
-        let is4k = app.instance.as_deref() == Some("4k");
-
-        match app.app_type {
-            AppType::Sonarr => {
-                let key = (hostname.clone(), app.port);
-                synced_sonarr_keys.insert(key);
-
-                let sonarr_defaults = seerr_config.and_then(|c| c.sonarr.as_ref());
-                let (profile_id, profile_name, root_folder, enable_season_folders) = if is4k {
-                    let four_k = sonarr_defaults.and_then(|d| d.four_k.as_ref());
-                    (
-                        four_k.map(|f| f.profile_id).unwrap_or(0.0),
-                        four_k.map(|f| f.profile_name.clone()).unwrap_or_default(),
-                        four_k.map(|f| f.root_folder.clone()).unwrap_or_default(),
-                        four_k.and_then(|f| f.enable_season_folders).unwrap_or(true),
-                    )
-                } else {
-                    (
-                        sonarr_defaults.map(|d| d.profile_id).unwrap_or(0.0),
-                        sonarr_defaults
-                            .map(|d| d.profile_name.clone())
-                            .unwrap_or_default(),
-                        sonarr_defaults
-                            .map(|d| d.root_folder.clone())
-                            .unwrap_or_default(),
-                        sonarr_defaults
-                            .and_then(|d| d.enable_season_folders)
-                            .unwrap_or(true),
-                    )
-                };
-
-                let settings = overseerr::models::SonarrSettings::new(
-                    app.name.clone(),
-                    hostname.clone(),
-                    port,
-                    app.api_key.clone(),
-                    false,
-                    profile_id,
-                    profile_name,
-                    root_folder,
-                    is4k,
-                    enable_season_folders,
-                    !is4k,
-                );
-
-                // Match existing by hostname + port
-                if let Some(existing) = existing_sonarr
-                    .iter()
-                    .find(|s| s.hostname == hostname && s.port == port)
-                {
-                    let id = existing.id.unwrap_or(0.0) as i32;
-                    let mut updated = settings;
-                    updated.id = existing.id;
-                    if let Err(e) = seerr_client.update_sonarr(id, updated).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to update Sonarr in Seerr");
-                    }
-                } else {
-                    info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
-                    if let Err(e) = seerr_client.create_sonarr(settings).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to add Sonarr to Seerr");
-                    }
-                }
-            }
-            AppType::Radarr => {
-                let key = (hostname.clone(), app.port);
-                synced_radarr_keys.insert(key);
-
-                let radarr_defaults = seerr_config.and_then(|c| c.radarr.as_ref());
-                let (profile_id, profile_name, root_folder, minimum_availability) = if is4k {
-                    let four_k = radarr_defaults.and_then(|d| d.four_k.as_ref());
-                    (
-                        four_k.map(|f| f.profile_id).unwrap_or(0.0),
-                        four_k.map(|f| f.profile_name.clone()).unwrap_or_default(),
-                        four_k.map(|f| f.root_folder.clone()).unwrap_or_default(),
-                        four_k
-                            .and_then(|f| f.minimum_availability.clone())
-                            .unwrap_or_else(|| "released".to_string()),
-                    )
-                } else {
-                    (
-                        radarr_defaults.map(|d| d.profile_id).unwrap_or(0.0),
-                        radarr_defaults
-                            .map(|d| d.profile_name.clone())
-                            .unwrap_or_default(),
-                        radarr_defaults
-                            .map(|d| d.root_folder.clone())
-                            .unwrap_or_default(),
-                        radarr_defaults
-                            .and_then(|d| d.minimum_availability.clone())
-                            .unwrap_or_else(|| "released".to_string()),
-                    )
-                };
-
-                let settings = overseerr::models::RadarrSettings::new(
-                    app.name.clone(),
-                    hostname.clone(),
-                    port,
-                    app.api_key.clone(),
-                    false,
-                    profile_id,
-                    profile_name,
-                    root_folder,
-                    is4k,
-                    minimum_availability,
-                    !is4k,
-                );
-
-                // Match existing by hostname + port
-                if let Some(existing) = existing_radarr
-                    .iter()
-                    .find(|s| s.hostname == hostname && s.port == port)
-                {
-                    let id = existing.id.unwrap_or(0.0) as i32;
-                    let mut updated = settings;
-                    updated.id = existing.id;
-                    if let Err(e) = seerr_client.update_radarr(id, updated).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to update Radarr in Seerr");
-                    }
-                } else {
-                    info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");
-                    if let Err(e) = seerr_client.create_radarr(settings).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to add Radarr to Seerr");
-                    }
-                }
-            }
-            _ => continue,
-        }
-    }
-
-    // Remove stale servers
-    if auto_remove {
-        for existing in &existing_sonarr {
-            let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_sonarr_keys.contains(&key) {
-                let id = existing.id.unwrap_or(0.0) as i32;
-                info!(seerr = %seerr_name, server = %existing.name, "removing stale Sonarr server from Seerr");
-                if let Err(e) = seerr_client.delete_sonarr(id).await {
-                    warn!(server = %existing.name, error = %e.log_summary(), "failed to remove stale Sonarr from Seerr");
-                }
-            }
-        }
-        for existing in &existing_radarr {
-            let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_radarr_keys.contains(&key) {
-                let id = existing.id.unwrap_or(0.0) as i32;
-                info!(seerr = %seerr_name, server = %existing.name, "removing stale Radarr server from Seerr");
-                if let Err(e) = seerr_client.delete_radarr(id).await {
-                    warn!(server = %existing.name, error = %e.log_summary(), "failed to remove stale Radarr from Seerr");
-                }
-            }
-        }
-    }
-
-    let sonarr_count = discovered
-        .iter()
-        .filter(|a| a.app_type == AppType::Sonarr)
-        .count();
-    let radarr_count = discovered
-        .iter()
-        .filter(|a| a.app_type == AppType::Radarr)
-        .count();
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "SeerrSyncComplete",
-            note: TenantSafeMessage::new(format!(
-                "Synced {sonarr_count} Sonarr + {radarr_count} Radarr servers to Seerr"
-            )),
-            action: "SeerrSync",
-        },
-    )
-    .await;
-
-    Ok(())
 }
 
 /// Sync Bazarr's Sonarr/Radarr integration via POST /api/system/settings.
@@ -3522,7 +3103,7 @@ async fn sync_bazarr_apps(
 
     // An app with an unreadable Secret still exists, so it keeps its Bazarr integration.
     let exists = |kind: AppType| {
-        discovered.iter().any(|a| a.app_type == kind) || unreadable.iter().any(|(t, _)| *t == kind)
+        discovered.iter().any(|a| a.app_type == kind) || unreadable.iter().any(|(t, ..)| *t == kind)
     };
     let has_sonarr = exists(AppType::Sonarr);
     let has_radarr = exists(AppType::Radarr);
@@ -3530,8 +3111,8 @@ async fn sync_bazarr_apps(
     // An app that Bazarr needs and the operator cannot read is not a successful sync.
     let mut first_error: Option<TenantSafeMessage> = unreadable
         .iter()
-        .find(|(t, _)| matches!(t, AppType::Sonarr | AppType::Radarr))
-        .map(|(_, name)| {
+        .find(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .map(|(_, name, _)| {
             TenantSafeMessage::new(format!("cannot read the API key Secret of {name}"))
         });
 
@@ -3718,8 +3299,10 @@ async fn sync_maintainerr_servers(
     failed_apps.extend(
         unreadable
             .iter()
-            .filter(|(kind, _)| !matches!(kind, AppType::Lidarr))
-            .map(|(kind, name)| format!("{kind} {name}: cannot read the API key Secret")),
+            .filter(|(kind, ..)| !matches!(kind, AppType::Lidarr))
+            .map(|(kind, name, cause)| {
+                format!("{kind} {name}: cannot read the API key Secret: {cause}")
+            }),
     );
 
     let mut sonarr_count = 0;
@@ -7222,7 +6805,7 @@ mod tests {
         )
         .await;
 
-        let result = discover_namespace_apps(&client, "test").await;
+        let result = discover_apps(&client, "test").await.map(|d| d.apps);
         assert!(
             result.is_ok(),
             "discover_namespace_apps should succeed, got: {result:?}"
@@ -7295,7 +6878,7 @@ mod tests {
         )
         .await;
 
-        let result = discover_namespace_apps(&client, "test").await;
+        let result = discover_apps(&client, "test").await.map(|d| d.apps);
         assert!(
             result.is_ok(),
             "discover_namespace_apps should succeed, got: {result:?}"
@@ -9642,6 +9225,112 @@ mod tests {
 
     // ---- seerr_sync_exists ----
 
+    /// Mounts a Seerr and one readable or unreadable *arr app, then runs the Seerr sync.
+    async fn run_seerr_sync(
+        mock_server: &MockServer,
+        app_type: AppType,
+        key_status: u16,
+    ) -> String {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+        let mut arr = make_test_app("my-arr", "test", app_type);
+        arr.spec.api_key_secret = Some("arr-key".to_string());
+
+        let secret = json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "seerr-key", "namespace": "test" },
+            "data": { "api-key": "c29uYXJyLWtleQ==" }
+        });
+        for (name, status) in [("seerr-key", 200), ("arr-key", key_status)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(secret.clone()))
+                .mount(mock_server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [arr]
+            })))
+            .mount(mock_server)
+            .await;
+
+        let obj_ref = seerr.object_ref(&());
+        let uri = mock_server.uri();
+        sync_seerr_servers(&client, &seerr, "test", &recorder, &obj_ref, Some(&uri))
+            .await
+            .expect_err("the sync must report the failure")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn sync_seerr_servers_keeps_servers_when_an_app_cannot_be_read() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/settings/radarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 1, "name": "my-arr", "hostname": "my-arr.test.svc", "port": 7878,
+                "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/movies", "is4k": false,
+                "minimumAvailability": "released", "isDefault": true
+            }])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let message = run_seerr_sync(&mock_server, AppType::Radarr, 403).await;
+        assert!(
+            message.contains("cannot read the API key Secret"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_seerr_servers_reports_a_server_that_cannot_be_added() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        for kind in ["sonarr", "radarr"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/settings/{kind}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&mock_server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&mock_server)
+            .await;
+
+        let message = run_seerr_sync(&mock_server, AppType::Sonarr, 200).await;
+        assert!(message.contains("add my-arr"), "{message}");
+    }
+
     #[tokio::test]
     async fn seerr_sync_exists_returns_true_when_seerr_with_sync() {
         use wiremock::matchers::{method, path};
@@ -10473,8 +10162,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let err = discover_namespace_apps(&client, "test")
+        let err = discover_apps(&client, "test")
             .await
+            .map(|d| d.apps)
             .expect_err("a 403 on the ServarrApp list must surface as an error")
             .to_string();
 
@@ -10514,8 +10204,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let err = discover_namespace_apps(&client, "test")
+        let err = discover_apps(&client, "test")
             .await
+            .map(|d| d.apps)
             .expect_err("a malformed list body must surface as an error")
             .to_string();
 

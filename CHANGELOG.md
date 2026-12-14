@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A child app that the API server refuses no longer stops the whole `MediaStack`. The stack applies the other apps and names the refused ones in the new `ChildrenApplied` condition (#931).
+- Prowlarr and Seerr sync no longer removes a registration when the operator cannot read one of the apps. The sync now names each app that fails (#926).
+- Calls to Sonarr, Radarr, Lidarr, Prowlarr, and Seerr now have a timeout. An error now states a timeout, a failed connection, or a bad response, not `status: 0` (#928).
+- Remove the metric series of an app that was deleted while the watch was down (#928).
+- Refuse a response body of more than 32 MiB from an app that the operator calls with its own client (#936).
+- Correct the default image table in the installation guide. The sync script now generates it, and CI checks it (#881).
 - Say in `AppHealthy` that the Transmission probe ran without the admin credentials, and why (#855).
 - Name a timeout, a connection fault, an authentication fault, or a decode fault in the Kubernetes errors of conditions and Events (#854).
 - Refuse to reconcile a `ServarrApp` with no name. The operator made objects named `unknown-*` (#875).
