@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. The operator now needs `delete` on ConfigMaps, so upgrade both charts with the operator (#841).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
 - Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
 - Add `houndarrSync.searchDefaults` for the search modes of new Houndarr instances (#794).

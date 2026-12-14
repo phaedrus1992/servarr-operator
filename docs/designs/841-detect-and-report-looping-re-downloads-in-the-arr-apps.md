@@ -29,3 +29,11 @@ Persist previous active content IDs separately within the same bounded report so
 With tagging enabled, add one stable `looping` tag only to supported entity types, preserving all existing tags. Sonarr episode detection aggregates to series tagging; Radarr uses movie tagging; Lidarr album detection aggregates to artist tagging. This intentionally affects all content under that parent and must be documented. Never remove a pre-existing tag automatically. If the pinned API cannot safely read/merge/update tags, report tagging unsupported while retaining the detection result. A tag-write failure is visible and does not erase loop evidence.
 
 Fixtures must cover repeated polls/restarts, boundaries, duplicate/multi-episode events, manual bulk cleanup, all five classifications, missing fields, partial history, data cap, deterministic report ordering, stale recovery, namespace metrics, and tag preservation. #835 supplies shared observation/metric conventions; neither issue may create an independent conflicting poll or condition writer.
+
+## Implementation notes
+
+The implementation differs from the design in these points.
+
+- `tagDetectedItems` is not implemented, and the field does not exist. It has its own issue.
+- Evidence holds the event type and time. It does not hold quality or custom-format values.
+- A missed deletion leaves the metric series until the operator restarts.

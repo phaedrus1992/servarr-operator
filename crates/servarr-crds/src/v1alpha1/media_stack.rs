@@ -138,6 +138,8 @@ pub struct StackApp {
     #[serde(default)]
     pub api_health_check: Option<ApiHealthCheckSpec>,
     #[serde(default)]
+    pub download_loop_detection: Option<super::DownloadLoopDetectionSpec>,
+    #[serde(default)]
     pub backup: Option<BackupSpec>,
     #[serde(default)]
     pub image_pull_secrets: Option<Vec<String>>,
@@ -332,6 +334,7 @@ impl StackApp {
             app_config: self.app_config.clone(),
             api_key_secret: self.api_key_secret.clone(),
             api_health_check: self.api_health_check.clone(),
+            download_loop_detection: self.download_loop_detection.clone(),
             backup: self.backup.clone(),
             image_pull_secrets: self.image_pull_secrets.clone().or(d.image_pull_secrets),
             pod_annotations,

@@ -37,7 +37,9 @@ use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
 mod cleanuparr_downloads;
 mod cross_app;
+mod download_loops;
 mod health_throttle;
+mod loop_analysis;
 mod observation;
 mod peer_blocklist;
 mod pvc_apply;
@@ -159,7 +161,10 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
         // A deleted app must not leave its metric series behind (#835).
         .for_each(|event| {
             match event {
-                Ok(watcher::Event::Delete(ref app)) => observation::remove_series(app),
+                Ok(watcher::Event::Delete(ref app)) => {
+                    observation::remove_series(app);
+                    download_loops::remove_series(app);
+                }
                 Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
                 Ok(_) => {}
             }
@@ -1007,6 +1012,30 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
     let health_condition = observation.health.or(health_condition);
+    let loop_api = match resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()) {
+        Ok(base_url) => observation::api_client(client, &app, &base_url).await,
+        Err(_) => None,
+    };
+    let loops = download_loops::check_download_loops(
+        client,
+        &app,
+        loop_api.as_ref(),
+        k8s_openapi::jiff::Timestamp::now(),
+    )
+    .await;
+    for title in &loops.new_titles {
+        publish_event(
+            &recorder,
+            &obj_ref,
+            TenantEvent {
+                type_: EventType::Warning,
+                reason: "DownloadLoopDetected",
+                note: TenantSafeMessage::new(format!("Downloaded again and again: {title}")),
+                action: "CheckDownloadLoops",
+            },
+        )
+        .await;
+    }
 
     // Admin credential sync via live API or env-var injection (Sonarr, Radarr, Lidarr,
     // Prowlarr, SABnzbd, Transmission, Jellyfin, Tautulli, Seerr, Bazarr). Not Cleanuparr,
@@ -1283,6 +1312,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
+            download_loops: loops.conditions,
             health_warnings: observation.warnings,
             config_storage: config_storage_condition,
         },
@@ -2147,6 +2177,7 @@ struct StatusConditions {
     /// Whether a peer blocklist sits behind a Gateway (#873).
     peer_check: PeerCheck,
     queue_observed: Option<Condition>,
+    download_loops: Vec<Condition>,
     health_warnings: Option<u32>,
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
@@ -2214,6 +2245,7 @@ async fn update_status(
         download_data: download_data_condition,
         peer_check,
         queue_observed,
+        download_loops,
         health_warnings,
         config_storage: config_storage_condition,
     } = conditions;
@@ -2326,6 +2358,7 @@ async fn update_status(
     ]
     .into_iter()
     .flatten()
+    .chain(download_loops)
     {
         status.set_condition(cond);
     }
@@ -7005,6 +7038,7 @@ mod tests {
                 download_data: None,
                 peer_check: PeerCheck::Clear,
                 queue_observed: None,
+                download_loops: Vec::new(),
                 health_warnings: None,
                 config_storage: None,
             },
@@ -7090,6 +7124,7 @@ mod tests {
                 download_data: None,
                 peer_check: PeerCheck::Clear,
                 queue_observed: None,
+                download_loops: Vec::new(),
                 health_warnings: None,
                 config_storage: None,
             },

@@ -74,6 +74,10 @@ pub mod condition_types {
     pub const APP_HEALTHY: &str = "AppHealthy";
     /// True when the operator read the whole download queue of the app (#835).
     pub const QUEUE_OBSERVED: &str = "QueueObserved";
+    /// True when the operator read the whole history window (#841).
+    pub const DOWNLOAD_LOOPS_OBSERVED: &str = "DownloadLoopsObserved";
+    /// False when an item is downloaded again and again (#841).
+    pub const DOWNLOAD_LOOPS_HEALTHY: &str = "DownloadLoopsHealthy";
     pub const UPDATE_AVAILABLE: &str = "UpdateAvailable";
     pub const ADMIN_CREDENTIALS_CONFIGURED: &str = "AdminCredentialsConfigured";
     /// Cross-app sync health for Bazarr (True = last sync OK, False = last sync failed).

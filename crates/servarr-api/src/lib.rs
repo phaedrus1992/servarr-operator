@@ -32,7 +32,8 @@ pub use prowlarr::ProwlarrClient;
 pub use sabnzbd::SabnzbdClient;
 pub use seerr::SeerrClient;
 pub use servarr_v3::{
-    AppKind, HealthCheckResult, QUEUE_STATES, QUEUE_STATUSES, QueueCounts, ServarrClient,
+    AppKind, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES, QueueCounts,
+    ServarrClient,
 };
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;

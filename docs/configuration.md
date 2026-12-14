@@ -1157,6 +1157,49 @@ After a node restart, one `Connection refused` result is normal while Transmissi
 
 ---
 
+### `downloadLoopDetection`
+
+**Type:** `DownloadLoopDetectionSpec` -- **Optional**
+
+For `Sonarr`, `Radarr`, and `Lidarr`. The operator reads the history of the app and reports the items that it downloads again and again.
+It only reads from the app.
+
+| Sub-field | Type | Default |
+|---|---|---|
+| `enabled` | `bool` | `false` |
+| `pollIntervalSeconds` | `uint32` | `900` (300 to 86400) |
+| `windowDays` | `uint32` | `7` (1 to 30) |
+| `minimumGrabs` | `uint32` | `3` (2 to 100) |
+| `reportLimit` | `uint32` | `20` (1 to 100) |
+
+```yaml
+spec:
+  app: Sonarr
+  apiKeySecret: sonarr-api-key
+  downloadLoopDetection:
+    enabled: true
+```
+
+`DownloadLoopsHealthy` is `False` when an item reached `minimumGrabs` grabs inside the window.
+`DownloadLoopsObserved` is `Unknown` when the history read failed. The last verdict and report stay.
+
+The `<app>-download-loops` ConfigMap holds the report as `report.json`.
+Each entry has a `kind`:
+
+| Kind | Between the grabs |
+|---|---|
+| `failed` | A download failed. |
+| `upgrade` | The app deleted a file to upgrade it. |
+| `reject` | A download was ignored, or an album import was incomplete. |
+| `mixed` | More than one of these. |
+| `unknown` | None of these. |
+
+The report holds release titles, so give read access to the ConfigMap with that in mind.
+A `DownloadLoopDetected` Event appears when an item starts to loop.
+The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts the looping items.
+
+---
+
 ### `houndarrSync`
 
 **Type:** `HoundarrSyncSpec` -- **Optional**

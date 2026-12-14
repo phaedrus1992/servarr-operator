@@ -3,7 +3,10 @@ use serde::Deserialize;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
+mod history;
 mod queue;
+
+pub use history::HistoryRecord;
 
 pub use queue::{QUEUE_STATES, QUEUE_STATUSES, QueueCounts};
 

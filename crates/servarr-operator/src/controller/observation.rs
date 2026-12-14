@@ -419,7 +419,11 @@ fn unreachable_app(app: &ServarrApp, probe: Option<&Condition>, now: &str) -> Ob
     }
 }
 
-async fn api_client(client: &Client, app: &ServarrApp, base_url: &str) -> Option<ServarrClient> {
+pub(super) async fn api_client(
+    client: &Client,
+    app: &ServarrApp,
+    base_url: &str,
+) -> Option<ServarrClient> {
     let secret = app.spec.api_key_secret.as_deref()?;
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let kind = super::app_type_to_kind(&app.spec.app)?;

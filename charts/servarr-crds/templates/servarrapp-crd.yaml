@@ -563,6 +563,43 @@ spec:
                     nullable: true
                     type: string
                 type: object
+              downloadLoopDetection:
+                description: Report the items that Sonarr, Radarr, or Lidarr downloads again and again.
+                nullable: true
+                properties:
+                  enabled:
+                    default: false
+                    description: Read the history of the app and report loops.
+                    type: boolean
+                  minimumGrabs:
+                    default: 3
+                    description: Grabs of one item inside the window that make it a loop, 2 to 100.
+                    format: uint32
+                    maximum: 100.0
+                    minimum: 2.0
+                    type: integer
+                  pollIntervalSeconds:
+                    default: 900
+                    description: Seconds between two reads, 300 to 86400.
+                    format: uint32
+                    maximum: 86400.0
+                    minimum: 300.0
+                    type: integer
+                  reportLimit:
+                    default: 20
+                    description: The most items that the report lists, 1 to 100.
+                    format: uint32
+                    maximum: 100.0
+                    minimum: 1.0
+                    type: integer
+                  windowDays:
+                    default: 7
+                    description: Days of history that each read covers, 1 to 30.
+                    format: uint32
+                    maximum: 30.0
+                    minimum: 1.0
+                    type: integer
+                type: object
               env:
                 default: []
                 items:
