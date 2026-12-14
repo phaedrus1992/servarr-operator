@@ -30,6 +30,8 @@ make_fixture() {
 
   cp "$UNDER_TEST" "$root/scripts/smoke-test-local.sh"
   chmod +x "$root/scripts/smoke-test-local.sh"
+  # The host check is tested by its own script.
+  printf 'exit 0\n' >"$root/scripts/unload-transmission-apparmor.sh"
   touch "$root/Dockerfile"
 
   cat >"$root/.github/smoke-test/smoke-test.sh" <<'INNER'

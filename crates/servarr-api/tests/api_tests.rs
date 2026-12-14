@@ -587,30 +587,6 @@ mod servarr_client {
     }
 
     #[tokio::test]
-    async fn create_backup_returns_backup() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": 1,
-                "name": "sonarr_backup_2024.zip",
-                "path": "/backups/sonarr_backup_2024.zip",
-                "size": 1048576,
-                "time": "2024-01-15T10:30:00Z"
-            })))
-            .mount(&server)
-            .await;
-
-        let client = ServarrClient::new(&server.uri(), "test-key", AppKind::Sonarr).unwrap();
-        let backup = client.create_backup().await.unwrap();
-        assert_eq!(backup.id, 1);
-        assert_eq!(backup.name, "sonarr_backup_2024.zip");
-        assert_eq!(backup.path, "/backups/sonarr_backup_2024.zip");
-        assert_eq!(backup.size, 1_048_576);
-    }
-
-    #[tokio::test]
     async fn list_backups_returns_array() {
         let server = MockServer::start().await;
 

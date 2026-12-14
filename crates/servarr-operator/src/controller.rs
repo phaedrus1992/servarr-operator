@@ -35,6 +35,7 @@ mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
+mod backup_prune;
 mod cleanuparr_downloads;
 mod cross_app;
 mod download_loops;
@@ -1033,7 +1034,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .map(|c| c.status != "True")
         .unwrap_or(false);
 
-    // Backup scheduling (non-blocking)
+    // Backup scheduling (waits for the backup, within a limit)
     let backup_status = maybe_run_backup(
         client,
         &app,
@@ -2565,52 +2566,45 @@ async fn maybe_run_backup(
 
     info!(app = %app_name, "creating backup");
     match api_client.create_backup().await {
-        Ok(backup) => {
-            info!(app = %app_name, backup_id = backup.id, "backup created");
-            increment_backup_operations(app_type, "backup", "success");
+        Ok(made) => {
+            let (result, reason, note) = match made {
+                Some(backup) => {
+                    info!(app = %app_name, backup_id = backup.id, "backup created");
+                    increment_backup_operations(app_type, "backup", "success");
+                    let note = format!("Backup {} created successfully", backup.id);
+                    ("success", "BackupCompleted", note)
+                }
+                // The app still runs it. A new request on the next reconcile adds a second one.
+                None => {
+                    warn!(app = %app_name, "backup still runs in the app");
+                    increment_backup_operations(app_type, "backup", "pending");
+                    let note = "The app still runs the backup. The next one follows the schedule";
+                    (
+                        "pending: the app still runs the backup",
+                        "BackupPending",
+                        note.into(),
+                    )
+                }
+            };
             publish_event(
                 recorder,
                 obj_ref,
                 TenantEvent {
                     type_: EventType::Normal,
-                    reason: "BackupCompleted",
-                    note: TenantSafeMessage::new(format!(
-                        "Backup {} created successfully",
-                        backup.id
-                    )),
+                    reason,
+                    note: TenantSafeMessage::new(note),
                     action: "Backup",
                 },
             )
             .await;
 
-            // Prune old backups if over retention count. A failed list is not silently
-            // dropped: it warns and counts the failure, so old backups quietly accumulating
-            // past retention is visible in metrics rather than only in absent DELETE calls.
             let retention = backup_spec.retention_count;
-            match api_client.list_backups().await {
-                Ok(backups) if backups.len() as u32 > retention => {
-                    let mut sorted = backups;
-                    sorted.sort_by(|a, b| a.time.cmp(&b.time));
-                    let to_delete = sorted.len() - retention as usize;
-                    for old in sorted.iter().take(to_delete) {
-                        if let Err(e) = api_client.delete_backup(old.id).await {
-                            warn!(backup_id = old.id, error = %e.log_summary(), "failed to prune old backup");
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!(
-                        app = %app_name, error = %e.log_summary(),
-                        "failed to list backups for retention pruning; old backups may accumulate"
-                    );
-                    increment_backup_operations(app_type, "prune", "error");
-                }
-            }
+            let keep = backup_prune::keep_count(retention, result == "success");
+            backup_prune::prune_backups(&api_client, keep, &app_name, app_type).await;
 
             Some(servarr_crds::BackupStatus {
                 last_backup_time: Some(chrono_now()),
-                last_backup_result: Some("success".into()),
+                last_backup_result: Some(result.into()),
                 backup_count: retention.min(
                     api_client
                         .list_backups()
@@ -9210,6 +9204,37 @@ mod tests {
         assert_eq!(returned.backup_count, 2);
     }
 
+    async fn mount_backup_list_once(server: &wiremock::MockServer, backups: serde_json::Value) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(backups))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    /// The first list is empty, and the `Backup` command completes.
+    async fn mount_backup_command(server: &wiremock::MockServer) {
+        use wiremock::matchers::{method, path};
+        mount_backup_list_once(server, serde_json::json!([])).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({ "id": 9 })),
+            )
+            .mount(server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": 9, "status": "completed" })),
+            )
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn maybe_run_backup_success_never_backed_up() {
         use servarr_crds::BackupSpec;
@@ -9237,18 +9262,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → returns new backup
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 1,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // GET /api/v3/system/backup → list (called twice: pruning + backup_count)
         // 1 backup ≤ retention of 5 → no pruning needed
@@ -9303,17 +9317,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // 3 backups > retention of 2 → exactly one must be pruned.
         Mock::given(method("GET"))
@@ -9375,17 +9379,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
+        let made = json!([{ "id": 3, "name": "new.zip", "path": "/b/new.zip" }]);
+        mount_backup_list_once(&mock_server, made).await;
 
         // No Mock mounted for GET /api/v3/system/backup, so list_backups() fails (wiremock
         // returns 404 for any unmatched request) — pruning must warn and count the failure,
@@ -9435,17 +9431,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 2,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // retention_count=0 → every existing backup must be pruned.
         Mock::given(method("GET"))
@@ -9503,9 +9489,10 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → 500
+        // POST /api/v3/command → 500
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(ResponseTemplate::new(500).set_body_string("internal error"))
             .mount(&mock_server)
             .await;
@@ -9553,8 +9540,9 @@ mod tests {
 
         // Response body simulates upstream leaking internal detail that must
         // never reach a tenant-visible Event or status field (#398).
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(
                 ResponseTemplate::new(500)
                     .set_body_string("stack trace: /etc/sonarr/secrets.db line 42"),
