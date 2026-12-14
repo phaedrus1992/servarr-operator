@@ -468,8 +468,11 @@ Liveness and readiness probe configuration for the container.
 
 | Sub-field | Type | Default |
 |---|---|---|
-| `liveness` | `ProbeConfig` | Set by app. Most apps use HTTP, and Transmission uses TCP. |
-| `readiness` | `ProbeConfig` | Set by app. Most apps use HTTP, and Transmission uses TCP. |
+| `liveness` | `ProbeConfig` | Set by app. See the note below. |
+| `readiness` | `ProbeConfig` | Set by app. See the note below. |
+
+Most apps use HTTP probes, and Transmission and SSH bastion use TCP probes.
+A Transmission app with credentials gets an `Exec` probe that runs `curl` in the pod.
 
 **ProbeConfig fields:**
 

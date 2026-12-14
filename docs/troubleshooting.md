@@ -109,7 +109,7 @@ kubectl get pvc -l app.kubernetes.io/managed-by=servarr-operator
 
 ### Fix
 
-**Probe misconfiguration:** Most apps have HTTP probes, and Transmission has TCP probes. The initial delay, the period, and the HTTP path differ by app. The default timeout is 5 seconds, and the default failure threshold is 5. Some apps have slow startup or different health endpoints. Override in the CR:
+**Probe misconfiguration:** Most apps have HTTP probes. Transmission and SSH bastion have TCP probes, and Transmission with credentials has `exec` probes. The initial delay, the period, and the HTTP path differ by app. The default timeout is 5 seconds, and the default failure threshold is 5. Some apps have slow startup or different health endpoints. Override in the CR:
 
 ```yaml
 spec:

@@ -29,18 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Image Updates
 
-- **Radarr**: `6.3.0` -> `6.4.4`
-- **Prowlarr**: `2.5.2` -> `2.7.0`
-- **SABnzbd**: `5.1.1` -> `5.1.2`
-- **Tautulli**: `2.18.1` -> `2.19.1`
-- **Seerr**: `v3.4.1` -> `v3.5.2`
-- **Maintainerr**: `3.26.0` -> `3.34.0`
 - **Jackett**: `0.24.2486` -> `0.25.103`
+- **Maintainerr**: `3.26.0` -> `3.34.0`
+- **SABnzbd**: `5.1.1` -> `5.1.2`
+- **Prowlarr**: `2.5.2` -> `2.7.0`
+- **Seerr**: `v3.4.1` -> `v3.5.2`
 - **Bazarr**: `1.6.0` -> `1.6.1`
-- **Subgen**: `2026.07.3` -> `2026.12.2`
 - **Cleanuparr**: `2.10.5` -> `2.11.3`
 - **Houndarr**: `v1.13.2` -> `v1.14.0`
 - **Plex**: `1.43.3` -> `1.43.5`
+- **Radarr**: `6.3.0` -> `6.4.4`
+- **Tautulli**: `2.18.1` -> `2.19.1`
+- **Subgen**: `2026.07.3` -> `2026.12.2`
 
 ### Security
 
