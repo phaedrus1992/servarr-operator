@@ -250,6 +250,7 @@ async fn validate_spec(
     // Rule 1: AppConfig variant must match AppType
     validate_app_config_match(&parsed, &mut errors);
     validate_seerr_migration(&parsed, &mut errors);
+    validate_download_loop_detection(&parsed, &mut errors);
 
     // Rule 2: Port numbers must be in range 1-65535
     validate_port_ranges(&parsed, &mut errors);
@@ -469,6 +470,26 @@ fn validate_seerr_migration(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
             "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
             conflicts.join(", ")
         ));
+    }
+}
+
+fn validate_download_loop_detection(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    let enabled = spec
+        .download_loop_detection
+        .as_ref()
+        .is_some_and(|d| d.enabled);
+    let supported = matches!(
+        spec.app,
+        AppType::Sonarr | AppType::Radarr | AppType::Lidarr
+    );
+    if enabled && !supported {
+        errors.push(format!(
+            "downloadLoopDetection works only for Sonarr, Radarr, and Lidarr, not '{}'",
+            spec.app
+        ));
+    }
+    if enabled && supported && spec.api_key_secret.is_none() {
+        errors.push("downloadLoopDetection needs apiKeySecret to read the history".into());
     }
 }
 
@@ -2512,6 +2533,18 @@ mod tests {
                 .collect();
             proptest::prop_assert_eq!(errors, expected);
         }
+    }
+
+    #[test]
+    fn download_loop_detection_is_refused_for_an_app_without_history() {
+        let spec: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Prowlarr",
+            "downloadLoopDetection": { "enabled": true },
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_download_loop_detection(&spec, &mut errors);
+        assert_eq!(errors.len(), 1);
     }
 
     #[test]

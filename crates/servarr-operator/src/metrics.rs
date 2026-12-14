@@ -9,6 +9,14 @@ lazy_static::lazy_static! {
         &["namespace", "app", "app_type", "state", "status"]
     )
     .expect("metric registration is infallible for a unique name");
+    pub static ref LOOPING_ITEMS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_looping_items",
+            "Items that an arr app downloads again and again"
+        ),
+        &["namespace", "app", "app_type", "kind"]
+    )
+    .expect("metric registration is infallible for a unique name");
     pub static ref TRANSMISSION_TORRENTS: IntGaugeVec = prometheus::register_int_gauge_vec!(
         Opts::new(
             "servarr_operator_transmission_torrents",

@@ -91,6 +91,10 @@ pub struct ServarrAppSpec {
     #[serde(default)]
     pub api_health_check: Option<ApiHealthCheckSpec>,
 
+    /// Report the items that Sonarr, Radarr, or Lidarr downloads again and again.
+    #[serde(default)]
+    pub download_loop_detection: Option<super::DownloadLoopDetectionSpec>,
+
     /// Backup configuration via the app's API.
     #[serde(default)]
     pub backup: Option<BackupSpec>,

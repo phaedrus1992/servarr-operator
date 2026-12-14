@@ -158,6 +158,7 @@ fn test_crd_serde_roundtrip_all_fields() {
         app_config: None,
         api_key_secret: Some("radarr-api-key".into()),
         api_health_check: None,
+        download_loop_detection: None,
         backup: None,
         image_pull_secrets: Some(vec!["ghcr-secret".into()]),
         pod_annotations: Some(std::collections::BTreeMap::from([(
