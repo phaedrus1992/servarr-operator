@@ -38,6 +38,7 @@ use peer_blocklist::PeerCheck;
 mod cleanuparr_downloads;
 mod cross_app;
 mod health_throttle;
+mod observation;
 mod peer_blocklist;
 mod pvc_apply;
 mod rpc_password;
@@ -155,7 +156,15 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
             app_writer,
             watcher::watcher(apps_for_reflector, watcher::Config::default()),
         )
-        .for_each(|_| std::future::ready(()))
+        // A deleted app must not leave its metric series behind (#835).
+        .for_each(|event| {
+            match event {
+                Ok(watcher::Event::Delete(ref app)) => observation::remove_series(app),
+                Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
+                Ok(_) => {}
+            }
+            std::future::ready(())
+        })
         .await;
     });
 
@@ -965,6 +974,17 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         transmission_access.as_ref(),
     )
     .await;
+    // What the app reports about itself replaces the probe result, so one condition wins.
+    let observation = observation::observe_app(
+        client,
+        &app,
+        ctx.app_api_base_override.as_deref(),
+        transmission_access.as_ref(),
+        health_condition.as_ref(),
+        &chrono_now(),
+    )
+    .await;
+    let health_condition = observation.health.or(health_condition);
 
     // Admin credential sync via live API or env-var injection (Sonarr, Radarr, Lidarr,
     // Prowlarr, SABnzbd, Transmission, Jellyfin, Tautulli, Seerr, Bazarr). Not Cleanuparr,
@@ -1240,6 +1260,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             restore: restore_condition,
             download_data: download_data_condition,
             peer_check,
+            queue_observed: observation.queue,
+            health_warnings: observation.warnings,
             config_storage: config_storage_condition,
         },
         backup_status,
@@ -2102,6 +2124,8 @@ struct StatusConditions {
     download_data: Option<Condition>,
     /// Whether a peer blocklist sits behind a Gateway (#873).
     peer_check: PeerCheck,
+    queue_observed: Option<Condition>,
+    health_warnings: Option<u32>,
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
     config_storage: Option<Condition>,
@@ -2167,6 +2191,8 @@ async fn update_status(
         restore: restore_condition,
         download_data: download_data_condition,
         peer_check,
+        queue_observed,
+        health_warnings,
         config_storage: config_storage_condition,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
@@ -2193,6 +2219,7 @@ async fn update_status(
         observed_generation: generation,
         conditions: Vec::new(),
         backup_status,
+        health_warning_count: health_warnings,
     };
 
     // DeploymentReady
@@ -2273,6 +2300,7 @@ async fn update_status(
         houndarr_sync_condition,
         restore_condition,
         download_data_condition,
+        queue_observed,
     ]
     .into_iter()
     .flatten()
@@ -5576,6 +5604,7 @@ mod tests {
                 last_transition_time,
             }],
             backup_status: None,
+            health_warning_count: None,
         }
     }
 
@@ -6953,6 +6982,8 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                queue_observed: None,
+                health_warnings: None,
                 config_storage: None,
             },
             None,
@@ -7036,6 +7067,8 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                queue_observed: None,
+                health_warnings: None,
                 config_storage: None,
             },
             None,
@@ -9118,6 +9151,7 @@ mod tests {
         };
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(existing_status.clone()),
+            health_warning_count: None,
             ..Default::default()
         });
 

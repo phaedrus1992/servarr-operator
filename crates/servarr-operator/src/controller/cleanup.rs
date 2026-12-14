@@ -155,9 +155,10 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             // classify further) are left as may-self-resolve, matching the prior undifferentiated
             // behavior for both. Any other ApiResponse status (5xx, 429, or unmapped) is a
             // server-side condition that can plausibly clear on its own.
-            Self::ApiResponse { .. } | Self::Request(_) | Self::OperationFailed { .. } => {
-                RetryOutlook::MaySelfResolve
-            }
+            Self::ApiResponse { .. }
+            | Self::Request(_)
+            | Self::OperationFailed { .. }
+            | Self::IncompleteSnapshot(_) => RetryOutlook::MaySelfResolve,
         }
     }
 }

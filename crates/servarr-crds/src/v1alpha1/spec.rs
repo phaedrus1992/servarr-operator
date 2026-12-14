@@ -17,7 +17,8 @@ use super::types::*;
     shortname = "sa",
     printcolumn = r#"{"name":"App","type":"string","jsonPath":".spec.app"}"#,
     printcolumn = r#"{"name":"Instance","type":"string","jsonPath":".spec.instance","priority":1}"#,
-    printcolumn = r#"{"name":"Ready","type":"boolean","jsonPath":".status.ready"}"#
+    printcolumn = r#"{"name":"Ready","type":"boolean","jsonPath":".status.ready"}"#,
+    printcolumn = r#"{"name":"Warnings","type":"integer","jsonPath":".status.healthWarningCount","priority":1}"#
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ServarrAppSpec {
