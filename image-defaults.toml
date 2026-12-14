@@ -22,7 +22,7 @@ downloads = true
 
 [radarr]
 repository = "linuxserver/radarr"
-tag = "6.4.4"
+tag = "7.0.3"
 port = 7878
 security = "linuxserver"
 downloads = true
