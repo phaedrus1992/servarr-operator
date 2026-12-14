@@ -16,6 +16,7 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{
     AppConfig, AppDefaults, AppType, RouteType, ServarrApp, ServarrAppSpec, SshMode,
 };
+use servarr_resources::seerr_migration;
 use tracing::{debug, info, warn};
 
 use crate::controller::normalize_backup_schedule;
@@ -459,29 +460,10 @@ fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
 /// The ownership migration runs as root, so admission refuses it beside any setting that
 /// changes the user or the volume that it would act on (#547).
 fn validate_seerr_migration(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
-    let Some(AppConfig::Seerr(ref seerr)) = spec.app_config else {
-        return;
-    };
-    if !seerr.migrate_config_ownership {
+    if !seerr_migration::requested(spec) {
         return;
     }
-    let existing_claim = spec.persistence.as_ref().is_some_and(|p| {
-        p.volumes
-            .iter()
-            .any(|v| v.name == "config" && v.existing_claim_name.is_some())
-    });
-    let conflicts: Vec<&str> = [
-        ("uid", spec.uid.is_some()),
-        ("gid", spec.gid.is_some()),
-        ("security", spec.security.is_some()),
-        (
-            "persistence.volumes[config].existingClaimName",
-            existing_claim,
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(field, set)| set.then_some(field))
-    .collect();
+    let conflicts = seerr_migration::blockers(spec);
     if !conflicts.is_empty() {
         errors.push(format!(
             "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
@@ -2479,6 +2461,58 @@ mod tests {
     }
 
     // ── validate_no_duplicate_instance (admission-rejection message sanitization) ──
+
+    proptest::proptest! {
+        /// Every mix of overrides: admission names exactly the ones that are set.
+        #[test]
+        fn seerr_migration_names_exactly_the_set_overrides(
+            requested in proptest::bool::ANY,
+            uid in proptest::bool::ANY,
+            gid in proptest::bool::ANY,
+            security in proptest::bool::ANY,
+            claim in proptest::bool::ANY,
+        ) {
+            let mut value = serde_json::json!({
+                "app": "Seerr",
+                "appConfig": { "seerr": { "migrateConfigOwnership": requested } },
+            });
+            if uid {
+                value["uid"] = 2000.into();
+            }
+            if gid {
+                value["gid"] = 2000.into();
+            }
+            if security {
+                value["security"] = serde_json::json!({});
+            }
+            if claim {
+                value["persistence"] = serde_json::json!({ "volumes": [{
+                    "name": "config", "mountPath": "/app/config", "existingClaimName": "c",
+                }]});
+            }
+            let spec: ServarrAppSpec = serde_json::from_value(value).unwrap();
+            let mut errors = Vec::new();
+            validate_seerr_migration(&spec, &mut errors);
+
+            let set: Vec<&str> = [
+                ("uid", uid),
+                ("gid", gid),
+                ("security", security),
+                ("persistence.volumes[config].existingClaimName", claim),
+            ]
+            .into_iter()
+            .filter_map(|(field, on)| on.then_some(field))
+            .collect();
+            let expected: Vec<String> = (requested && !set.is_empty())
+                .then(|| format!(
+                    "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
+                    set.join(", ")
+                ))
+                .into_iter()
+                .collect();
+            proptest::prop_assert_eq!(errors, expected);
+        }
+    }
 
     #[test]
     fn seerr_migration_is_refused_beside_an_override() {

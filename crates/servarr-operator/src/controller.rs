@@ -621,6 +621,28 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .await;
     }
 
+    // A requested migration that the gates stop must not be silent (#547).
+    if servarr_resources::seerr_migration::requested(&app.spec) {
+        let blockers = servarr_resources::seerr_migration::blockers(&app.spec);
+        if !blockers.is_empty() {
+            publish_event(
+                &recorder,
+                &obj_ref,
+                TenantEvent {
+                    type_: EventType::Warning,
+                    reason: "SeerrMigrationSkipped",
+                    note: TenantSafeMessage::new(format!(
+                        "appConfig.seerr.migrateConfigOwnership does not run while these are \
+                         set: {}",
+                        blockers.join(", ")
+                    )),
+                    action: "BuildDeployment",
+                },
+            )
+            .await;
+        }
+    }
+
     // Issue #44: an AppType rename (e.g. Overseerr -> Seerr) changes the
     // `app.kubernetes.io/name` selector label baked into
     // Deployment.spec.selector.matchLabels. That field is immutable on

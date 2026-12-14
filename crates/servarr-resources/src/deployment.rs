@@ -14,6 +14,7 @@ use servarr_crds::*;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::common;
+use crate::seerr_migration;
 
 mod entry_patch;
 use entry_patch::ENTRY_PATCH_SCRIPT;
@@ -1473,11 +1474,8 @@ fn build_init_containers(
     // root+CHOWN container against it. A user who has deliberately customized any of these
     // is also better positioned to manage the migration themselves.
     if matches!(app.spec.app, AppType::Seerr)
-        && migrates_config_ownership(app)
-        && app.spec.uid.is_none()
-        && app.spec.gid.is_none()
-        && app.spec.security.is_none()
-        && !config_volume_uses_existing_claim(app)
+        && seerr_migration::requested(&app.spec)
+        && seerr_migration::blockers(&app.spec).is_empty()
     {
         let chown_script = format!(
             "find /app/config \\( \\! -user {uid} -o \\! -group {gid} \\) \
@@ -1513,22 +1511,6 @@ fn build_init_containers(
     }
 
     init
-}
-
-/// Whether the app's `config` volume is bound to a user-supplied claim rather than one the
-/// operator provisions and owns. Skip privileged migration containers on user-supplied
-/// claims -- the operator should never chown storage it didn't create.
-fn migrates_config_ownership(app: &ServarrApp) -> bool {
-    matches!(app.spec.app_config, Some(AppConfig::Seerr(ref sc)) if sc.migrate_config_ownership)
-}
-
-fn config_volume_uses_existing_claim(app: &ServarrApp) -> bool {
-    app.spec
-        .persistence
-        .as_ref()
-        .into_iter()
-        .flat_map(|p| p.volumes.iter())
-        .any(|v| v.name == "config" && v.existing_claim_name.is_some())
 }
 
 /// Build SSH bastion init containers for host key generation and entry.sh patching.

@@ -312,6 +312,7 @@ async fn observe_transmission(
         Some(Ok(access)) => access,
         // The counts keep their last values, so say that they are old.
         _ => {
+            warn!(app = %series.app, "no Transmission client, the torrent counts are old");
             series.record(TORRENTS, false);
             return;
         }
@@ -351,8 +352,10 @@ pub(super) async fn observe_app(
     if let Some(reported) = existing.filter(|c| c.reason == HEALTH_ERRORS)
         && is_destructive_poll_throttled(Some(reported), check.interval_seconds, now)
     {
+        // An app that no longer answers says more than its old health errors.
+        let probe_failed = probe.is_some_and(|c| c.status == "False");
         return Observation {
-            health: Some(reported.clone()),
+            health: (!probe_failed).then(|| reported.clone()),
             ..Observation::previous(app)
         };
     }

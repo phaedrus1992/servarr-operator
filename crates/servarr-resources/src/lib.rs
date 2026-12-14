@@ -7,5 +7,6 @@ pub mod networkpolicy;
 pub mod nfs_server;
 pub mod pvc;
 pub mod secret;
+pub mod seerr_migration;
 pub mod service;
 pub mod tcproute;
