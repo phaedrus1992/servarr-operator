@@ -27,6 +27,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
 - Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
 
+### Image Updates
+
+- **Radarr**: `6.3.0` -> `6.4.4`
+- **Prowlarr**: `2.5.2` -> `2.7.0`
+- **SABnzbd**: `5.1.1` -> `5.1.2`
+- **Tautulli**: `2.18.1` -> `2.19.1`
+- **Seerr**: `v3.4.1` -> `v3.5.2`
+- **Maintainerr**: `3.26.0` -> `3.34.0`
+- **Jackett**: `0.24.2486` -> `0.25.103`
+- **Bazarr**: `1.6.0` -> `1.6.1`
+- **Subgen**: `2026.07.3` -> `2026.12.2`
+- **Cleanuparr**: `2.10.5` -> `2.11.3`
+- **Houndarr**: `v1.13.2` -> `v1.14.0`
+- **Plex**: `1.43.3` -> `1.43.5`
+
 ### Security
 
 - Upgrade `serde_json` to 1.0.157 to close RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
@@ -37,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
+- Set `rpc-whitelist-enabled: false` in the default Transmission settings. The LinuxServer image sets this value again at each start, so set `WHITELIST` in `env` to control the whitelist.
 - Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
 - Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
 - Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
@@ -47,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).
-- Write Transmission `settings.json` with mode 0660, so the LinuxServer init can read it (#834).
+- Write Transmission `settings.json` with a mode that lets the LinuxServer init read it (#834).
 - Throttle the Transmission self-heal pass by `intervalSeconds` for every condition status. A torrent stuck in a local data error no longer runs `torrent-verify` on every reconcile (#844).
 - Name the reason in the `CredentialReadError` condition when `adminCredentials` cannot be read. The message no longer blames the secret contents for an RBAC or timeout error (#846).
 - Report a failed Transmission call during the self-heal pass as `RemediationRpcError`, not as pending verify. Count torrents that settle with data present on their own, and keep a torrent without a `hashString` visible when other torrents recover (#845).

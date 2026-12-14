@@ -468,20 +468,20 @@ Liveness and readiness probe configuration for the container.
 
 | Sub-field | Type | Default |
 |---|---|---|
-| `liveness` | `ProbeConfig` | HTTP `/`, delay 30s |
-| `readiness` | `ProbeConfig` | HTTP `/`, delay 10s |
+| `liveness` | `ProbeConfig` | Set by app. Most apps use HTTP, and Transmission uses TCP. |
+| `readiness` | `ProbeConfig` | Set by app. Most apps use HTTP, and Transmission uses TCP. |
 
 **ProbeConfig fields:**
 
 | Field | Type | Default |
 |---|---|---|
-| `probeType` | `ProbeType` | `Http` |
+| `probeType` | `ProbeType` | The app default |
 | `path` | `string` | `"/"` |
 | `command` | `[]string` | `[]` (Exec probes only) |
 | `initialDelaySeconds` | `int32` | `30` |
 | `periodSeconds` | `int32` | `10` |
-| `timeoutSeconds` | `int32` | `1` |
-| `failureThreshold` | `int32` | `3` |
+| `timeoutSeconds` | `int32` | `5` |
+| `failureThreshold` | `int32` | `5` |
 
 Valid `probeType` values: `Http`, `Tcp`, `Exec`
 

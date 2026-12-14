@@ -172,6 +172,30 @@ fn test_deployment_transmission_probe_is_tcp_without_credentials() {
 }
 
 #[test]
+fn test_deployment_transmission_http_probe_uses_localhost_without_credentials() {
+    // An RPC whitelist or image auth rejects an HTTP probe from the node.
+    let mut app = make_app(AppType::Transmission);
+    let http = servarr_crds::ProbeConfig {
+        probe_type: Some(servarr_crds::ProbeType::Http),
+        ..Default::default()
+    };
+    app.spec.probes = Some(servarr_crds::ProbeSpec {
+        liveness: http.clone(),
+        readiness: http,
+    });
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let startup = pod.containers[0]
+        .startup_probe
+        .as_ref()
+        .expect("startup probe");
+    let exec = startup.exec.as_ref().expect("exec probe");
+    let script = exec.command.as_ref().unwrap().join(" ");
+    assert!(script.contains("curl -sf http://localhost:9091/"));
+    assert!(!script.contains("-u "));
+}
+
+#[test]
 fn test_deployment_transmission_probe_sends_credentials_when_given() {
     let mut app = make_app(AppType::Transmission);
     app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
