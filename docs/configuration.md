@@ -1182,6 +1182,10 @@ spec:
 
 `DownloadLoopsHealthy` is `False` when an item reached `minimumGrabs` grabs inside the window.
 `DownloadLoopsObserved` is `Unknown` when the history read failed. The last verdict and report stay.
+A release that is grabbed again after a failure, a deletion, or an import counts again.
+
+The operator writes the report only when its findings change.
+`windowStart` and `windowEnd` show the read that last changed it.
 
 The `<app>-download-loops` ConfigMap holds the report as `report.json`.
 Each entry has a `kind`:
@@ -1195,7 +1199,8 @@ Each entry has a `kind`:
 | `unknown` | None of these. |
 
 The report holds release titles, so give read access to the ConfigMap with that in mind.
-A `DownloadLoopDetected` Event appears when an item starts to loop.
+A `DownloadLoopDetected` Event appears when items start to loop.
+One Event names up to 3 of the new items and counts the others.
 The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts the looping items.
 
 ---

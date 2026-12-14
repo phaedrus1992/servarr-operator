@@ -1012,25 +1012,21 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
     let health_condition = observation.health.or(health_condition);
-    let loop_api = match resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()) {
-        Ok(base_url) => observation::api_client(client, &app, &base_url).await,
-        Err(_) => None,
-    };
     let loops = download_loops::check_download_loops(
         client,
         &app,
-        loop_api.as_ref(),
+        resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()),
         k8s_openapi::jiff::Timestamp::now(),
     )
     .await;
-    for title in &loops.new_titles {
+    if let Some(note) = &loops.announcement {
         publish_event(
             &recorder,
             &obj_ref,
             TenantEvent {
                 type_: EventType::Warning,
                 reason: "DownloadLoopDetected",
-                note: TenantSafeMessage::new(format!("Downloaded again and again: {title}")),
+                note: TenantSafeMessage::new(note),
                 action: "CheckDownloadLoops",
             },
         )

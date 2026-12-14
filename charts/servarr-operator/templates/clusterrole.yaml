@@ -48,7 +48,7 @@ rules:
   # ConfigMaps: owns() watch + SSA create/patch
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["list", "watch", "create", "patch", "delete"]
+    verbs: ["list", "watch", "create", "patch"]
   # PVCs: get for existence check + SSA create/patch
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]

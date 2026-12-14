@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use k8s_openapi::jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use servarr_api::HistoryRecord;
 
@@ -62,6 +63,30 @@ pub(super) struct LoopEntry {
     pub(super) evidence: Vec<Evidence>,
 }
 
+/// The grabs, with one entry for the rows that describe one download.
+///
+/// A torrent keeps its download id when it is grabbed again. So a failure, a deletion, or an
+/// import ends a download, and the next grab counts. A row with no download id stands alone.
+fn distinct_grabs<'a>(events: &[&'a HistoryRecord]) -> Vec<&'a HistoryRecord> {
+    let mut active = BTreeSet::new();
+    let mut grabs = Vec::new();
+    for record in events {
+        if record.event == "grabbed" {
+            let id = record.download_id.as_deref();
+            if id.is_none_or(|d| active.insert(d)) {
+                grabs.push(*record);
+            }
+        } else if cause(record).is_some() || record.event.ends_with("Imported") {
+            active.clear();
+        }
+    }
+    grabs
+}
+
+fn time_of(record: &HistoryRecord) -> Timestamp {
+    record.date.parse().unwrap_or(Timestamp::MIN)
+}
+
 /// The records that are not a grab and that explain why the next grab happened.
 fn cause(record: &HistoryRecord) -> Option<LoopKind> {
     match record.event.as_str() {
@@ -99,18 +124,9 @@ pub(super) fn find_loops(records: &[HistoryRecord], minimum: usize) -> Vec<LoopE
 }
 
 fn entry(content_id: i32, mut events: Vec<&HistoryRecord>, minimum: usize) -> Option<LoopEntry> {
-    events.sort_by(|a, b| (&a.date, a.id).cmp(&(&b.date, b.id)));
-    // Two rows for one download are one grab. A row with no download id stands alone.
-    let mut downloads = BTreeSet::new();
-    let grabs: Vec<&&HistoryRecord> = events
-        .iter()
-        .filter(|r| r.event == "grabbed")
-        .filter(|r| {
-            r.download_id
-                .as_ref()
-                .is_none_or(|d| downloads.insert(d.clone()))
-        })
-        .collect();
+    // Text order differs from time order when the fraction digits vary.
+    events.sort_by_key(|r| (time_of(r), r.id));
+    let grabs = distinct_grabs(&events);
     if grabs.len() < minimum {
         return None;
     }
@@ -118,7 +134,7 @@ fn entry(content_id: i32, mut events: Vec<&HistoryRecord>, minimum: usize) -> Op
     // Only what happened between the first and the last grab can explain a grab.
     let causes: BTreeSet<LoopKind> = events
         .iter()
-        .filter(|r| r.date >= first.date && r.date <= last.date)
+        .filter(|r| (time_of(first)..=time_of(last)).contains(&time_of(r)))
         .filter_map(|r| cause(r))
         .collect();
     let kind = match (causes.len(), causes.first()) {
@@ -129,7 +145,13 @@ fn entry(content_id: i32, mut events: Vec<&HistoryRecord>, minimum: usize) -> Op
     let skip = events.len().saturating_sub(MAX_EVIDENCE);
     Some(LoopEntry {
         content_id,
-        title: last.title.chars().take(MAX_TITLE).collect(),
+        // Indexers write these titles, so control characters are removed.
+        title: last
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_TITLE)
+            .collect(),
         kind,
         grabs: grabs.len(),
         first_grab: first.date.clone(),
@@ -181,6 +203,20 @@ mod tests {
     }
 
     #[test]
+    fn a_release_grabbed_again_after_a_failure_counts_again() {
+        let records = [
+            record(1, 7, "grabbed", "a"),
+            record(2, 7, "downloadFailed", "a"),
+            record(3, 7, "grabbed", "a"),
+            record(4, 7, "downloadFailed", "a"),
+            record(5, 7, "grabbed", "a"),
+        ];
+        let entries = find_loops(&records, 3);
+        assert_eq!(entries[0].grabs, 3);
+        assert_eq!(entries[0].kind, LoopKind::Failed);
+    }
+
+    #[test]
     fn two_causes_are_mixed() {
         let records = [
             record(1, 7, "grabbed", "a"),
@@ -204,6 +240,17 @@ mod tests {
     }
 
     #[test]
+    fn orders_by_time_and_removes_control_characters() {
+        let mut records = [record(1, 7, "grabbed", "a"), record(2, 7, "grabbed", "b")];
+        records[0].date = "2026-01-01T00:00:00.5Z".into();
+        records[1].date = "2026-01-01T00:00:00Z".into();
+        records[0].title = "bad\u{1b}[31m\ntitle".into();
+        let entry = &find_loops(&records, 2)[0];
+        assert_eq!(entry.first_grab, "2026-01-01T00:00:00Z");
+        assert_eq!(entry.title, "bad[31mtitle");
+    }
+
+    #[test]
     fn a_report_bounds_the_evidence_and_the_title() {
         let mut records: Vec<HistoryRecord> = (1..=9)
             .map(|i| record(i, 7, "grabbed", &i.to_string()))
@@ -215,6 +262,25 @@ mod tests {
     }
 
     proptest! {
+        /// A second row for one download does not add a grab.
+        #[test]
+        fn a_repeated_grab_row_changes_no_count(downloads in prop::collection::vec("[a-d]", 2..6)) {
+            let mut records: Vec<HistoryRecord> = downloads
+                .iter()
+                .zip(1..)
+                .map(|(d, id)| record(id, 1, "grabbed", d))
+                .collect();
+            let before = find_loops(&records, 2);
+            let mut copy = records[0].clone();
+            copy.id = 20;
+            records.push(copy);
+            let after = find_loops(&records, 2);
+            prop_assert_eq!(
+                before.first().map(|e| (e.grabs, e.first_grab.clone(), e.last_grab.clone())),
+                after.first().map(|e| (e.grabs, e.first_grab.clone(), e.last_grab.clone()))
+            );
+        }
+
         /// Every entry reached the threshold, and the order does not depend on the input.
         #[test]
         fn entries_reach_the_threshold_in_a_stable_order(

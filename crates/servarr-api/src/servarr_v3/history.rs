@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::{AppKind, ServarrClient, map_sdk_err};
+use super::{AppKind, ServarrClient};
 use crate::client::ApiError;
 
 const PAGE_SIZE: i32 = 100;
@@ -27,59 +28,52 @@ pub struct HistoryRecord {
     pub reason: Option<String>,
 }
 
+/// The operator reads the page itself. The SDK types refuse a `null` in `data` and an
+/// event type that they do not know, and each of these fails a whole page.
+#[derive(Deserialize)]
+struct Page {
+    records: Option<Vec<RawRecord>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawRecord {
     id: Option<i32>,
-    content_id: Option<i32>,
-    event: Option<String>,
+    episode_id: Option<i32>,
+    movie_id: Option<i32>,
+    album_id: Option<i32>,
+    event_type: Option<String>,
     date: Option<String>,
     download_id: Option<String>,
-    title: Option<String>,
-    data: Option<HashMap<String, String>>,
+    source_title: Option<String>,
+    data: Option<HashMap<String, Value>>,
 }
 
-fn event_name(event: &impl Serialize) -> Option<String> {
-    match serde_json::to_value(event) {
-        Ok(serde_json::Value::String(name)) => Some(name),
-        _ => None,
-    }
-}
-
-macro_rules! records_from {
-    ($response:expr, $content:ident) => {{
-        $response
-            .map_err(map_sdk_err)?
-            .records
-            .flatten()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| RawRecord {
-                id: r.id,
-                content_id: r.$content,
-                event: r.event_type.as_ref().and_then(event_name),
-                date: r.date,
-                download_id: r.download_id.flatten(),
-                title: r.source_title.flatten(),
-                data: r.data.flatten(),
-            })
-            .collect::<Vec<_>>()
-    }};
-}
-
-fn complete(raw: RawRecord) -> Result<HistoryRecord, ApiError> {
+fn complete(raw: RawRecord, kind: AppKind) -> Result<HistoryRecord, ApiError> {
     let missing = ApiError::IncompleteSnapshot("a history record has no identity or time");
+    let content_id = match kind {
+        AppKind::Sonarr => raw.episode_id,
+        AppKind::Radarr => raw.movie_id,
+        AppKind::Lidarr => raw.album_id,
+        AppKind::Prowlarr => None,
+    };
     let (Some(id), Some(content_id), Some(event), Some(date)) =
-        (raw.id, raw.content_id, raw.event, raw.date)
+        (raw.id, content_id, raw.event_type, raw.date)
     else {
         return Err(missing);
     };
+    let reason = raw
+        .data
+        .and_then(|mut d| d.remove("reason"))
+        .and_then(|v| v.as_str().map(str::to_string));
     Ok(HistoryRecord {
         id,
         content_id,
         event,
         date,
         download_id: raw.download_id.filter(|d| !d.is_empty()),
-        title: raw.title.unwrap_or_default(),
-        reason: raw.data.and_then(|mut d| d.remove("reason")),
+        title: raw.source_title.unwrap_or_default(),
+        reason,
     })
 }
 
@@ -101,7 +95,7 @@ impl ServarrClient {
             let last_page = page.len() < usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX);
             let before = seen.len();
             for raw in page {
-                let record = complete(raw)?;
+                let record = complete(raw, self.kind)?;
                 if is_old(&record.date) {
                     return Ok(records);
                 }
@@ -122,66 +116,19 @@ impl ServarrClient {
     }
 
     async fn history_page(&self, number: i32) -> Result<Vec<RawRecord>, ApiError> {
-        let (page, size) = (Some(number), Some(PAGE_SIZE));
-        let sort = Some("date");
-        Ok(match self.kind {
-            AppKind::Sonarr => records_from!(
-                sonarr::apis::history_api::get_history(
-                    &self.sonarr_config,
-                    page,
-                    size,
-                    sort,
-                    Some(sonarr::models::SortDirection::Descending),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await,
-                episode_id
-            ),
-            AppKind::Radarr => records_from!(
-                radarr::apis::history_api::get_history(
-                    &self.radarr_config,
-                    page,
-                    size,
-                    sort,
-                    Some(radarr::models::SortDirection::Descending),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await,
-                movie_id
-            ),
-            AppKind::Lidarr => records_from!(
-                lidarr::apis::history_api::get_history(
-                    &self.lidarr_config,
-                    page,
-                    size,
-                    sort,
-                    Some(lidarr::models::SortDirection::Descending),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await,
-                album_id
-            ),
+        // The client base is `api/v3/`, and Lidarr serves `api/v1/`.
+        let route = match self.kind {
+            AppKind::Sonarr | AppKind::Radarr => "history",
+            AppKind::Lidarr => "../v1/history",
             AppKind::Prowlarr => return Err(ApiError::IncompleteSnapshot("no history")),
-        })
+        };
+        let query = format!(
+            "{route}?page={number}&pageSize={PAGE_SIZE}&sortKey=date&sortDirection=descending"
+        );
+        let page: Page = self.http.get(&query).await?;
+        page.records.ok_or(ApiError::IncompleteSnapshot(
+            "a history page has no records list",
+        ))
     }
 }
 
@@ -212,6 +159,37 @@ mod tests {
         ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client")
     }
 
+    proptest::proptest! {
+        /// A record is read only when it has an identity and a time.
+        #[test]
+        fn complete_needs_every_identity_field(
+            id in proptest::option::of(0..9i32),
+            content_id in proptest::option::of(0..9i32),
+            event in proptest::option::of("[a-z]{0,8}"),
+            date in proptest::option::of("[0-9TZ:-]{0,20}"),
+            download_id in proptest::option::of("[a-z]{0,4}"),
+        ) {
+            let whole = id.is_some() && content_id.is_some() && event.is_some() && date.is_some();
+            let empty = download_id.as_deref() == Some("");
+            let raw = RawRecord {
+                id,
+                episode_id: content_id,
+                movie_id: None,
+                album_id: None,
+                event_type: event,
+                date,
+                download_id,
+                source_title: None,
+                data: None,
+            };
+            let result = complete(raw, AppKind::Sonarr);
+            proptest::prop_assert_eq!(result.is_ok(), whole);
+            if let Ok(record) = result {
+                proptest::prop_assert!(!empty || record.download_id.is_none());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn stops_at_the_first_record_outside_the_window() {
         let server = MockServer::start().await;
@@ -238,6 +216,45 @@ mod tests {
         mount(&server, "/api/v3/history", 1, records).await;
 
         assert!(client(&server).history_since(|_| false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn null_data_values_and_new_event_types_are_read() {
+        let server = MockServer::start().await;
+        let mut record = grab(1, "2026-01-09T00:00:00Z");
+        record["eventType"] = json!("someNewEvent");
+        record["data"] = json!({ "releaseGroup": null, "reason": "Upgrade" });
+        mount(&server, "/api/v3/history", 1, json!([record])).await;
+
+        let history = client(&server)
+            .history_since(|_| false)
+            .await
+            .expect("history");
+
+        assert_eq!(history[0].event, "someNewEvent");
+        assert_eq!(history[0].reason.as_deref(), Some("Upgrade"));
+    }
+
+    #[tokio::test]
+    async fn a_page_without_a_records_list_fails_the_read() {
+        let server = MockServer::start().await;
+        mount(&server, "/api/v3/history", 1, Value::Null).await;
+
+        assert!(client(&server).history_since(|_| false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lidarr_history_is_read_from_api_v1() {
+        let server = MockServer::start().await;
+        let records = json!([{
+            "id": 1, "albumId": 4, "eventType": "grabbed", "date": "2026-01-09T00:00:00Z",
+        }]);
+        mount(&server, "/api/v1/history", 1, records).await;
+        let lidarr = ServarrClient::new(&server.uri(), "key", AppKind::Lidarr).expect("client");
+
+        let history = lidarr.history_since(|_| false).await.expect("history");
+
+        assert_eq!(history[0].content_id, 4);
     }
 
     #[tokio::test]

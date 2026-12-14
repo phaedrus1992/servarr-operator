@@ -4,12 +4,13 @@
 //! so that an Event is published only for a new one. A failed read keeps the last report.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
-use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
+use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use servarr_api::{ServarrClient, TenantSafeMessage};
@@ -27,14 +28,20 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most entry bytes that a report holds. A ConfigMap is limited to 1 MiB.
 const MAX_REPORT_BYTES: usize = 256 * 1024;
 /// The most looping ids that the report remembers.
-const MAX_TRACKED: usize = 2000;
+const MAX_TRACKED: usize = 10_000;
 const SOURCE: &str = "history";
+/// The titles that the Event names, and the length of each. An Event note holds 1 KiB.
+const EVENT_TITLES: usize = 3;
+const EVENT_TITLE_CHARS: usize = 60;
+/// The apps that this process read. The gauges are empty after a restart until a read.
+static READ_APPS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
 
-/// What one reconcile adds to the status, and the titles that started to loop.
+/// What one reconcile adds to the status, and the note for items that started to loop.
 #[derive(Debug, Default)]
 pub(super) struct LoopStatus {
     pub(super) conditions: Vec<Condition>,
-    pub(super) new_titles: Vec<String>,
+    /// One note for all the new items, because Kubernetes merges Events of one reason.
+    pub(super) announcement: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -51,29 +58,39 @@ struct Report {
     active_ids: Vec<i32>,
 }
 
-/// Check one app. `api` is `None` when no client could be made.
+/// Check one app. The arr client is made only when a read is due.
 pub(super) async fn check_download_loops(
     client: &Client,
     app: &ServarrApp,
-    api: Option<&ServarrClient>,
+    base_url: Result<String, String>,
     now: Timestamp,
 ) -> LoopStatus {
     let Some(spec) = enabled_spec(app) else {
-        forget(client, app).await;
-        return LoopStatus::default();
+        return forget(client, app, &now.to_string()).await;
     };
     let observed = current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED);
     let text = now.to_string();
-    if is_destructive_poll_throttled(observed, Some(spec.poll_interval_seconds), &text) {
+    if is_destructive_poll_throttled(observed, Some(spec.poll_interval_seconds), &text)
+        && read_apps().contains(&app.uid().unwrap_or_default())
+    {
         return previous(app);
     }
+    read_apps().insert(app.uid().unwrap_or_default());
+    let api = match base_url {
+        Ok(base_url) => super::observation::api_client(client, app, &base_url).await,
+        Err(e) => return failed(app, &e, &text),
+    };
     let Some(api) = api else {
         return failed(app, "cannot make an API client for this app", &text);
     };
-    match poll(client, app, spec, api, now).await {
+    match poll(client, app, spec, &api, now).await {
         Ok(status) => status,
         Err(cause) => failed(app, &cause, &text),
     }
+}
+
+fn read_apps() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    READ_APPS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn enabled_spec(app: &ServarrApp) -> Option<&DownloadLoopDetectionSpec> {
@@ -100,7 +117,7 @@ fn previous(app: &ServarrApp) -> LoopStatus {
         .iter()
         .filter_map(|t| current(app, t).cloned())
         .collect(),
-        new_titles: Vec::new(),
+        announcement: None,
     }
 }
 
@@ -117,7 +134,7 @@ fn failed(app: &ServarrApp, cause: &str, now: &str) -> LoopStatus {
     conditions.extend(current(app, condition_types::DOWNLOAD_LOOPS_HEALTHY).cloned());
     LoopStatus {
         conditions,
-        new_titles: Vec::new(),
+        announcement: None,
     }
 }
 
@@ -129,32 +146,58 @@ async fn poll(
     now: Timestamp,
 ) -> Result<LoopStatus, String> {
     let start = now - SignedDuration::from_hours(24 * i64::from(spec.window_days));
-    // A date that does not parse stays in the window, and the analysis sorts it as text.
+    // A date that does not parse stays in the window, and then fails the read below.
     let is_old = |date: &str| date.parse::<Timestamp>().is_ok_and(|t| t < start);
     let history = tokio::time::timeout(READ_TIMEOUT, api.history_since(is_old))
         .await
         .map_err(|_| "the history read took too long".to_string())?
         .map_err(|e| e.log_summary())?;
+    if history.iter().any(|r| r.date.parse::<Timestamp>().is_err()) {
+        return Err("a history record has a time that cannot be read".into());
+    }
     let minimum = usize::try_from(spec.minimum_grabs).unwrap_or(usize::MAX);
     let entries = find_loops(&history, minimum);
 
     let name = common::child_name(app, "download-loops");
-    let before = read_report(client, app, &name).await?;
-    let known: BTreeSet<i32> = before.active_ids.into_iter().collect();
-    let new_titles = entries
-        .iter()
-        .filter(|e| !known.contains(&e.content_id))
-        .map(|e| e.title.clone())
-        .collect();
+    let before_report = read_report(client, app, &name).await?;
+    let known: BTreeSet<i32> = before_report.active_ids.iter().copied().collect();
+    let announcement = announcement(&entries, &known, &name);
     let report = build_report(app, spec, &entries, start, now);
-    write_report(client, app, &name, &report).await?;
+    // The controller watches its ConfigMaps, so a write with no new finding starts a loop.
+    if !report.has_findings_of(&before_report) {
+        write_report(client, app, &name, &report).await?;
+    }
 
     publish_counts(app, &entries);
     record(app, true);
     Ok(LoopStatus {
         conditions: conditions(entries.len(), &name, &now.to_string()),
-        new_titles,
+        announcement,
     })
+}
+
+/// The Event note for the items that the last report did not hold.
+fn announcement(entries: &[LoopEntry], known: &BTreeSet<i32>, report: &str) -> Option<String> {
+    let new: Vec<&LoopEntry> = entries
+        .iter()
+        .filter(|e| !known.contains(&e.content_id))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    let titles: Vec<String> = new
+        .iter()
+        .take(EVENT_TITLES)
+        .map(|e| e.title.chars().take(EVENT_TITLE_CHARS).collect())
+        .collect();
+    let more = match new.len().saturating_sub(EVENT_TITLES) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!(
+        "Downloaded again and again: {}{more}. See ConfigMap {report}.",
+        titles.join("; ")
+    ))
 }
 
 fn conditions(total: usize, report: &str, now: &str) -> Vec<Condition> {
@@ -182,6 +225,18 @@ fn conditions(total: usize, report: &str, now: &str) -> Vec<Condition> {
         )
     };
     vec![observed, healthy]
+}
+
+impl Report {
+    /// True when both hold the same items. The window times are not compared.
+    fn has_findings_of(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.app_uid == other.app_uid
+            && self.total == other.total
+            && self.counts == other.counts
+            && self.entries == other.entries
+            && self.active_ids == other.active_ids
+    }
 }
 
 fn build_report(
@@ -287,7 +342,7 @@ async fn write_report(
     Api::<ConfigMap>::namespaced(client.clone(), &namespace)
         .patch(
             name,
-            &PatchParams::apply(FIELD_MANAGER).force(),
+            &PatchParams::apply(FIELD_MANAGER),
             &Patch::Apply(&map),
         )
         .await
@@ -295,25 +350,34 @@ async fn write_report(
         .map_err(|e| format!("cannot save the report: {}", kube_err_public_summary(&e)))
 }
 
-/// Remove the report and the series of an app that no longer asks for detection.
-async fn forget(client: &Client, app: &ServarrApp) {
+/// Empty the report and drop the series of an app that no longer asks for detection.
+///
+/// The ConfigMap stays until the app is deleted, so the operator needs no delete permission.
+async fn forget(client: &Client, app: &ServarrApp, now: &str) -> LoopStatus {
     remove_series(app);
     // Only an app that once reported has a condition, so other apps cost no API call.
     if current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED).is_none() {
-        return;
+        return LoopStatus::default();
     }
     let name = common::child_name(app, "download-loops");
     let result = match find_map(client, app, &name).await {
-        Ok(Some(_)) => Api::<ConfigMap>::namespaced(client.clone(), &common::app_namespace(app))
-            .delete(&name, &DeleteParams::default())
-            .await
-            .map(drop)
-            .map_err(|e| kube_err_public_summary(&e)),
+        Ok(Some(_)) => write_report(client, app, &name, &Report::default()).await,
         Ok(None) => Ok(()),
         Err(e) => Err(e),
     };
-    if let Err(error) = result {
-        warn!(app = %app.name_any(), %error, "cannot delete the loop report");
+    let Err(error) = result else {
+        return LoopStatus::default();
+    };
+    warn!(app = %app.name_any(), %error, "cannot empty the loop report");
+    // The condition stays, so the next reconcile tries the cleanup again.
+    LoopStatus {
+        conditions: vec![Condition::unknown(
+            condition_types::DOWNLOAD_LOOPS_OBSERVED,
+            "CleanupFailed",
+            TenantSafeMessage::new(error),
+            now,
+        )],
+        announcement: None,
     }
 }
 
@@ -346,6 +410,7 @@ fn record(app: &ServarrApp, succeeded: bool) {
 
 /// Drop the series of an app that is deleted or no longer checked.
 pub(crate) fn remove_series(app: &ServarrApp) {
+    read_apps().remove(&app.uid().unwrap_or_default());
     let (namespace, name) = labels(app);
     // Removal fails only for a series that does not exist, which is the wanted state.
     for app_type in ["sonarr", "radarr", "lidarr"] {

@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::{Value, json};
-use servarr_api::AppKind;
 use servarr_crds::ServarrAppSpec;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -12,6 +11,7 @@ fn app(name: &str) -> ServarrApp {
         name,
         ServarrAppSpec {
             app: AppType::Sonarr,
+            api_key_secret: Some("key".into()),
             download_loop_detection: serde_json::from_value(json!({ "enabled": true })).ok(),
             ..Default::default()
         },
@@ -64,8 +64,19 @@ async fn mount_report_store(server: &MockServer, name: &str, maps: Value) {
 
 async fn run(server: &MockServer, app: &ServarrApp) -> LoopStatus {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let api = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
-    check_download_loops(&client, app, Some(&api), Timestamp::now()).await
+    // "a2V5" is "key" in base64.
+    mount(
+        server,
+        "GET",
+        "/api/v1/namespaces/media/secrets/key",
+        200,
+        json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "key" }, "data": { "api-key": "a2V5" },
+        }),
+    )
+    .await;
+    check_download_loops(&client, app, Ok(server.uri()), Timestamp::now()).await
 }
 
 fn statuses(result: &LoopStatus) -> Vec<(&str, &str)> {
@@ -91,7 +102,11 @@ async fn reports_a_new_loop_in_the_status_and_the_config_map() {
             (condition_types::DOWNLOAD_LOOPS_HEALTHY, "False"),
         ]
     );
-    assert_eq!(result.new_titles, ["Show S01E01"]);
+    assert!(
+        result
+            .announcement
+            .is_some_and(|n| n.contains("Show S01E01"))
+    );
     let gauge = LOOPING_ITEMS.with_label_values(&["media", "new", "sonarr", "unknown"]);
     assert_eq!(gauge.get(), 1);
     let requests = server.received_requests().await.expect("requests");
@@ -128,7 +143,7 @@ async fn does_not_announce_a_known_loop_again() {
 
     let result = run(&server, &app("known")).await;
 
-    assert!(result.new_titles.is_empty());
+    assert_eq!(result.announcement, None);
 }
 
 #[tokio::test]
@@ -185,4 +200,54 @@ async fn an_app_that_never_asked_costs_no_api_call() {
             .expect("requests")
             .is_empty()
     );
+}
+
+proptest::proptest! {
+    /// A report lists an ordered prefix of the entries, up to the limit.
+    #[test]
+    fn a_report_lists_a_prefix_within_the_limit(count in 0..150i32, limit in 1..100u32) {
+        let entries: Vec<LoopEntry> = (0..count)
+            .map(|id| LoopEntry {
+                content_id: id,
+                title: "t".into(),
+                kind: LoopKind::Unknown,
+                grabs: 3,
+                first_grab: String::new(),
+                last_grab: String::new(),
+                evidence: Vec::new(),
+            })
+            .collect();
+        let mut tested = app("prefix");
+        let spec = tested.spec.download_loop_detection.as_mut().expect("spec");
+        spec.report_limit = limit;
+        let spec = spec.clone();
+        let now = Timestamp::now();
+        let report = build_report(&tested, &spec, &entries, now, now);
+        let listed = report.entries.len();
+        proptest::prop_assert_eq!(listed, entries.len().min(limit as usize));
+        proptest::prop_assert_eq!(&report.entries[..], &entries[..listed]);
+        proptest::prop_assert_eq!(report.total, entries.len());
+    }
+}
+
+#[test]
+fn many_new_loops_get_one_event_note() {
+    let entries: Vec<LoopEntry> = (0..25)
+        .map(|id| LoopEntry {
+            content_id: id,
+            title: format!("item {id}"),
+            kind: LoopKind::Unknown,
+            grabs: 3,
+            first_grab: String::new(),
+            last_grab: String::new(),
+            evidence: Vec::new(),
+        })
+        .collect();
+    let note = announcement(&entries, &BTreeSet::new(), "map").expect("note");
+    assert_eq!(
+        note,
+        "Downloaded again and again: item 0; item 1; item 2 and 22 more. See ConfigMap map."
+    );
+    let known: BTreeSet<i32> = (0..25).collect();
+    assert_eq!(announcement(&entries, &known, "map"), None);
 }
