@@ -2577,6 +2577,7 @@ async fn maybe_run_backup(
                 // The app still runs it. A new request on the next reconcile adds a second one.
                 None => {
                     warn!(app = %app_name, "backup still runs in the app");
+                    increment_backup_operations(app_type, "backup", "pending");
                     let note = "The app still runs the backup. The next one follows the schedule";
                     (
                         "pending: the app still runs the backup",
@@ -2597,8 +2598,11 @@ async fn maybe_run_backup(
             )
             .await;
 
+            // A backup that still runs can be a partial file, so nothing is deleted then.
             let retention = backup_spec.retention_count;
-            backup_prune::prune_backups(&api_client, retention, &app_name, app_type).await;
+            if result == "success" {
+                backup_prune::prune_backups(&api_client, retention, &app_name, app_type).await;
+            }
 
             Some(servarr_crds::BackupStatus {
                 last_backup_time: Some(chrono_now()),

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::{Instant, sleep, timeout_at};
 use tracing::warn;
 
 use super::{AppKind, Backup, ServarrClient};
@@ -53,9 +54,8 @@ impl ServarrClient {
             .http
             .post(&format!("{base}command"), &json!({ "name": "Backup" }))
             .await?;
-        match tokio::time::timeout(limit, self.wait_for_command(base, command.id)).await {
-            Ok(ended) => ended?,
-            Err(_) => return Ok(None),
+        if !self.wait_for_command(base, command.id, limit).await? {
+            return Ok(None);
         }
         self.list_backups()
             .await?
@@ -67,26 +67,48 @@ impl ServarrClient {
             ))
     }
 
-    /// Wait until the command ends. A failed read is tried again, because a busy app can
-    /// miss one. The caller bounds the wait.
-    async fn wait_for_command(&self, base: &str, id: i64) -> Result<(), ApiError> {
-        loop {
-            match self
-                .http
-                .get::<Command>(&format!("{base}command/{id}"))
-                .await
-            {
+    /// Wait until the command ends. `true` means completed, and `false` means that the app
+    /// still reported it as running when the limit passed.
+    ///
+    /// A failed read is tried again, because a busy app can miss one. A wait that ends on
+    /// failed reads is an error, because nothing shows that the backup runs.
+    async fn wait_for_command(
+        &self,
+        base: &str,
+        id: i64,
+        limit: Duration,
+    ) -> Result<bool, ApiError> {
+        let deadline = Instant::now() + limit;
+        let route = format!("{base}command/{id}");
+        let mut last: Result<(), ApiError> = Err(ApiError::IncompleteSnapshot(
+            "the backup command gave no state",
+        ));
+        while let Ok(read) = timeout_at(deadline, self.http.get::<Command>(&route)).await {
+            match read {
                 Ok(command) => match command.status.as_str() {
-                    "completed" => return Ok(()),
+                    "completed" => return Ok(true),
                     "failed" | "aborted" | "cancelled" | "orphaned" => {
                         return Err(ApiError::IncompleteSnapshot("the backup command failed"));
                     }
-                    _ => {}
+                    _ => last = Ok(()),
                 },
-                Err(e) => warn!(error = %e.log_summary(), "cannot read the backup command"),
+                // A lost command or a refused key does not heal within the wait.
+                Err(
+                    e @ ApiError::ApiResponse {
+                        status: 401 | 403 | 404,
+                        ..
+                    },
+                ) => return Err(e),
+                Err(e) => {
+                    warn!(error = %e.log_summary(), "cannot read the backup command");
+                    last = Err(e);
+                }
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            if timeout_at(deadline, sleep(POLL_INTERVAL)).await.is_err() {
+                break;
+            }
         }
+        last.map(|()| false)
     }
 }
 
@@ -141,6 +163,32 @@ mod tests {
             .create_backup()
             .await
             .map(|made| made.expect("a finished backup"))
+    }
+
+    #[tokio::test]
+    async fn a_command_that_cannot_be_read_is_an_error_and_not_pending() {
+        for status in [404, 500] {
+            let server = app("v3", "started", json!([backup("old.zip")])).await;
+            server.reset().await;
+            get_once(&server, "/api/v3/system/backup", json!([])).await;
+            Mock::given(method("POST"))
+                .and(path("/api/v3/command"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v3/command/9"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+
+            let made = client
+                .create_backup_within(Duration::from_millis(300))
+                .await;
+
+            assert!(made.is_err(), "status {status}");
+        }
     }
 
     #[tokio::test]
