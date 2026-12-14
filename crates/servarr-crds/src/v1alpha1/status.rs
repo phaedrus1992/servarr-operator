@@ -98,6 +98,8 @@ pub mod condition_types {
     pub const RESTORE_READY: &str = "RestoreReady";
     /// Transmission download-client data health (True = no torrents reporting missing
     /// data, False = one or more torrents reference on-disk data that has gone missing).
+    /// Transmission refuses an RPC request that has no credentials (#942).
+    pub const RPC_AUTH_ENFORCED: &str = "RpcAuthEnforced";
     pub const DOWNLOAD_DATA_HEALTHY: &str = "DownloadDataHealthy";
 }
 

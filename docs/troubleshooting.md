@@ -638,6 +638,20 @@ kubectl get ms <name> -o jsonpath='{.status.conditions[?(@.type=="ChildrenApplie
 
 Correct the cause in `spec.apps` or `spec.defaults` of the `MediaStack`.
 
+### Transmission accepts requests without credentials
+
+The `RpcAuthEnforced` condition is `False`, and a `RpcAuthNotEnforced` Warning Event is present.
+`adminCredentials` is set, but the daemon did not ask for them.
+
+```bash
+kubectl get sa <name> -o jsonpath='{.status.conditions[?(@.type=="RpcAuthEnforced")]}' | jq .
+kubectl logs deploy/<name> | grep transmission-auth
+```
+
+The log of the start script names a failure to write `settings.json`.
+A host AppArmor profile can also stop the daemon from reading the file.
+The status `Unknown` means that the operator got another answer, or none.
+
 ## 10. Stuck Download Queues
 
 ### Symptom

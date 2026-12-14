@@ -45,6 +45,7 @@ mod observation;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
+mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
@@ -1280,6 +1281,11 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
+    let rpc_auth_condition =
+        match resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()) {
+            Ok(url) => rpc_auth::check(&app, &url, &recorder, &obj_ref, &chrono_now()).await,
+            Err(_) => None,
+        };
 
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
@@ -1303,6 +1309,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             cleanuparr_sync: cleanuparr_sync_condition,
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
+            rpc_auth: rpc_auth_condition,
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
@@ -1623,40 +1630,9 @@ async fn sync_admin_credentials(
             }
         }
         AppType::Transmission => {
-            // Try to enable auth without credentials first (Transmission starts with auth
-            // disabled when LSIO's env var mechanism doesn't fire).  If we get 401,
-            // auth is already enabled (e.g., by LSIO or a previous reconcile) and our
-            // credentials should already be correct; confirm by fetching session info.
             info!(app = %app.name_any(), url = %base_url, "admin-credentials: syncing Transmission RPC auth");
-            match servarr_api::TransmissionClient::new(&base_url, None) {
-                Ok(c_no_auth) => match c_no_auth.session_set_auth(&username, &password).await {
-                    Ok(()) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission session-set succeeded (auth now enabled)");
-                        Ok(())
-                    }
-                    Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission auth already enabled, verifying credentials");
-                        match transmission_verify_client(
-                            transmission_access,
-                            &base_url,
-                            &username,
-                            &password,
-                        ) {
-                            Ok(c_auth) => c_auth
-                                .session_get()
-                                .await
-                                .map(|_| ())
-                                .map_err(|e| e.log_summary()),
-                            Err(e) => Err(e.log_summary()),
-                        }
-                    }
-                    Err(e) => {
-                        warn!(app = %app.name_any(), error = %e.log_summary(), "admin-credentials: Transmission session-set failed");
-                        Err(e.log_summary())
-                    }
-                },
-                Err(e) => Err(e.log_summary()),
-            }
+            rpc_auth::sync_credentials(app, transmission_access, &base_url, &username, &password)
+                .await
         }
         AppType::Jellyfin => match servarr_api::JellyfinClient::new(&base_url) {
             Ok(c) => c
@@ -2204,6 +2180,7 @@ struct StatusConditions {
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
     config_storage: Option<Condition>,
+    rpc_auth: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2270,6 +2247,7 @@ async fn update_status(
         download_loops,
         health_warnings,
         config_storage: config_storage_condition,
+        rpc_auth,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2364,6 +2342,7 @@ async fn update_status(
     // only when its reconcile sub-step ran (API health, update check, admin
     // creds, cross-app sync, restore). (#15)
     for cond in [
+        rpc_auth,
         health_condition,
         update_condition,
         admin_creds_condition,
@@ -6634,6 +6613,7 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -6720,6 +6700,7 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
