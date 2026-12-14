@@ -587,12 +587,11 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The RPC IP whitelist depends on `adminCredentials`.
-Without credentials, the operator default keeps the whitelist on (`rpc-whitelist-enabled: true`), so only clients in `127.0.0.1`, `::1`, `10.*`, `172.*`, and `192.168.*` reach the RPC endpoint.
-If your pod network uses another range, set `adminCredentials`, or set `rpc-whitelist` in `settings`.
-With credentials, the init scripts turn the whitelist off, because a client on the whitelist is exempt from the credentials.
-A `settings` map replaces the operator defaults in full.
-An `rpc-whitelist-enabled` key in that map always wins over the init scripts.
+The LinuxServer image sets the RPC IP whitelist at each pod start, after the operator.
+It turns the whitelist off unless the `WHITELIST` environment variable is set, so `rpc-whitelist-enabled` and `rpc-whitelist` in `settings` have no lasting effect.
+An app with no `adminCredentials` therefore accepts RPC calls from any client that can reach it.
+Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
+To turn the whitelist on, set `WHITELIST` in `env`. A whitelisted client is exempt from the RPC credentials.
 
 **PeerPortConfig fields:**
 
