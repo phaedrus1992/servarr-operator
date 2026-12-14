@@ -23,6 +23,10 @@ spec:
     - jsonPath: .status.ready
       name: Ready
       type: boolean
+    - jsonPath: .status.healthWarningCount
+      name: Warnings
+      priority: 1
+      type: integer
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -1199,6 +1203,12 @@ spec:
                   - status
                   type: object
                 type: array
+              healthWarningCount:
+                description: Warning entries in the health report of the app. Absent when unknown.
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
               observedGeneration:
                 default: 0
                 format: int64

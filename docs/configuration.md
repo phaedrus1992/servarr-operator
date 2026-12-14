@@ -875,6 +875,32 @@ spec:
     intervalSeconds: 30
 ```
 
+**Health and queue observation.** For Sonarr, Radarr, Lidarr, and Prowlarr, each poll also reads the health report of the app.
+An error entry sets `AppHealthy` to `False` with reason `HealthErrors`.
+The message names the health checks, not their text, because that text can hold paths and keys. Read the details in the app UI.
+`status.healthWarningCount` counts the warning entries.
+An app with no `apiKeySecret` reports `AppHealthy` `Unknown` with reason `MissingApiKey`.
+
+For Sonarr, Radarr, and Lidarr, the poll also reads the whole download queue and reports the `QueueObserved` condition.
+A queue that the operator cannot read in full reports `Unknown`, and the counts keep their last values.
+
+The operator exports these metrics:
+
+| Metric | Labels |
+|---|---|
+| `servarr_operator_queue_items` | `namespace`, `app`, `app_type`, `state`, `status` |
+| `servarr_operator_transmission_torrents` | `namespace`, `app`, `error` |
+| `servarr_operator_api_observation_success` | `namespace`, `app`, `source` |
+| `servarr_operator_api_observation_last_success_timestamp_seconds` | `namespace`, `app`, `source` |
+
+A count does not show how long one item waits. Combine a sustained count with a fresh observation:
+
+```promql
+min_over_time(servarr_operator_queue_items{state="importBlocked"}[24h]) > 0
+  and on (namespace, app)
+time() - servarr_operator_api_observation_last_success_timestamp_seconds{source="queue"} < 900
+```
+
 **Transmission download-client self-heal.** For `Transmission`-type apps, `apiHealthCheck.enabled: true` also turns on detection of torrents whose on-disk data has gone missing -- e.g. an external cleanup job deleted files a torrent still references in its session, and it starts reporting `"No data found!"`. Unlike the general health check above, this does **not** require `apiKeySecret` (Transmission auth uses `adminCredentials` instead, if configured).
 
 Each reconcile, the operator: detects torrents reporting a local data error, and triggers Transmission's own `torrent-verify` to re-check the files. Detection alone -- the `DownloadDataMissing` Warning Event and the `DownloadDataHealthy` status condition -- only needs `apiHealthCheck.enabled`. Actually **removing** a torrent confirmed still missing its data after the verify additionally requires `apiHealthCheck.autoRemoveOrphanedTorrents: true` -- a separate, destructive opt-in (deliberately not named `autoRemove`, unlike this CRD's sync-block `autoRemove` fields below, which default to `true` and mean the much milder "deregister on CR delete"), so upgrading to a version with self-heal (or copying `enabled: true` from these docs) never starts deleting torrent entries without explicit consent. With `autoRemoveOrphanedTorrents` left at its default `false`, a confirmed-orphaned torrent is reported (as `MissingDataDetected`, "confirmed orphaned") but left alone. When `autoRemoveOrphanedTorrents: true`, the operator removes it (never the same pass it was detected, and never while Transmission is still hash-checking it) -- only Transmission's bookkeeping entry is removed, on-disk data is never deleted.

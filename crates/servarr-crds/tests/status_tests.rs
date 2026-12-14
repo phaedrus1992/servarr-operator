@@ -211,6 +211,7 @@ fn servarr_app_status_serde_roundtrip_with_conditions_and_backup() {
             last_backup_result: Some("Success".into()),
             backup_count: 7,
         }),
+        health_warning_count: Some(2),
     };
 
     let json = serde_json::to_string(&status).unwrap();
@@ -248,6 +249,7 @@ fn servarr_app_status_serde_roundtrip_camel_case_keys() {
             "2025-06-01T00:00:00Z",
         )],
         backup_status: None,
+        health_warning_count: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();
@@ -406,6 +408,7 @@ fn new_sync_condition_types_survive_serde_roundtrip() {
             ),
         ],
         backup_status: None,
+        health_warning_count: None,
     };
 
     let json = serde_json::to_string(&status).expect("serialization failed");

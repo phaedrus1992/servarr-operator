@@ -589,6 +589,7 @@ fn test_status_serde() {
             last_transition_time: "2024-01-01T00:00:00Z".into(),
         }],
         backup_status: None,
+        health_warning_count: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();
