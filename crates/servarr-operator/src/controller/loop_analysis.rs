@@ -86,7 +86,15 @@ fn distinct_grabs<'a>(events: &[&'a HistoryRecord]) -> Vec<&'a HistoryRecord> {
 
 /// Text from an indexer or an app, without the characters that change how it is shown.
 fn clean(text: &str, max: usize) -> String {
-    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+    };
     text.chars()
         .filter(|c| !c.is_control() && !hidden(*c))
         .take(max)
@@ -248,7 +256,7 @@ mod tests {
         let mut records = [record(1, 7, "grabbed", "a"), record(2, 7, "grabbed", "b")];
         records[0].date = "2026-01-01T00:00:00.5Z".into();
         records[1].date = "2026-01-01T00:00:00Z".into();
-        records[0].title = "bad\u{1b}[31m\n\u{202e}title".into();
+        records[0].title = "bad\u{1b}[31m\n\u{202e}\u{061c}\u{2028}title".into();
         let entry = &find_loops(&records, 2)[0];
         assert_eq!(entry.first_grab, "2026-01-01T00:00:00Z");
         assert_eq!(entry.title, "bad[31mtitle");

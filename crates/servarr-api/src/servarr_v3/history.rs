@@ -97,6 +97,10 @@ impl ServarrClient {
             let before = seen.len();
             for raw in page {
                 let record = complete(raw, self.kind)?;
+                // A new record moves older ones to the next page, so a page can repeat them.
+                if seen.contains(&record.id) {
+                    continue;
+                }
                 // The stop at the window start is correct only when the newest comes first.
                 // The first 19 characters are the time to the second.
                 let second: String = record.date.chars().take(19).collect();
@@ -109,9 +113,8 @@ impl ServarrClient {
                 if is_old(&record.date) {
                     return Ok(records);
                 }
-                if seen.insert(record.id) {
-                    records.push(record);
-                }
+                seen.insert(record.id);
+                records.push(record);
             }
             if last_page {
                 return Ok(records);
@@ -277,6 +280,23 @@ mod tests {
         let history = lidarr.history_since(|_| false).await.expect("history");
 
         assert_eq!(history[0].content_id, 4);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_repeats_earlier_records_is_read() {
+        let server = MockServer::start().await;
+        let at = |i: i32| format!("2026-01-09T00:{:02}:{:02}Z", i / 60, i % 60);
+        let first: Vec<Value> = (100..200).rev().map(|i| grab(i, &at(i))).collect();
+        let second: Vec<Value> = [101, 100, 99].iter().map(|&i| grab(i, &at(i))).collect();
+        mount(&server, "/api/v3/history", 1, json!(first)).await;
+        mount(&server, "/api/v3/history", 2, json!(second)).await;
+
+        let history = client(&server)
+            .history_since(|_| false)
+            .await
+            .expect("history");
+
+        assert_eq!(history.len(), 101);
     }
 
     #[tokio::test]
