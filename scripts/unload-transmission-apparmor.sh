@@ -27,7 +27,11 @@ as_root() {
 # Print the names of the loaded transmission profiles. The list is readable by root only.
 loaded_profiles() {
   local all
-  all=$(as_root cat "$APPARMOR_DIR/profiles")
+  # errexit is off inside $(...), so a failed read is checked here.
+  all=$(as_root cat "$APPARMOR_DIR/profiles") || {
+    echo "ERROR: cannot read $APPARMOR_DIR/profiles. Run with sudo access." >&2
+    return 1
+  }
   # Exact names, so that another profile with this word stays loaded.
   printf '%s\n' "$all" |
     sed -n -E 's#^(transmission-daemon|/usr/bin/transmission-daemon) \(.*\)$#\1#p'

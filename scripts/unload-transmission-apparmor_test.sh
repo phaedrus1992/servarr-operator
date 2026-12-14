@@ -31,7 +31,8 @@ cat >"$WORK_DIR/stuck" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == tee ]]; then cat >/dev/null; else exec "$@"; fi
 EOF
-chmod +x "$WORK_DIR/kernel" "$WORK_DIR/stuck"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$WORK_DIR/refused"
+chmod +x "$WORK_DIR/kernel" "$WORK_DIR/stuck" "$WORK_DIR/refused"
 
 # expect <name> <want-status> <sudo> <profile list or -> [args...]
 expect() {
@@ -54,6 +55,7 @@ expect no-profile 0 kernel "docker-default (enforce)"
 expect removes-profile 0 kernel "transmission-daemon (enforce)"
 expect profile-stays 1 stuck "transmission-daemon (enforce)"
 expect check-only 1 kernel "transmission-daemon (enforce)" --check
+expect sudo-refused 1 refused "transmission-daemon (enforce)" --check
 # Another profile with the word stays loaded, so there is nothing to do.
 expect other-profile 0 stuck "transmission-gtk (enforce)"
 expect unknown-argument 2 kernel "transmission-daemon (enforce)" --chek

@@ -71,6 +71,13 @@ fn a_failed_merge_stops_the_pod_when_credentials_are_mounted() {
 }
 
 #[test]
+fn an_empty_settings_file_is_created_again() {
+    let (ok, text) = run("", true);
+    assert!(ok, "{text}");
+    assert!(text.contains("Settings applied"), "{text}");
+}
+
+#[test]
 fn a_failed_merge_without_credentials_only_warns() {
     let (ok, text) = run("not json", false);
     assert!(ok, "{text}");

@@ -9210,6 +9210,37 @@ mod tests {
         assert_eq!(returned.backup_count, 2);
     }
 
+    async fn mount_backup_list_once(server: &wiremock::MockServer, backups: serde_json::Value) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(backups))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    /// The first list is empty, and the `Backup` command completes.
+    async fn mount_backup_command(server: &wiremock::MockServer) {
+        use wiremock::matchers::{method, path};
+        mount_backup_list_once(server, serde_json::json!([])).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({ "id": 9 })),
+            )
+            .mount(server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": 9, "status": "completed" })),
+            )
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn maybe_run_backup_success_never_backed_up() {
         use servarr_crds::BackupSpec;
@@ -9237,18 +9268,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → returns new backup
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 1,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // GET /api/v3/system/backup → list (called twice: pruning + backup_count)
         // 1 backup ≤ retention of 5 → no pruning needed
@@ -9303,17 +9323,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // 3 backups > retention of 2 → exactly one must be pruned.
         Mock::given(method("GET"))
@@ -9375,17 +9385,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
+        let made = json!([{ "id": 3, "name": "new.zip", "path": "/b/new.zip" }]);
+        mount_backup_list_once(&mock_server, made).await;
 
         // No Mock mounted for GET /api/v3/system/backup, so list_backups() fails (wiremock
         // returns 404 for any unmatched request) — pruning must warn and count the failure,
@@ -9435,17 +9437,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 2,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // retention_count=0 → every existing backup must be pruned.
         Mock::given(method("GET"))
@@ -9503,9 +9495,10 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → 500
+        // POST /api/v3/command → 500
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(ResponseTemplate::new(500).set_body_string("internal error"))
             .mount(&mock_server)
             .await;
@@ -9553,8 +9546,9 @@ mod tests {
 
         // Response body simulates upstream leaking internal detail that must
         // never reach a tenant-visible Event or status field (#398).
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(
                 ResponseTemplate::new(500)
                     .set_body_string("stack trace: /etc/sonarr/secrets.db line 42"),

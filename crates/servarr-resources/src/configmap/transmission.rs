@@ -68,7 +68,7 @@ fi
 
 # If settings.json doesn't exist, create a minimal one.
 # /config may be world-writable on first boot (before linuxserver /init runs).
-if [ ! -f "$SETTINGS_FILE" ]; then
+if [ ! -s "$SETTINGS_FILE" ]; then
   echo "Creating initial settings.json..."
   echo '{{}}' > "$SETTINGS_FILE"
 fi
@@ -114,8 +114,8 @@ elif ! jq empty "$SETTINGS_FILE" >/dev/null 2>&1; then
   cause="settings.json is not readable JSON (check file ownership on an adopted PVC)"
 fi
 if [ -z "$cause" ] && jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
-    if ! cp "$TMP" "$SETTINGS_FILE" 2>/dev/null; then
-        cause="could not write settings.json (check file ownership on adopted PVC)"
+    if ! cp_err=$(cp "$TMP" "$SETTINGS_FILE" 2>&1); then
+        cause="could not write settings.json: $cp_err"
         echo "Warning: $cause"
     fi
 else
@@ -138,7 +138,7 @@ if [ -z "$cause" ]; then
     echo "Settings applied; see any warnings above."
 elif [ -f /run/secrets/admin/username ]; then
     # Without the merge, the daemon can start with RPC authentication off.
-    echo "Error: the admin credentials are not in $SETTINGS_FILE: $cause. Repair or remove that file on the config volume, then delete the pod." >&2
+    echo "Error: the admin credentials are not in $SETTINGS_FILE: $cause. Give the file to {uid}:{gid} with chown, or remove it, then delete the pod." >&2
     exit 1
 else
     echo "Settings NOT applied: $cause"

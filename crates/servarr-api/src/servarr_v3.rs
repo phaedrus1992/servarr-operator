@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
+mod backup;
 mod history;
 mod queue;
 
@@ -25,8 +26,7 @@ pub enum AppKind {
 /// Client for the Servarr v3 REST API shared by Sonarr, Radarr, Lidarr, and Prowlarr.
 ///
 /// Internally dispatches to the devopsarr SDK crate matching [`AppKind`].
-/// The `create_backup` endpoint is not present in the SDK, so it falls
-/// back to a direct HTTP call.
+/// `create_backup` runs a command and reads the history of commands with a direct HTTP call.
 #[derive(Debug, Clone)]
 pub struct ServarrClient {
     kind: AppKind,
@@ -34,7 +34,7 @@ pub struct ServarrClient {
     radarr_config: radarr::apis::configuration::Configuration,
     lidarr_config: lidarr::apis::configuration::Configuration,
     prowlarr_config: prowlarr::apis::configuration::Configuration,
-    /// Kept for `create_backup` which has no SDK endpoint.
+    /// For the calls that the SDK types cannot make.
     http: HttpClient,
 }
 
@@ -524,19 +524,6 @@ impl ServarrClient {
         }
     }
 
-    /// POST `/api/v3/system/backup` — create a new backup.
-    ///
-    /// The SDK crates do not expose a create-backup endpoint, so this
-    /// falls back to a direct HTTP POST.
-    pub async fn create_backup(&self) -> Result<Backup, ApiError> {
-        // The client base is `api/v3/`, and Lidarr and Prowlarr serve `api/v1/`.
-        let route = match self.kind {
-            AppKind::Sonarr | AppKind::Radarr => "system/backup",
-            AppKind::Lidarr | AppKind::Prowlarr => "../v1/system/backup",
-        };
-        self.http.post(route, &serde_json::json!({})).await
-    }
-
     /// POST `/api/v3/system/backup/restore/{id}` — restore from a backup.
     pub async fn restore_backup(&self, id: i64) -> Result<(), ApiError> {
         let id32 = id as i32;
@@ -630,29 +617,6 @@ impl HealthCheck for ServarrClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn create_backup_uses_the_api_version_of_the_app() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        for (kind, route) in [
-            (AppKind::Sonarr, "/api/v3/system/backup"),
-            (AppKind::Radarr, "/api/v3/system/backup"),
-            (AppKind::Lidarr, "/api/v1/system/backup"),
-            (AppKind::Prowlarr, "/api/v1/system/backup"),
-        ] {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(500))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let client = ServarrClient::new(&server.uri(), "key", kind).expect("client");
-
-            assert!(client.create_backup().await.is_err(), "{route}");
-        }
-    }
 
     // ---- version_public_summary (#744): update.version is an API response body, so it
     // must be bounded and stripped before it can reach a tenant-visible Condition.

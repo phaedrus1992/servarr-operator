@@ -764,7 +764,9 @@ The log names the cause: the file is not readable JSON, or the container cannot 
 
 ### Fix
 
-Repair or remove `settings.json` on the config volume, then delete the pod.
+The usual cause is file ownership on an adopted volume.
+Run `chown <uid>:<gid> settings.json` on the config volume, with the `uid` and `gid` of the app (default `65534`).
+As an alternative, remove the file. Then delete the pod.
 The operator stops the pod here because the daemon could start with RPC authentication off.
 
 ### A host AppArmor profile has the same effect
