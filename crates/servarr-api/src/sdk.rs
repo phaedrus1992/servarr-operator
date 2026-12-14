@@ -43,26 +43,22 @@ impl From<reqwest012::Error> for ApiError {
     }
 }
 
-/// Each SDK crate has its own error type with the same variants.
-pub(crate) trait SdkError: std::fmt::Debug {
-    fn to_api_error(&self) -> ApiError;
-}
-
+// Each SDK crate has its own error type with the same variants.
 macro_rules! sdk_error {
     ($($sdk:ident),+) => {$(
-        impl<T: std::fmt::Debug> SdkError for $sdk::apis::Error<T> {
-            fn to_api_error(&self) -> ApiError {
-                let detail = format!("{self:?}");
-                let kind = match self {
-                    Self::ResponseError(response) => {
+        impl<T: std::fmt::Debug> From<$sdk::apis::Error<T>> for ApiError {
+            fn from(error: $sdk::apis::Error<T>) -> Self {
+                let detail = format!("{error:?}");
+                let kind = match &error {
+                    $sdk::apis::Error::ResponseError(response) => {
                         return ApiError::ApiResponse {
                             status: response.status.as_u16(),
                             body: detail,
                         };
                     }
-                    Self::Reqwest(error) => transport_kind(error),
-                    Self::Serde(_) => "cannot decode the response",
-                    Self::Io(_) => "request failed",
+                    $sdk::apis::Error::Reqwest(cause) => transport_kind(cause),
+                    $sdk::apis::Error::Serde(_) => "cannot decode the response",
+                    $sdk::apis::Error::Io(_) => "request failed",
                 };
                 ApiError::Transport { kind, detail }
             }
@@ -71,10 +67,6 @@ macro_rules! sdk_error {
 }
 
 sdk_error!(sonarr, radarr, lidarr, prowlarr, overseerr);
-
-pub(crate) fn map_sdk_err<E: SdkError>(error: E) -> ApiError {
-    error.to_api_error()
-}
 
 #[cfg(test)]
 mod tests {
@@ -87,7 +79,7 @@ mod tests {
             content: "invalid api key".to_string(),
             entity: None::<()>,
         });
-        match map_sdk_err(error) {
+        match ApiError::from(error) {
             ApiError::ApiResponse { status, body } => {
                 assert_eq!(status, 401);
                 assert!(body.contains("invalid api key"));
@@ -100,7 +92,7 @@ mod tests {
     fn a_decode_error_is_not_a_status() {
         let cause = serde_json::from_str::<()>("not json").unwrap_err();
         let error: sonarr::apis::Error<()> = sonarr::apis::Error::Serde(cause);
-        let summary = map_sdk_err(error).log_summary();
+        let summary = ApiError::from(error).log_summary();
         assert_eq!(summary, "cannot decode the response");
     }
 

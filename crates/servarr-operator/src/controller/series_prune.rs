@@ -76,6 +76,28 @@ mod tests {
         apps.iter().map(ResourceExt::name_any).collect()
     }
 
+    proptest::proptest! {
+        #[test]
+        fn after_each_list_the_tracked_apps_are_the_listed_apps(
+            lists in proptest::collection::vec(proptest::collection::btree_set(0u8..6, 0..6), 1..6)
+        ) {
+            let mut seen = SeenApps::default();
+            let mut before = std::collections::BTreeSet::new();
+            for list in lists {
+                seen.gone(&Event::Init);
+                for id in &list {
+                    seen.gone(&Event::InitApply(app(&id.to_string())));
+                }
+                let mut gone = names(&seen.gone(&Event::InitDone));
+                gone.sort();
+                let expected: Vec<String> =
+                    before.difference(&list).map(ToString::to_string).collect();
+                proptest::prop_assert_eq!(gone, expected);
+                before = list;
+            }
+        }
+    }
+
     #[test]
     fn an_app_that_a_new_list_leaves_out_is_gone() {
         let mut seen = SeenApps::default();

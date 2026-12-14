@@ -2,7 +2,7 @@ use crate::bounded_body::BoundedBody;
 use serde::Serialize;
 
 use crate::client::ApiError;
-use crate::sdk::{map_sdk_err, sdk_client, transport_kind};
+use crate::sdk::{sdk_client, transport_kind};
 
 /// Client for the Seerr settings API.
 ///
@@ -40,7 +40,7 @@ impl SeerrClient {
     pub async fn list_sonarr(&self) -> Result<Vec<overseerr::models::SonarrSettings>, ApiError> {
         overseerr::apis::settings_api::list_sonarr(&self.config)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Register a new Sonarr server.
@@ -50,7 +50,7 @@ impl SeerrClient {
     ) -> Result<overseerr::models::SonarrSettings, ApiError> {
         overseerr::apis::settings_api::create_sonarr(&self.config, settings)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Update an existing Sonarr server registration.
@@ -61,14 +61,14 @@ impl SeerrClient {
     ) -> Result<overseerr::models::SonarrSettings, ApiError> {
         overseerr::apis::settings_api::update_sonarr(&self.config, id, settings)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Remove a Sonarr server registration.
     pub async fn delete_sonarr(&self, id: i32) -> Result<(), ApiError> {
         overseerr::apis::settings_api::delete_sonarr(&self.config, id)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
             .map(|_| ())
     }
 
@@ -76,7 +76,7 @@ impl SeerrClient {
     pub async fn list_radarr(&self) -> Result<Vec<overseerr::models::RadarrSettings>, ApiError> {
         overseerr::apis::settings_api::list_radarr(&self.config)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Register a new Radarr server.
@@ -86,7 +86,7 @@ impl SeerrClient {
     ) -> Result<overseerr::models::RadarrSettings, ApiError> {
         overseerr::apis::settings_api::create_radarr(&self.config, settings)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Update an existing Radarr server registration.
@@ -97,14 +97,14 @@ impl SeerrClient {
     ) -> Result<overseerr::models::RadarrSettings, ApiError> {
         overseerr::apis::settings_api::update_radarr(&self.config, id, settings)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// Remove a Radarr server registration.
     pub async fn delete_radarr(&self, id: i32) -> Result<(), ApiError> {
         overseerr::apis::settings_api::delete_radarr(&self.config, id)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
             .map(|_| ())
     }
 

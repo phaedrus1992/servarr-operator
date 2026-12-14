@@ -129,3 +129,22 @@ fn a_bad_user_file_does_not_stop_the_credentials() {
     assert!(!ok);
     assert_eq!(settings["rpc-authentication-required"], true);
 }
+
+proptest::proptest! {
+    // Each case starts a shell and jq.
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+
+    #[test]
+    fn the_start_script_keeps_user_keys_and_credentials(
+        keys in proptest::collection::btree_map("[a-z]{1,8}(-[a-z]{1,8})?", 0u32..1000, 0..6)
+    ) {
+        let user = serde_json::to_string(&keys).expect("JSON");
+        let (ok, settings) = start(&user, true);
+        proptest::prop_assert!(ok);
+        proptest::prop_assert_eq!(&settings["rpc-password"], "hash");
+        proptest::prop_assert_eq!(&settings["rpc-authentication-required"], true);
+        for (key, value) in keys {
+            proptest::prop_assert_eq!(&settings[&key], value);
+        }
+    }
+}

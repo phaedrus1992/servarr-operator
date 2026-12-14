@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::sdk::{map_sdk_err, sdk_client};
+use crate::sdk::sdk_client;
 
 /// Client for the Prowlarr v1 application management API.
 ///
@@ -136,7 +136,7 @@ impl ProwlarrClient {
         prowlarr::apis::application_api::list_applications(&self.config)
             .await
             .map(|v| v.into_iter().map(sdk_to_app).collect())
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// POST `/api/v1/applications` — add a new application.
@@ -145,7 +145,7 @@ impl ProwlarrClient {
         prowlarr::apis::application_api::create_applications(&self.config, None, Some(resource))
             .await
             .map(sdk_to_app)
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// PUT `/api/v1/applications/{id}` — update an existing application.
@@ -163,14 +163,14 @@ impl ProwlarrClient {
         )
         .await
         .map(sdk_to_app)
-        .map_err(map_sdk_err)
+        .map_err(ApiError::from)
     }
 
     /// DELETE `/api/v1/applications/{id}` — remove an application.
     pub async fn delete_application(&self, id: i64) -> Result<(), ApiError> {
         prowlarr::apis::application_api::delete_applications(&self.config, id as i32)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 }
 
