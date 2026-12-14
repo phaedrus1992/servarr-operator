@@ -14,7 +14,7 @@ pub use app_config::*;
 pub use cleanuparr_downloads::CleanuparrDownloadClientsSpec;
 pub use defaults::*;
 pub use download_loops::DownloadLoopDetectionSpec;
-pub use houndarr_search::HoundarrSearchDefaults;
+pub use houndarr_search::{HoundarrSearchDefaults, HoundarrSonarrSearchMode};
 pub use legacy_field_aliases::*;
 pub use media_stack::*;
 pub use persistence::*;

@@ -7,6 +7,10 @@ pub struct HoundarrSearchModes {
     pub missing: bool,
     pub cutoff: bool,
     pub upgrade: bool,
+    /// `None` leaves the field out, so Houndarr uses its own default.
+    pub batch_size: Option<u32>,
+    pub hourly_cap: Option<u32>,
+    pub sonarr_search_mode: Option<&'static str>,
 }
 
 impl Default for HoundarrSearchModes {
@@ -15,19 +19,35 @@ impl Default for HoundarrSearchModes {
             missing: true,
             cutoff: true,
             upgrade: true,
+            batch_size: None,
+            hourly_cap: None,
+            sonarr_search_mode: None,
         }
     }
 }
 
 impl HoundarrSearchModes {
-    /// The form fields of the enabled modes. Houndarr reads an absent field as disabled.
-    pub(super) fn form_fields<'a>(self) -> impl Iterator<Item = (&'static str, &'a str)> {
-        [
+    /// The form fields of the enabled modes and of the set values. Houndarr reads an absent
+    /// mode as disabled, and an absent value as its default.
+    pub(super) fn form_fields(self) -> impl Iterator<Item = (&'static str, String)> {
+        let modes = [
             ("missing_enabled", self.missing),
             ("cutoff_enabled", self.cutoff),
             ("upgrade_enabled", self.upgrade),
         ]
         .into_iter()
-        .filter_map(|(field, enabled)| enabled.then_some((field, "on")))
+        .filter(|&(_, enabled)| enabled)
+        .map(|(field, _)| (field, "on".to_string()));
+        let values = [
+            ("batch_size", self.batch_size.map(|v| v.to_string())),
+            ("hourly_cap", self.hourly_cap.map(|v| v.to_string())),
+            (
+                "sonarr_search_mode",
+                self.sonarr_search_mode.map(str::to_string),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| value.map(|v| (field, v)));
+        modes.chain(values)
     }
 }

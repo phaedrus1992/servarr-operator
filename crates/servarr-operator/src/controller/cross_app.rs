@@ -2,6 +2,7 @@
 
 use kube::{Client, ResourceExt};
 use servarr_api::{HoundarrSearchModes, TenantSafeMessage};
+use servarr_crds::HoundarrSonarrSearchMode;
 use servarr_crds::{AppType, ServarrApp};
 use tracing::{error, info, warn};
 
@@ -82,6 +83,13 @@ pub(super) async fn sync_cross_app<T: servarr_api::CrossAppSync>(
     counts
 }
 
+fn sonarr_mode(mode: HoundarrSonarrSearchMode) -> &'static str {
+    match mode {
+        HoundarrSonarrSearchMode::Episode => "episode",
+        HoundarrSonarrSearchMode::SeasonContext => "season_context",
+    }
+}
+
 fn search_modes(houndarr: &ServarrApp) -> HoundarrSearchModes {
     houndarr
         .spec
@@ -93,6 +101,9 @@ fn search_modes(houndarr: &ServarrApp) -> HoundarrSearchModes {
                 missing: defaults.missing_enabled,
                 cutoff: defaults.cutoff_enabled,
                 upgrade: defaults.upgrade_enabled,
+                batch_size: defaults.batch_size,
+                hourly_cap: defaults.hourly_cap,
+                sonarr_search_mode: defaults.sonarr_search_mode.map(sonarr_mode),
             }
         })
 }

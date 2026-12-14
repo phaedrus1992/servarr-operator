@@ -1221,6 +1221,9 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 | `searchDefaults.missingEnabled` | `bool` | `true` |
 | `searchDefaults.cutoffEnabled` | `bool` | `true` |
 | `searchDefaults.upgradeEnabled` | `bool` | `true` |
+| `searchDefaults.batchSize` | `uint32`, 1 or more | Unset, so Houndarr uses its default |
+| `searchDefaults.hourlyCap` | `uint32` | Unset, so Houndarr uses its default |
+| `searchDefaults.sonarrSearchMode` | `episode` or `season_context` | Unset, so Houndarr uses its default |
 | `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
 
 ```yaml
