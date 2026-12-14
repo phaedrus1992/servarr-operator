@@ -248,6 +248,7 @@ async fn validate_spec(
 
     // Rule 1: AppConfig variant must match AppType
     validate_app_config_match(&parsed, &mut errors);
+    validate_seerr_migration(&parsed, &mut errors);
 
     // Rule 2: Port numbers must be in range 1-65535
     validate_port_ranges(&parsed, &mut errors);
@@ -452,6 +453,40 @@ fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
                 spec.app
             ));
         }
+    }
+}
+
+/// The ownership migration runs as root, so admission refuses it beside any setting that
+/// changes the user or the volume that it would act on (#547).
+fn validate_seerr_migration(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    let Some(AppConfig::Seerr(ref seerr)) = spec.app_config else {
+        return;
+    };
+    if !seerr.migrate_config_ownership {
+        return;
+    }
+    let existing_claim = spec.persistence.as_ref().is_some_and(|p| {
+        p.volumes
+            .iter()
+            .any(|v| v.name == "config" && v.existing_claim_name.is_some())
+    });
+    let conflicts: Vec<&str> = [
+        ("uid", spec.uid.is_some()),
+        ("gid", spec.gid.is_some()),
+        ("security", spec.security.is_some()),
+        (
+            "persistence.volumes[config].existingClaimName",
+            existing_claim,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, set)| set.then_some(field))
+    .collect();
+    if !conflicts.is_empty() {
+        errors.push(format!(
+            "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
+            conflicts.join(", ")
+        ));
     }
 }
 
@@ -2444,6 +2479,31 @@ mod tests {
     }
 
     // ── validate_no_duplicate_instance (admission-rejection message sanitization) ──
+
+    #[test]
+    fn seerr_migration_is_refused_beside_an_override() {
+        let spec: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Seerr",
+            "uid": 2000,
+            "appConfig": { "seerr": { "migrateConfigOwnership": true } },
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_seerr_migration(&spec, &mut errors);
+        assert_eq!(
+            errors,
+            ["appConfig.seerr.migrateConfigOwnership cannot be used with: uid"]
+        );
+
+        let plain: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Seerr",
+            "appConfig": { "seerr": { "migrateConfigOwnership": true } },
+        }))
+        .unwrap();
+        errors.clear();
+        validate_seerr_migration(&plain, &mut errors);
+        assert!(errors.is_empty());
+    }
 
     #[tokio::test]
     async fn validate_spec_duplicate_check_error_sanitizes_message() {

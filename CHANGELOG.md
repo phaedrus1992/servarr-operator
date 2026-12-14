@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. Set `appConfig.seerr.migrateConfigOwnership: true` before the upgrade if the config volume still belongs to the Overseerr user (#547).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
 - Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).

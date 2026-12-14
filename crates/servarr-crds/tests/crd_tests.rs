@@ -778,7 +778,11 @@ mod app_config_seerr_alias {
             proptest::option::of(seerr_server_defaults()),
             proptest::option::of(seerr_server_defaults()),
         )
-            .prop_map(|(sonarr, radarr)| SeerrConfig { sonarr, radarr })
+            .prop_map(|(sonarr, radarr)| SeerrConfig {
+                sonarr,
+                radarr,
+                ..Default::default()
+            })
     }
 
     proptest! {
