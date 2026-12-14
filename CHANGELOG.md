@@ -11,18 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Image Updates
 
-- **Jackett**: `0.24.2486` -> `0.25.56`
-- **Maintainerr**: `3.26.0` -> `3.33.0`
+- **Jackett**: `0.24.2486` -> `0.25.103`
+- **Maintainerr**: `3.26.0` -> `3.34.0`
 - **SABnzbd**: `5.1.1` -> `5.1.2`
 - **Prowlarr**: `2.5.2` -> `2.7.0`
 - **Seerr**: `v3.4.1` -> `v3.5.2`
 - **Bazarr**: `1.6.0` -> `1.6.1`
 - **Cleanuparr**: `2.10.5` -> `2.11.3`
-- **Houndarr**: `v1.13.2` -> `v1.13.4`
-- **Plex**: `1.43.3` -> `1.43.4`
+- **Houndarr**: `v1.13.2` -> `v1.14.0`
+- **Plex**: `1.43.3` -> `1.43.5`
 - **Radarr**: `6.3.0` -> `6.4.4`
-- **Tautulli**: `2.18.1` -> `2.18.2`
-- **Subgen**: `2026.07.3` -> `2026.11.5`
+- **Tautulli**: `2.18.1` -> `2.19.1`
+- **Subgen**: `2026.07.3` -> `2026.12.2`
 
 ### Added
 
@@ -41,21 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
 - Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
-
-### Image Updates
-
-- **Jackett**: `0.24.2486` -> `0.25.103`
-- **Maintainerr**: `3.26.0` -> `3.34.0`
-- **SABnzbd**: `5.1.1` -> `5.1.2`
-- **Prowlarr**: `2.5.2` -> `2.7.0`
-- **Seerr**: `v3.4.1` -> `v3.5.2`
-- **Bazarr**: `1.6.0` -> `1.6.1`
-- **Cleanuparr**: `2.10.5` -> `2.11.3`
-- **Houndarr**: `v1.13.2` -> `v1.14.0`
-- **Plex**: `1.43.3` -> `1.43.5`
-- **Radarr**: `6.3.0` -> `6.4.4`
-- **Tautulli**: `2.18.1` -> `2.19.1`
-- **Subgen**: `2026.07.3` -> `2026.12.2`
 
 ### Security
 
