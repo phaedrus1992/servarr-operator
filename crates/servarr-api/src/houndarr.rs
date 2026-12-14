@@ -196,17 +196,17 @@ impl HoundarrClient {
         }
     }
 
-    fn create_form<'a>(
+    fn create_form(
         &self,
-        kind: &'a str,
-        instance: &'a RegisteredArrInstance,
-    ) -> Vec<(&'static str, &'a str)> {
+        kind: &str,
+        instance: &RegisteredArrInstance,
+    ) -> Vec<(&'static str, String)> {
         let mut form = vec![
-            ("name", instance.name.as_str()),
-            ("type", kind),
-            ("url", instance.base_url.as_str()),
-            ("api_key", instance.api_key.as_str()),
-            ("connection_verified", "true"),
+            ("name", instance.name.clone()),
+            ("type", kind.to_string()),
+            ("url", instance.base_url.clone()),
+            ("api_key", instance.api_key.clone()),
+            ("connection_verified", "true".to_string()),
         ];
         form.extend(self.search_modes.form_fields());
         form
@@ -526,6 +526,24 @@ mod tests {
             .await;
     }
 
+    #[tokio::test]
+    async fn register_sends_only_the_values_that_are_set() {
+        let unset = submitted_form(HoundarrSearchModes::default()).await;
+        assert!(!unset.contains("batch_size"), "{unset}");
+        assert!(!unset.contains("hourly_cap"), "{unset}");
+
+        let set = submitted_form(HoundarrSearchModes {
+            batch_size: Some(5),
+            hourly_cap: Some(0),
+            sonarr_search_mode: Some("season_context"),
+            ..Default::default()
+        })
+        .await;
+        assert!(set.contains("batch_size=5"), "{set}");
+        assert!(set.contains("hourly_cap=0"), "{set}");
+        assert!(set.contains("sonarr_search_mode=season_context"), "{set}");
+    }
+
     /// Register one Sonarr instance and return the form that Houndarr received.
     async fn submitted_form(modes: HoundarrSearchModes) -> String {
         let server = MockServer::start().await;
@@ -568,6 +586,7 @@ mod tests {
             missing: true,
             cutoff: false,
             upgrade: false,
+            ..Default::default()
         })
         .await;
         assert!(form.contains("missing_enabled=on"), "{form}");
