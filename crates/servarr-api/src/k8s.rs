@@ -67,10 +67,25 @@ pub fn kube_err_summary(e: &kube::Error) -> String {
 /// generic string with no `Display` passthrough at all, since several non-`Api` variants can
 /// carry secrets or infra endpoint detail (see `kube_err_summary`'s docs).
 pub fn kube_err_public_summary(e: &kube::Error) -> String {
-    match e {
-        kube::Error::Api(_) => kube_err_summary(e),
-        _ => "Kubernetes client error".to_string(),
-    }
+    let class = match e {
+        kube::Error::Api(_) => return kube_err_summary(e),
+        kube::Error::Auth(_) => "Kubernetes client authentication error",
+        kube::Error::SerdeError(_) => "Kubernetes response decode error",
+        kube::Error::Service(source) if is_timeout(source.as_ref()) => {
+            "Kubernetes request timed out"
+        }
+        kube::Error::Service(_) | kube::Error::HyperError(_) => "Kubernetes connection error",
+        _ => "Kubernetes client error",
+    };
+    class.to_string()
+}
+
+/// True when a cause in the chain reports a timeout.
+fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| {
+        let text = e.to_string().to_ascii_lowercase();
+        text.contains("timed out") || text.contains("timeout") || text.contains("elapsed")
+    })
 }
 
 /// Returns `true` when `e` means the API server reports the object as not found.
@@ -243,6 +258,20 @@ mod tests {
         let err = kube::Error::LinesCodecMaxLineLengthExceeded;
         let summary = kube_err_public_summary(&err);
         assert_ne!(summary, err.to_string());
+    }
+
+    #[test]
+    fn a_service_error_says_timeout_or_connection_and_no_detail() {
+        let timed_out = kube::Error::Service("request to https://10.0.0.1 timed out".into());
+        let refused = kube::Error::Service("connect to https://10.0.0.1 refused".into());
+        assert_eq!(
+            kube_err_public_summary(&timed_out),
+            "Kubernetes request timed out"
+        );
+        assert_eq!(
+            kube_err_public_summary(&refused),
+            "Kubernetes connection error"
+        );
     }
 
     #[test]
@@ -463,9 +492,14 @@ mod tests {
                 },
             }),
         ];
-        for err in errs {
+        let classes = [
+            "Kubernetes response decode error",
+            "Kubernetes client error",
+            "Kubernetes client authentication error",
+        ];
+        for (err, class) in errs.into_iter().zip(classes) {
             let summary = kube_err_public_summary(&err);
-            assert_eq!(summary, "Kubernetes client error");
+            assert_eq!(summary, class);
             assert!(!summary.contains(seed));
             assert!(is_tenant_safe_charset(&summary));
         }
