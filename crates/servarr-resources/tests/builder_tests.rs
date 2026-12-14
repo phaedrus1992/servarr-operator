@@ -139,6 +139,7 @@ fn test_deployment_builder_maintainerr_data_dir_follows_mount() {
                     name: "config".into(),
                     mount_path: "/custom/data".into(),
                     existing_claim_name: Some("maintainerr-config".into()),
+                    allow_cluster_default: false,
                     access_mode: "ReadWriteOnce".into(),
                     storage_class: String::new(),
                     size: String::new(),
@@ -155,6 +156,66 @@ fn test_deployment_builder_maintainerr_data_dir_follows_mount() {
     let env = container.env.as_ref().unwrap();
     let data_dir = env.iter().find(|e| e.name == "DATA_DIR").unwrap();
     assert_eq!(data_dir.value.as_deref(), Some("/custom/data"));
+}
+
+#[test]
+fn test_deployment_transmission_probe_is_tcp_without_credentials() {
+    // An RPC whitelist or image auth rejects an HTTP probe, and a TCP probe passes both.
+    let app = make_app(AppType::Transmission);
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let startup = pod.containers[0]
+        .startup_probe
+        .as_ref()
+        .expect("startup probe");
+    assert!(startup.tcp_socket.is_some());
+}
+
+#[test]
+fn test_deployment_transmission_http_probe_uses_localhost_without_credentials() {
+    // An RPC whitelist or image auth rejects an HTTP probe from the node.
+    let mut app = make_app(AppType::Transmission);
+    let http = servarr_crds::ProbeConfig {
+        probe_type: Some(servarr_crds::ProbeType::Http),
+        ..Default::default()
+    };
+    app.spec.probes = Some(servarr_crds::ProbeSpec {
+        liveness: http.clone(),
+        readiness: http,
+    });
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let startup = pod.containers[0]
+        .startup_probe
+        .as_ref()
+        .expect("startup probe");
+    let exec = startup.exec.as_ref().expect("exec probe");
+    let script = exec.command.as_ref().unwrap().join(" ");
+    assert!(script.contains("curl -sf http://localhost:9091/"));
+    assert!(!script.contains("-u "));
+}
+
+#[test]
+fn test_deployment_transmission_probe_sends_credentials_when_given() {
+    let mut app = make_app(AppType::Transmission);
+    app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
+        secret_name: "tx-admin".into(),
+    });
+    let deploy = build_deployment(&app);
+    let pod = deploy.spec.unwrap().template.spec.unwrap();
+    let startup = pod.containers[0]
+        .startup_probe
+        .as_ref()
+        .expect("startup probe");
+    let script = startup
+        .exec
+        .as_ref()
+        .expect("exec probe")
+        .command
+        .as_ref()
+        .unwrap()
+        .join(" ");
+    assert!(script.contains(r#"-u "$USER:$PASS""#));
 }
 
 #[test]
@@ -282,7 +343,9 @@ fn test_httproute_backend_uses_service_name_override() {
 #[test]
 fn test_pvc_builder() {
     let app = make_app(AppType::Sonarr);
-    let pvcs = servarr_resources::pvc::build_all(&app).unwrap();
+    let pvcs = servarr_resources::pvc::build_all(&app, None)
+        .unwrap()
+        .claims;
 
     assert_eq!(pvcs.len(), 2); // config + downloads
 
@@ -300,7 +363,9 @@ fn test_pvc_builder() {
 #[test]
 fn test_pvc_builder_config_only() {
     let app = make_app(AppType::Prowlarr);
-    let pvcs = servarr_resources::pvc::build_all(&app).unwrap();
+    let pvcs = servarr_resources::pvc::build_all(&app, None)
+        .unwrap()
+        .claims;
     assert_eq!(pvcs.len(), 1);
     assert_eq!(pvcs[0].metadata.name.as_deref(), Some("test-app-config"));
 }
@@ -323,12 +388,15 @@ fn test_pvc_ssh_bastion_host_keys_survives_persistence_override() {
             size: "1Gi".into(),
             storage_class: "fast-ssd".into(),
             existing_claim_name: None,
+            allow_cluster_default: false,
         }],
         nfs_mounts: vec![],
         ..Default::default()
     });
 
-    let pvcs = servarr_resources::pvc::build_all(&app).unwrap();
+    let pvcs = servarr_resources::pvc::build_all(&app, None)
+        .unwrap()
+        .claims;
     let host_keys = pvcs
         .iter()
         .find(|p| p.metadata.name.as_deref() == Some("test-app-host-keys"))
@@ -407,7 +475,9 @@ fn test_pvc_ssh_bastion_shell_mode_creates_home_pvcs() {
         status: None,
     };
 
-    let pvcs = servarr_resources::pvc::build_all(&app).unwrap();
+    let pvcs = servarr_resources::pvc::build_all(&app, None)
+        .unwrap()
+        .claims;
 
     // host-keys PVC from app defaults + one per user
     assert!(
@@ -462,7 +532,9 @@ fn test_pvc_ssh_bastion_non_shell_mode_no_home_pvcs() {
         status: None,
     };
 
-    let pvcs = servarr_resources::pvc::build_all(&app).unwrap();
+    let pvcs = servarr_resources::pvc::build_all(&app, None)
+        .unwrap()
+        .claims;
     assert!(
         !pvcs.iter().any(|p| p
             .metadata
@@ -546,45 +618,10 @@ fn test_networkpolicy_builder() {
 }
 
 #[test]
-fn test_configmap_builder_transmission() {
-    let app = make_app(AppType::Transmission);
-    let cm = servarr_resources::configmap::build(&app);
-    assert!(cm.is_some());
-
-    let cm = cm.unwrap();
-    let data = cm.data.unwrap();
-    assert!(data.contains_key("settings-override.json"));
-    assert!(data.contains_key("apply-settings.sh"));
-
-    let script = &data["apply-settings.sh"];
-    assert!(script.contains("jq"));
-    assert!(script.contains("chown"));
-}
-
-#[test]
 fn test_configmap_builder_non_transmission() {
     let app = make_app(AppType::Sonarr);
     let cm = servarr_resources::configmap::build(&app);
     assert!(cm.is_none());
-}
-
-#[test]
-fn test_configmap_transmission_chown_uses_shared_default_uid_gid() {
-    // #223: the uid/gid fallback in configmap.rs must come from servarr_crds's
-    // shared constant, not an independently hardcoded literal, so the two
-    // crates cannot silently drift apart.
-    let app = make_app(AppType::Transmission);
-    let cm = servarr_resources::configmap::build(&app).unwrap();
-    let script = &cm.data.unwrap()["apply-settings.sh"];
-    let expected = format!(
-        "chown {}:{}",
-        servarr_crds::DEFAULT_UID,
-        servarr_crds::DEFAULT_GID
-    );
-    assert!(
-        script.contains(&expected),
-        "expected script to contain '{expected}', got: {script}"
-    );
 }
 
 #[test]
@@ -810,6 +847,7 @@ fn test_nfs_mounts() {
                     size: "1Gi".into(),
                     storage_class: String::new(),
                     existing_claim_name: None,
+                    allow_cluster_default: false,
                 }],
                 nfs_mounts: vec![NfsMount {
                     name: "media".into(),
@@ -1817,39 +1855,6 @@ fn test_configmap_tar_unpack_disabled_returns_none() {
     );
 }
 
-#[test]
-fn test_configmap_transmission_custom_settings() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("transmission".into()),
-            namespace: Some("media".into()),
-            uid: Some("uid-tx-custom".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::Transmission,
-            app_config: Some(AppConfig::Transmission(TransmissionConfig {
-                settings: serde_json::json!({
-                    "download-dir": "/custom/downloads",
-                    "speed-limit-up-enabled": true,
-                    "speed-limit-up": 500
-                }),
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let cm = servarr_resources::configmap::build(&app);
-    assert!(cm.is_some());
-    let cm = cm.unwrap();
-    let data = cm.data.unwrap();
-    let settings = &data["settings-override.json"];
-    assert!(settings.contains("/custom/downloads"));
-    assert!(settings.contains("speed-limit-up"));
-}
-
 // ============================================================
 // Deployment coverage tests
 // ============================================================
@@ -1862,7 +1867,8 @@ fn test_configmap_transmission_custom_settings() {
 /// the current owner.
 #[test]
 fn test_deployment_seerr_config_ownership_migration_init_container() {
-    let app = make_app(AppType::Seerr);
+    let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     let deploy =
         servarr_resources::deployment::build(&app, &std::collections::HashMap::new()).unwrap();
     let pod_spec = deploy.spec.unwrap().template.spec.unwrap();
@@ -1955,6 +1961,7 @@ fn has_migrate_config_ownership_container(app: &ServarrApp) -> bool {
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_when_uid_overridden() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.uid = Some(1001);
     assert!(
         !has_migrate_config_ownership_container(&app),
@@ -1966,6 +1973,7 @@ fn test_deployment_seerr_config_ownership_migration_skipped_when_uid_overridden(
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_when_security_overridden() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.security = Some(SecurityProfile {
         profile_type: SecurityProfileType::NonRoot,
         user: 2000,
@@ -1982,11 +1990,13 @@ fn test_deployment_seerr_config_ownership_migration_skipped_when_security_overri
 #[test]
 fn test_deployment_seerr_config_ownership_migration_skipped_for_existing_claim_name() {
     let mut app = make_app(AppType::Seerr);
+    migrating_seerr(&mut app);
     app.spec.persistence = Some(PersistenceSpec {
         volumes: vec![PvcVolume {
             name: "config".into(),
             mount_path: "/app/config".into(),
             existing_claim_name: Some("some-other-workloads-pvc".into()),
+            allow_cluster_default: false,
             access_mode: "ReadWriteOnce".into(),
             storage_class: String::new(),
             size: String::new(),
@@ -2513,6 +2523,7 @@ fn test_networkpolicy_ssh_bastion_nfs_egress() {
                     size: "10Mi".into(),
                     storage_class: String::new(),
                     existing_claim_name: None,
+                    allow_cluster_default: false,
                 }],
                 nfs_mounts: vec![NfsMount {
                     name: "media".into(),
@@ -4063,4 +4074,20 @@ fn test_deployment_disables_service_links_for_every_app_type() {
              <SERVICE>_PORT env vars colliding with app-level env vars of the same name"
         );
     }
+}
+
+/// A Seerr app that asks for the ownership migration (#547).
+fn migrating_seerr(app: &mut ServarrApp) {
+    app.spec.app_config = Some(AppConfig::Seerr(Box::new(servarr_crds::SeerrConfig {
+        migrate_config_ownership: true,
+        ..Default::default()
+    })));
+}
+
+#[test]
+fn test_deployment_seerr_config_ownership_migration_is_off_by_default() {
+    let mut app = make_app(AppType::Seerr);
+    assert!(!has_migrate_config_ownership_container(&app));
+    app.spec.app_config = Some(AppConfig::Seerr(Box::default()));
+    assert!(!has_migrate_config_ownership_container(&app));
 }

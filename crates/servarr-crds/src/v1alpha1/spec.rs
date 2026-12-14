@@ -3,6 +3,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use super::app_config::AppConfig;
+use super::persistence::*;
 use super::status::ServarrAppStatus;
 use super::types::*;
 
@@ -16,7 +17,8 @@ use super::types::*;
     shortname = "sa",
     printcolumn = r#"{"name":"App","type":"string","jsonPath":".spec.app"}"#,
     printcolumn = r#"{"name":"Instance","type":"string","jsonPath":".spec.instance","priority":1}"#,
-    printcolumn = r#"{"name":"Ready","type":"boolean","jsonPath":".status.ready"}"#
+    printcolumn = r#"{"name":"Ready","type":"boolean","jsonPath":".status.ready"}"#,
+    printcolumn = r#"{"name":"Warnings","type":"integer","jsonPath":".status.healthWarningCount","priority":1}"#
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ServarrAppSpec {
@@ -88,6 +90,10 @@ pub struct ServarrAppSpec {
     /// API-driven health check configuration.
     #[serde(default)]
     pub api_health_check: Option<ApiHealthCheckSpec>,
+
+    /// Report the items that Sonarr, Radarr, or Lidarr downloads again and again.
+    #[serde(default)]
+    pub download_loop_detection: Option<super::DownloadLoopDetectionSpec>,
 
     /// Backup configuration via the app's API.
     #[serde(default)]

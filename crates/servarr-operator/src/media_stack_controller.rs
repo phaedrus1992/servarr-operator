@@ -840,12 +840,12 @@ async fn cleanup_orphaned_children(
         // cleanup. Everything *else* the child owns (Deployment, Service, Secrets,
         // NetworkPolicy, routes) should still be torn down normally -- a
         // removed/renamed app must actually stop running, not linger unmanaged.
-        let detach_failure = match servarr_resources::pvc::build_all(child) {
-            Ok(pvcs) => {
-                let pvc_names: Vec<&str> = pvcs
-                    .iter()
-                    .filter_map(|pvc| pvc.metadata.name.as_deref())
-                    .collect();
+        let detach_failure = match servarr_resources::pvc::build_all(child, None) {
+            Ok(plan) => {
+                // `claim_names` also holds a protected claim whose creation is refused, so a
+                // refused config claim still detaches its ownerReference instead of being
+                // garbage-collected with the child (#820).
+                let pvc_names: Vec<&str> = plan.claim_names.iter().map(String::as_str).collect();
                 detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter()).await
             }
             Err(e) => {
@@ -1067,6 +1067,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         })
     }
 

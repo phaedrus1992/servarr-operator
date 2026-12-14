@@ -39,6 +39,12 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # StorageClasses: read-only existence check for a protected config claim (#820).
+  # Cluster-scoped, so only this ClusterRole can grant it; a namespaced install reports
+  # ConfigStorageReady=Unknown and creates the claim anyway.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
   # ConfigMaps: owns() watch + SSA create/patch
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -59,6 +65,10 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "tcproutes"]
     verbs: ["create", "patch"]
+  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["tcproutes"]
+    verbs: ["list"]
   # cert-manager Certificates: SSA create/patch
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]

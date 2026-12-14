@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::app_config::AppConfig;
+use super::persistence::*;
 use super::spec::{AppType, ServarrAppSpec, nullable_app_config_schema};
 use super::status::Condition;
 use super::types::*;
@@ -136,6 +137,8 @@ pub struct StackApp {
     pub api_key_secret: Option<String>,
     #[serde(default)]
     pub api_health_check: Option<ApiHealthCheckSpec>,
+    #[serde(default)]
+    pub download_loop_detection: Option<super::DownloadLoopDetectionSpec>,
     #[serde(default)]
     pub backup: Option<BackupSpec>,
     #[serde(default)]
@@ -331,6 +334,7 @@ impl StackApp {
             app_config: self.app_config.clone(),
             api_key_secret: self.api_key_secret.clone(),
             api_health_check: self.api_health_check.clone(),
+            download_loop_detection: self.download_loop_detection.clone(),
             backup: self.backup.clone(),
             image_pull_secrets: self.image_pull_secrets.clone().or(d.image_pull_secrets),
             pod_annotations,

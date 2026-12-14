@@ -20,6 +20,9 @@ pub enum ApiError {
     /// envelope and still answers 200, so a success status alone is not enough (#156).
     #[error("operation rejected by API: {message}")]
     OperationFailed { message: String },
+    /// The pages of a list did not add up. The text is written by the operator.
+    #[error("incomplete snapshot: {0}")]
+    IncompleteSnapshot(&'static str),
 }
 
 impl ApiError {
@@ -56,6 +59,7 @@ impl ApiError {
             Self::OperationFailed { .. } => "operation rejected by API".to_string(),
             Self::InvalidUrl(_) => "invalid base URL".to_string(),
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
+            Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
         }
     }
 }

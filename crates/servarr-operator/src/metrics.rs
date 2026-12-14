@@ -1,6 +1,46 @@
 use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
 
 lazy_static::lazy_static! {
+    pub static ref QUEUE_ITEMS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_queue_items",
+            "Download queue records of an arr app, from the last complete poll"
+        ),
+        &["namespace", "app", "app_type", "state", "status"]
+    )
+    .expect("metric registration is infallible for a unique name");
+    pub static ref LOOPING_ITEMS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_looping_items",
+            "Items that an arr app downloads again and again"
+        ),
+        &["namespace", "app", "app_type", "kind"]
+    )
+    .expect("metric registration is infallible for a unique name");
+    pub static ref TRANSMISSION_TORRENTS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_transmission_torrents",
+            "Torrents that Transmission reports with an error"
+        ),
+        &["namespace", "app", "error"]
+    )
+    .expect("metric registration is infallible for a unique name");
+    pub static ref API_OBSERVATION_SUCCESS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_api_observation_success",
+            "1 when the last poll of this source succeeded, 0 when it failed"
+        ),
+        &["namespace", "app", "source"]
+    )
+    .expect("metric registration is infallible for a unique name");
+    pub static ref API_OBSERVATION_LAST_SUCCESS: IntGaugeVec = prometheus::register_int_gauge_vec!(
+        Opts::new(
+            "servarr_operator_api_observation_last_success_timestamp_seconds",
+            "Unix time of the last successful poll of this source"
+        ),
+        &["namespace", "app", "source"]
+    )
+    .expect("metric registration is infallible for a unique name");
     pub static ref RECONCILE_TOTAL: IntCounterVec = prometheus::register_int_counter_vec!(
         Opts::new(
             "servarr_operator_reconcile_total",

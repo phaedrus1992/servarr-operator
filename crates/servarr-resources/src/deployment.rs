@@ -12,6 +12,7 @@ use servarr_crds::*;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::common;
+use crate::seerr_migration;
 
 mod entry_patch;
 use entry_patch::ENTRY_PATCH_SCRIPT;
@@ -1304,8 +1305,9 @@ fn build_init_containers(
     // NonRoot profile drops all capabilities): the migration requires elevated permission
     // precisely because the current owner is unknown/mismatched.
     //
-    // Only inject this when uid/gid/security are all left at their defaults and the config
-    // volume is operator-provisioned (no `existingClaimName`). This keeps the chown target
+    // Only inject this when the user asks for it (#547), uid/gid/security are all left at
+    // their defaults, and the config volume is operator-provisioned (no
+    // `existingClaimName`). This keeps the chown target
     // (`uid`/`gid` here) always in lockstep with what the main container actually runs as
     // (`build_security_contexts` derives `run_as_user`/`run_as_group` from
     // `app.spec.security`, a field independent of `uid`/`gid` -- if a caller overrode one
@@ -1316,10 +1318,8 @@ fn build_init_containers(
     // root+CHOWN container against it. A user who has deliberately customized any of these
     // is also better positioned to manage the migration themselves.
     if matches!(app.spec.app, AppType::Seerr)
-        && app.spec.uid.is_none()
-        && app.spec.gid.is_none()
-        && app.spec.security.is_none()
-        && !config_volume_uses_existing_claim(app)
+        && seerr_migration::requested(&app.spec)
+        && seerr_migration::blockers(&app.spec).is_empty()
     {
         let chown_script = format!(
             "find /app/config \\( \\! -user {uid} -o \\! -group {gid} \\) \
@@ -1355,18 +1355,6 @@ fn build_init_containers(
     }
 
     init
-}
-
-/// Whether the app's `config` volume is bound to a user-supplied claim rather than one the
-/// operator provisions and owns. Skip privileged migration containers on user-supplied
-/// claims -- the operator should never chown storage it didn't create.
-fn config_volume_uses_existing_claim(app: &ServarrApp) -> bool {
-    app.spec
-        .persistence
-        .as_ref()
-        .into_iter()
-        .flat_map(|p| p.volumes.iter())
-        .any(|v| v.name == "config" && v.existing_claim_name.is_some())
 }
 
 /// Build SSH bastion init containers for host key generation and entry.sh patching.

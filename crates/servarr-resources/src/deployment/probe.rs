@@ -66,45 +66,45 @@ pub(super) fn build_startup_probe(liveness_config: &ProbeConfig, svc_spec: &Serv
     probe
 }
 
-/// For Transmission with auth enabled, automatically switch to exec probes
-/// that use curl with credentials, matching the legacy Helm chart behavior.
+/// Run the Transmission HTTP probe as `curl` inside the pod.
+///
+/// An image that enables auth, or an RPC whitelist, rejects a plain HTTP probe from the node.
+/// A request to localhost passes both, with the operator credentials when they exist (#879).
 pub(super) fn maybe_override_probes_for_auth(app: &ServarrApp, probes: &ProbeSpec) -> ProbeSpec {
-    // Only override if user hasn't explicitly set exec probes already
-    if matches!(app.spec.app, AppType::Transmission)
-        && (app
+    let probe_type = probes.liveness.probe_type.unwrap_or_default();
+    let has_operator_credentials = app.spec.admin_credentials.is_some()
+        || app
             .spec
             .app_config
             .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()))
-            || app.spec.admin_credentials.is_some())
-        && !matches!(probes.liveness.probe_type, Some(ProbeType::Exec))
-    {
-        let exec_cmd = vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"curl -sf -u "$USER:$PASS" http://localhost:9091/ >/dev/null"#.into(),
-        ];
-        ProbeSpec {
-            liveness: ProbeConfig {
-                probe_type: Some(ProbeType::Exec),
-                command: exec_cmd.clone(),
-                initial_delay_seconds: probes.liveness.initial_delay_seconds,
-                period_seconds: probes.liveness.period_seconds,
-                timeout_seconds: probes.liveness.timeout_seconds,
-                failure_threshold: probes.liveness.failure_threshold,
-                ..Default::default()
-            },
-            readiness: ProbeConfig {
-                probe_type: Some(ProbeType::Exec),
-                command: exec_cmd,
-                initial_delay_seconds: probes.readiness.initial_delay_seconds,
-                period_seconds: probes.readiness.period_seconds,
-                timeout_seconds: probes.readiness.timeout_seconds,
-                failure_threshold: probes.readiness.failure_threshold,
-                ..Default::default()
-            },
-        }
+            .is_some_and(|c| matches!(c, AppConfig::Transmission(tc) if tc.auth.is_some()));
+    // With credentials, any probe that is not already `exec` is replaced. Without them,
+    // only an HTTP probe fails, so a TCP probe stays.
+    let replace = match probe_type {
+        ProbeType::Exec => false,
+        ProbeType::Http => true,
+        ProbeType::Tcp => has_operator_credentials,
+    };
+    if !matches!(app.spec.app, AppType::Transmission) || !replace {
+        return probes.clone();
+    }
+    let request = if has_operator_credentials {
+        r#"curl -sf -u "$USER:$PASS" http://localhost:9091/ >/dev/null"#
     } else {
-        probes.clone()
+        "curl -sf http://localhost:9091/ >/dev/null"
+    };
+    let command: Vec<String> = vec!["/bin/sh".into(), "-c".into(), request.into()];
+    let exec = |probe: &ProbeConfig| ProbeConfig {
+        probe_type: Some(ProbeType::Exec),
+        command: command.clone(),
+        initial_delay_seconds: probe.initial_delay_seconds,
+        period_seconds: probe.period_seconds,
+        timeout_seconds: probe.timeout_seconds,
+        failure_threshold: probe.failure_threshold,
+        ..Default::default()
+    };
+    ProbeSpec {
+        liveness: exec(&probes.liveness),
+        readiness: exec(&probes.readiness),
     }
 }

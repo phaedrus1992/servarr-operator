@@ -3,6 +3,13 @@ use serde::Deserialize;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
+mod history;
+mod queue;
+
+pub use history::HistoryRecord;
+
+pub use queue::{QUEUE_STATES, QUEUE_STATUSES, QueueCounts};
+
 /// Which Servarr v3 application this client targets.
 ///
 /// Used to dispatch SDK calls to the correct crate

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Secret, Service};
+use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
@@ -33,8 +33,17 @@ mod cleanup;
 mod deploy;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
+use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
+use peer_blocklist::PeerCheck;
+mod cleanuparr_downloads;
+mod cross_app;
+mod download_loops;
 mod health_throttle;
+mod loop_analysis;
+mod observation;
+mod peer_blocklist;
+mod pvc_apply;
 mod rpc_password;
 mod transmission_access;
 use health_throttle::{
@@ -150,7 +159,18 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
             app_writer,
             watcher::watcher(apps_for_reflector, watcher::Config::default()),
         )
-        .for_each(|_| std::future::ready(()))
+        // A deleted app must not leave its metric series behind (#835).
+        .for_each(|event| {
+            match event {
+                Ok(watcher::Event::Delete(ref app)) => {
+                    observation::remove_series(app);
+                    download_loops::remove_series(app);
+                }
+                Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
+                Ok(_) => {}
+            }
+            std::future::ready(())
+        })
         .await;
     });
 
@@ -607,6 +627,28 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .await;
     }
 
+    // A requested migration that the gates stop must not be silent (#547).
+    if servarr_resources::seerr_migration::requested(&app.spec) {
+        let blockers = servarr_resources::seerr_migration::blockers(&app.spec);
+        if !blockers.is_empty() {
+            publish_event(
+                &recorder,
+                &obj_ref,
+                TenantEvent {
+                    type_: EventType::Warning,
+                    reason: "SeerrMigrationSkipped",
+                    note: TenantSafeMessage::new(format!(
+                        "appConfig.seerr.migrateConfigOwnership does not run while these are \
+                         set: {}",
+                        blockers.join(", ")
+                    )),
+                    action: "BuildDeployment",
+                },
+            )
+            .await;
+        }
+    }
+
     // Issue #44: an AppType rename (e.g. Overseerr -> Seerr) changes the
     // `app.kubernetes.io/name` selector label baked into
     // Deployment.spec.selector.matchLabels. That field is immutable on
@@ -712,24 +754,38 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .await
         .map_err(Error::Kube)?;
 
-    // Build and apply PVCs (get-or-create to avoid mutating immutable fields)
-    let pvcs = servarr_resources::pvc::build_all(&app).map_err(Error::AppDefaults)?;
-    let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &ns);
-    for pvc in &pvcs {
-        let pvc_name = pvc.metadata.name.as_deref().unwrap_or("unknown");
-        match pvc_api.get(pvc_name).await {
-            Ok(_) => {
-                // PVC exists, don't modify (immutable fields)
-            }
-            Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
-                pvc_api
-                    .patch(pvc_name, &pp, &Patch::Apply(pvc))
-                    .await
-                    .map_err(Error::Kube)?;
-            }
-            Err(e) => return Err(Error::Kube(e)),
-        }
-    }
+    // Build and apply PVCs (get-or-create to avoid mutating immutable fields). A protected
+    // config volume with no resolvable StorageClass is refused with a Condition instead of
+    // landing on the cluster default (#820).
+    let pvc_plan =
+        servarr_resources::pvc::build_all(&app, ctx.default_config_storage_class.as_deref())
+            .map_err(Error::AppDefaults)?;
+    let has_protected_config =
+        !pvc_plan.blocked_config_claims.is_empty() || !pvc_plan.protected_claims.is_empty();
+    let pvc_now = chrono_now();
+    let config_storage_problem = pvc_apply::apply(pvc_apply::PvcApplyRequest {
+        client,
+        ns: &ns,
+        plan: pvc_plan,
+        recorder: &recorder,
+        obj_ref: &obj_ref,
+        now: &pvc_now,
+    })
+    .await?;
+    // Only reported for apps that own a protected config claim (#820); every other app keeps
+    // its status free of a condition that cannot fail.
+    let config_storage_condition = if has_protected_config {
+        Some(config_storage_problem.unwrap_or_else(|| {
+            Condition::ok(
+                condition_types::CONFIG_STORAGE_READY,
+                "Configured",
+                TenantSafeMessage::new("Protected config claim has a resolved StorageClass"),
+                &pvc_now,
+            )
+        }))
+    } else {
+        None
+    };
 
     // Build and apply NetworkPolicy.
     // Enabled when: network_policy_config is set (takes precedence), or the
@@ -933,6 +989,20 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         transmission_access.as_ref(),
     )
     .await;
+    // What the app reports about itself replaces the probe result, so one condition wins.
+    let observation = observation::observe_app(
+        client,
+        &app,
+        ctx.app_api_base_override.as_deref(),
+        transmission_access.as_ref(),
+        health_condition.as_ref(),
+        &chrono_now(),
+    )
+    .await;
+    let health_condition = observation.health.or(health_condition);
+    let base_url = resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref());
+    let loop_conditions =
+        download_loops::check_and_announce(client, &app, base_url, &recorder, &obj_ref).await;
 
     // Admin credential sync via live API or env-var injection (Sonarr, Radarr, Lidarr,
     // Prowlarr, SABnzbd, Transmission, Jellyfin, Tautulli, Seerr, Bazarr). Not Cleanuparr,
@@ -1140,7 +1210,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             ConditionSpec {
                 condition_type: condition_types::CLEANUPARR_SYNC_READY,
                 ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr synced into Cleanuparr"),
+                ok_message: TenantSafeMessage::new("Cleanuparr sync complete"),
                 fail_reason: "SyncFailed",
                 fail_log: "Cleanuparr sync failed",
             },
@@ -1181,6 +1251,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         None
     };
 
+    let peer_check =
+        peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
+
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
     let download_data_condition =
@@ -1204,6 +1277,11 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             download_data: download_data_condition,
+            peer_check,
+            queue_observed: observation.queue,
+            download_loops: loop_conditions,
+            health_warnings: observation.warnings,
+            config_storage: config_storage_condition,
         },
         backup_status,
     )
@@ -2063,6 +2141,14 @@ struct StatusConditions {
     /// Download-client data health (only set for Transmission apps with health checking
     /// enabled — see [`check_download_client_health`]).
     download_data: Option<Condition>,
+    /// Whether a peer blocklist sits behind a Gateway (#873).
+    peer_check: PeerCheck,
+    queue_observed: Option<Condition>,
+    download_loops: Vec<Condition>,
+    health_warnings: Option<u32>,
+    /// Config-claim storage resolution (only set for apps with a protected config claim,
+    /// #820).
+    config_storage: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2124,6 +2210,11 @@ async fn update_status(
         houndarr_sync: houndarr_sync_condition,
         restore: restore_condition,
         download_data: download_data_condition,
+        peer_check,
+        queue_observed,
+        download_loops,
+        health_warnings,
+        config_storage: config_storage_condition,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2149,6 +2240,7 @@ async fn update_status(
         observed_generation: generation,
         conditions: Vec::new(),
         backup_status,
+        health_warning_count: health_warnings,
     };
 
     // DeploymentReady
@@ -2176,6 +2268,11 @@ async fn update_status(
         &now,
     ));
 
+    // ConfigStorageReady — only for apps that own a protected config claim (#820).
+    if let Some(cond) = config_storage_condition {
+        status.set_condition(cond);
+    }
+
     // Progressing is false now (reconcile completed)
     status.set_condition(Condition::fail(
         condition_types::PROGRESSING,
@@ -2201,22 +2298,12 @@ async fn update_status(
         )
     });
 
-    // Degraded
-    if !ready {
-        status.set_condition(Condition::ok(
-            condition_types::DEGRADED,
-            "DeploymentNotReady",
-            TenantSafeMessage::new(format!("{ready_replicas} replica(s) ready")),
-            &now,
-        ));
-    } else {
-        status.set_condition(Condition::fail(
-            condition_types::DEGRADED,
-            "AllHealthy",
-            TenantSafeMessage::new("All resources healthy"),
-            &now,
-        ));
-    }
+    status.set_condition(peer_blocklist::degraded_condition(
+        ready,
+        ready_replicas,
+        &peer_check,
+        &now,
+    ));
 
     // Optional sub-step conditions, applied in a stable order. Each is present
     // only when its reconcile sub-step ran (API health, update check, admin
@@ -2234,9 +2321,11 @@ async fn update_status(
         houndarr_sync_condition,
         restore_condition,
         download_data_condition,
+        queue_observed,
     ]
     .into_iter()
     .flatten()
+    .chain(download_loops)
     {
         status.set_condition(cond);
     }
@@ -2816,6 +2905,18 @@ async fn discover_namespace_apps(
     client: &Client,
     namespace: &str,
 ) -> Result<Vec<DiscoveredApp>, TenantSafeMessage> {
+    Ok(discover_apps(client, namespace).await?.apps)
+}
+
+/// Result of a namespace discovery pass.
+#[derive(Debug)]
+struct Discovery {
+    apps: Vec<DiscoveredApp>,
+    /// Apps that have an `apiKeySecret` which the operator could not read.
+    unreadable: Vec<(AppType, String)>,
+}
+
+async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, TenantSafeMessage> {
     use kube::api::ListParams;
 
     let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
@@ -2827,6 +2928,7 @@ async fn discover_namespace_apps(
     })?;
 
     let mut discovered = Vec::new();
+    let mut unreadable = Vec::new();
     for app in &apps {
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
@@ -2853,6 +2955,10 @@ async fn discover_namespace_apps(
             Ok(k) => k,
             Err(e) => {
                 warn!(app = %app.name_any(), error = %e.log_summary(), "skipping app: failed to read API key");
+                unreadable.push((
+                    app.spec.app.clone(),
+                    servarr_resources::common::service_name(app),
+                ));
                 continue;
             }
         };
@@ -2874,7 +2980,10 @@ async fn discover_namespace_apps(
         });
     }
 
-    Ok(discovered)
+    Ok(Discovery {
+        apps: discovered,
+        unreadable,
+    })
 }
 
 /// Sync discovered namespace apps into Prowlarr as registered applications.
@@ -3369,12 +3478,25 @@ async fn sync_bazarr_apps(
         .unwrap_or(true);
 
     // Discover Sonarr and Radarr apps in the target namespace
-    let discovered = discover_namespace_apps(client, target_ns).await?;
+    let Discovery {
+        apps: discovered,
+        unreadable,
+    } = discover_apps(client, target_ns).await?;
 
-    let has_sonarr = discovered.iter().any(|a| a.app_type == AppType::Sonarr);
-    let has_radarr = discovered.iter().any(|a| a.app_type == AppType::Radarr);
+    // An app with an unreadable Secret still exists, so it keeps its Bazarr integration.
+    let exists = |kind: AppType| {
+        discovered.iter().any(|a| a.app_type == kind) || unreadable.iter().any(|(t, _)| *t == kind)
+    };
+    let has_sonarr = exists(AppType::Sonarr);
+    let has_radarr = exists(AppType::Radarr);
 
-    let mut first_error: Option<TenantSafeMessage> = None;
+    // An app that Bazarr needs and the operator cannot read is not a successful sync.
+    let mut first_error: Option<TenantSafeMessage> = unreadable
+        .iter()
+        .find(|(t, _)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .map(|(_, name)| {
+            TenantSafeMessage::new(format!("cannot read the API key Secret of {name}"))
+        });
 
     for app in &discovered {
         match app.app_type {
@@ -3438,80 +3560,6 @@ async fn sync_bazarr_apps(
     }
 
     Ok(())
-}
-
-/// *arr kinds [`sync_cross_app`] attempts to register, paired with the `AppType`
-/// discovery filter and the string kind [`servarr_api::CrossAppSync`] expects.
-///
-/// Both kinds here are in every current client's `SUPPORTED_KINDS`, so
-/// `validate_kind`'s error path in `sync_cross_app` can't actually trigger from
-/// this call site today. If this list ever grows to a kind one client doesn't
-/// support, that error carries only a generic message (`ApiError::OperationFailed`
-/// via `log_summary()`) rather than naming the unsupported kind -- acceptable
-/// since the kind name itself carries no credential risk.
-const CROSS_APP_SYNC_KINDS: &[(AppType, &str)] =
-    &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
-
-/// Outcome of [`sync_cross_app`]: how many instances were newly registered per
-/// *arr kind, and how many operations (list or register) failed.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct SyncCounts {
-    registered: std::collections::HashMap<&'static str, u32>,
-    failures: u32,
-}
-
-/// List-then-register Sonarr/Radarr instances discovered in the target namespace
-/// into a companion app implementing [`servarr_api::CrossAppSync`].
-///
-/// Extracted from Maintainerr's original Sonarr/Radarr sync logic (#776) so
-/// Cleanuparr and Houndarr share the same idempotent list-then-add behavior:
-/// existing registrations are listed first via `list_registered` and
-/// already-registered names are skipped, so repeated reconciles don't
-/// accumulate duplicates.
-///
-/// A `list_registered` failure for one kind aborts registration attempts for
-/// *that kind only* (to avoid duplicate registrations on a transient error) —
-/// it does not abort the other kinds. A `register` failure for one instance is
-/// logged and counted but does not abort the rest of the sweep.
-async fn sync_cross_app<T: servarr_api::CrossAppSync>(
-    client: &T,
-    app_name: &str,
-    discovered: &[DiscoveredApp],
-) -> SyncCounts {
-    let mut counts = SyncCounts::default();
-    for (app_type, kind) in CROSS_APP_SYNC_KINDS {
-        let existing: std::collections::HashSet<String> = match client.list_registered(kind).await {
-            Ok(names) => names.into_iter().collect(),
-            Err(e) => {
-                let summary = e.log_summary();
-                error!(app_name, kind, error = %summary,
-                    "failed to list existing {kind} instances; skipping {kind} registration to prevent duplicates");
-                counts.failures += 1;
-                continue;
-            }
-        };
-        for discovered_app in discovered.iter().filter(|a| &a.app_type == app_type) {
-            if existing.contains(&discovered_app.name) {
-                continue;
-            }
-            let instance = servarr_api::RegisteredArrInstance {
-                name: discovered_app.name.clone(),
-                base_url: discovered_app.base_url(),
-                api_key: discovered_app.api_key.clone(),
-            };
-            match client.register(kind, &instance).await {
-                Ok(()) => {
-                    *counts.registered.entry(kind).or_default() += 1;
-                }
-                Err(e) => {
-                    warn!(app_name, kind, instance = %discovered_app.name, error = %e.log_summary(),
-                        "failed to register {kind} instance");
-                    counts.failures += 1;
-                }
-            }
-        }
-    }
-    counts
 }
 
 /// Sync Sonarr, Radarr, Seerr, Tautulli, and Plex into Maintainerr.
@@ -3811,152 +3859,6 @@ async fn sync_maintainerr_servers(
     if failures > 0 {
         return Err(TenantSafeMessage::new(format!(
             "{failures} app(s) failed to sync into Maintainerr (see warnings above)"
-        )));
-    }
-
-    Ok(())
-}
-
-/// Sync Sonarr and Radarr into Cleanuparr via its JSON `ArrConfigController` API.
-///
-/// Called on every reconcile when `cleanuparr_sync.enabled` is true. Reuses the
-/// operator's generic `apiKeySecret` mechanism (same as Maintainerr/Seerr) —
-/// Cleanuparr has no operator-managed key of its own, unlike Bazarr.
-async fn sync_cleanuparr_apps(
-    client: &Client,
-    cleanuparr: &ServarrApp,
-    target_ns: &str,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let cleanuparr_name = cleanuparr.name_any();
-    let ns = cleanuparr.namespace().unwrap_or_else(|| "default".into());
-
-    let api_key_secret = cleanuparr.spec.api_key_secret.as_deref().ok_or_else(|| {
-        TenantSafeMessage::new("cleanuparrSync is enabled but spec.apiKeySecret is not set")
-    })?;
-    let cleanuparr_key = servarr_api::read_secret_key(client, &ns, api_key_secret, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Cleanuparr API key: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let cleanuparr_app_name = servarr_resources::common::service_name(cleanuparr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&cleanuparr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = cleanuparr
-        .spec
-        .service
-        .as_ref()
-        .unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).ok_or_else(|| {
-        TenantSafeMessage::new(
-            "Cleanuparr service spec has no ports; check spec.service or app defaults",
-        )
-    })?;
-    let cleanuparr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{cleanuparr_app_name}.{ns}.svc:{port}"));
-
-    let cleanuparr_client = servarr_api::CleanuparrClient::new(&cleanuparr_url, &cleanuparr_key)
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to create Cleanuparr client: {}",
-                e.log_summary()
-            ))
-        })?;
-
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-    let counts = sync_cross_app(&cleanuparr_client, &cleanuparr_name, &discovered).await;
-
-    info!(cleanuparr = %cleanuparr_name,
-        sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
-        radarr_registered = counts.registered.get("radarr").copied().unwrap_or(0),
-        failures = counts.failures, "Cleanuparr sync complete");
-
-    if counts.failures > 0 {
-        return Err(TenantSafeMessage::new(format!(
-            "{} app(s) failed to sync into Cleanuparr (see warnings above)",
-            counts.failures
-        )));
-    }
-
-    Ok(())
-}
-
-/// Sync Sonarr and Radarr into Houndarr via its session/CSRF-protected settings form.
-///
-/// Called on every reconcile when `houndarr_sync.enabled` is true. Houndarr has no
-/// JSON registration API (see `HoundarrClient`), so this logs in as
-/// `houndarr_sync.admin_credentials_secret`'s username/password on every reconcile
-/// rather than reusing a long-lived client.
-async fn sync_houndarr_apps(
-    client: &Client,
-    houndarr: &ServarrApp,
-    target_ns: &str,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let houndarr_name = houndarr.name_any();
-    let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
-
-    let creds_secret = houndarr
-        .spec
-        .houndarr_sync
-        .as_ref()
-        .map(|s| s.admin_credentials_secret.as_str())
-        .ok_or_else(|| {
-            TenantSafeMessage::new("houndarrSync is enabled but adminCredentialsSecret is not set")
-        })?;
-    let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin username: {}",
-                e.public_summary()
-            ))
-        })?;
-    let password = servarr_api::read_secret_key(client, &ns, creds_secret, "password")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin password: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let houndarr_app_name = servarr_resources::common::service_name(houndarr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&houndarr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = houndarr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).ok_or_else(|| {
-        TenantSafeMessage::new(
-            "Houndarr service spec has no ports; check spec.service or app defaults",
-        )
-    })?;
-    let houndarr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{houndarr_app_name}.{ns}.svc:{port}"));
-
-    let houndarr_client = servarr_api::HoundarrClient::new(&houndarr_url, &username, &password)
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!("failed to log in to Houndarr: {}", e.log_summary()))
-        })?;
-
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-    let counts = sync_cross_app(&houndarr_client, &houndarr_name, &discovered).await;
-
-    info!(houndarr = %houndarr_name,
-        sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
-        radarr_registered = counts.registered.get("radarr").copied().unwrap_or(0),
-        failures = counts.failures, "Houndarr sync complete");
-
-    if counts.failures > 0 {
-        return Err(TenantSafeMessage::new(format!(
-            "{} app(s) failed to sync into Houndarr (see warnings above)",
-            counts.failures
         )));
     }
 
@@ -5724,6 +5626,7 @@ mod tests {
                 last_transition_time,
             }],
             backup_status: None,
+            health_warning_count: None,
         }
     }
 
@@ -6994,6 +6897,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         }
     }
 
@@ -7099,6 +7003,11 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
+                peer_check: PeerCheck::Clear,
+                queue_observed: None,
+                download_loops: Vec::new(),
+                health_warnings: None,
+                config_storage: None,
             },
             None,
         )
@@ -7180,6 +7089,11 @@ mod tests {
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
+                peer_check: PeerCheck::Clear,
+                queue_observed: None,
+                download_loops: Vec::new(),
+                health_warnings: None,
+                config_storage: None,
             },
             None,
         )
@@ -7192,6 +7106,9 @@ mod tests {
         // Verify the PATCH was called (expect(1) will assert on drop)
         drop(status_mock);
     }
+
+    const SONARR_RADARR: &[(AppType, &str)] =
+        &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
     // ---- discover_namespace_apps tests ----
 
@@ -8135,7 +8052,8 @@ mod tests {
             discovered_radarr("Radarr1", "radarr.media.svc", 7878, "radarr-key"),
         ];
 
-        let counts = sync_cross_app(&client, "cleanuparr", &discovered).await;
+        let counts =
+            cross_app::sync_cross_app(&client, "cleanuparr", SONARR_RADARR, &discovered).await;
 
         assert_eq!(counts.registered.get("sonarr"), Some(&1));
         assert_eq!(counts.registered.get("radarr"), Some(&1));
@@ -8172,7 +8090,8 @@ mod tests {
             "sonarr-key",
         )];
 
-        let counts = sync_cross_app(&client, "cleanuparr", &discovered).await;
+        let counts =
+            cross_app::sync_cross_app(&client, "cleanuparr", SONARR_RADARR, &discovered).await;
 
         assert_eq!(counts.registered.get("sonarr"), None);
         assert_eq!(counts.failures, 0);
@@ -8211,7 +8130,8 @@ mod tests {
             discovered_radarr("Radarr1", "radarr.media.svc", 7878, "radarr-key"),
         ];
 
-        let counts = sync_cross_app(&client, "cleanuparr", &discovered).await;
+        let counts =
+            cross_app::sync_cross_app(&client, "cleanuparr", SONARR_RADARR, &discovered).await;
 
         assert_eq!(counts.registered.get("sonarr"), None);
         assert_eq!(counts.registered.get("radarr"), Some(&1));
@@ -8256,7 +8176,8 @@ mod tests {
             discovered_radarr("Radarr1", "radarr.media.svc", 7878, "radarr-key"),
         ];
 
-        let counts = sync_cross_app(&client, "cleanuparr", &discovered).await;
+        let counts =
+            cross_app::sync_cross_app(&client, "cleanuparr", SONARR_RADARR, &discovered).await;
 
         assert_eq!(counts.registered.get("sonarr"), None);
         assert_eq!(counts.registered.get("radarr"), Some(&1));
@@ -9254,6 +9175,7 @@ mod tests {
         };
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(existing_status.clone()),
+            health_warning_count: None,
             ..Default::default()
         });
 

@@ -61,6 +61,7 @@ fn arb_pvc_at(mount_path: String, name: String) -> PvcVolume {
         size: "1Gi".into(),
         storage_class: String::new(),
         existing_claim_name: None,
+        allow_cluster_default: false,
     }
 }
 

@@ -9,20 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
+- Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
+- Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
+- Add `houndarrSync.searchDefaults` for the search modes of new Houndarr instances (#794).
+- Register Lidarr instances in Cleanuparr. Cleanuparr could not see failed Lidarr imports, because the operator registered only Sonarr and Radarr (#789).
+- Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
+- Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
+- Add `defaultConfigStorageClass` and the `PvcVolume.allowClusterDefault` field. A protected config claim for Cleanuparr, Houndarr or Unpackerr now resolves its StorageClass explicitly, and the ServarrApp reports a `ConfigStorageReady` condition when it cannot (#820).
+
 ### Changed
 
-- Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
+- **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
+- Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
+- Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
+- Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
+
+### Image Updates
+
+- **Jackett**: `0.24.2486` -> `0.25.103`
+- **Maintainerr**: `3.26.0` -> `3.34.0`
+- **SABnzbd**: `5.1.1` -> `5.1.2`
+- **Prowlarr**: `2.5.2` -> `2.7.0`
+- **Seerr**: `v3.4.1` -> `v3.5.2`
+- **Bazarr**: `1.6.0` -> `1.6.1`
+- **Cleanuparr**: `2.10.5` -> `2.11.3`
+- **Houndarr**: `v1.13.2` -> `v1.14.0`
+- **Plex**: `1.43.3` -> `1.43.5`
+- **Radarr**: `6.3.0` -> `6.4.4`
+- **Tautulli**: `2.18.1` -> `2.19.1`
+- **Subgen**: `2026.07.3` -> `2026.12.2`
+
+### Security
+
+- Upgrade `serde_json` to 1.0.157 to close RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
+
+- Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
+
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
 ### Fixed
 
-- Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
+- Set `rpc-whitelist-enabled: false` in the default Transmission settings. The LinuxServer image sets this value again at each start, so set `WHITELIST` in `env` to control the whitelist.
 - Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
 - Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
 - Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
+- Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
+- Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
+- Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).
-- Write Transmission `settings.json` with mode 0660, so the LinuxServer init can read it (#834).
+- Write Transmission `settings.json` with a mode that lets the LinuxServer init read it (#834).
 - Throttle the Transmission self-heal pass by `intervalSeconds` for every condition status. A torrent stuck in a local data error no longer runs `torrent-verify` on every reconcile (#844).
 - Name the reason in the `CredentialReadError` condition when `adminCredentials` cannot be read. The message no longer blames the secret contents for an RBAC or timeout error (#846).
 - Report a failed Transmission call during the self-heal pass as `RemediationRpcError`, not as pending verify. Count torrents that settle with data present on their own, and keep a torrent without a `hashString` visible when other torrents recover (#845).

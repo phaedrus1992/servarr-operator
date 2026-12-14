@@ -37,6 +37,10 @@ use serde::Deserialize;
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
+mod search_modes;
+
+pub use search_modes::HoundarrSearchModes;
+
 const SESSION_COOKIE_NAME: &str = "houndarr_session";
 const CSRF_COOKIE_NAME: &str = "houndarr_csrf";
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr"];
@@ -48,6 +52,7 @@ pub struct HoundarrClient {
     client: reqwest::Client,
     cookie_header: String,
     csrf_token: String,
+    search_modes: HoundarrSearchModes,
 }
 
 impl std::fmt::Debug for HoundarrClient {
@@ -164,7 +169,47 @@ impl HoundarrClient {
             client,
             cookie_header: format!("{SESSION_COOKIE_NAME}={session}; {CSRF_COOKIE_NAME}={csrf}"),
             csrf_token: csrf,
+            search_modes: HoundarrSearchModes::default(),
         })
+    }
+
+    /// Set the search modes of the instances that this client registers.
+    #[must_use]
+    pub fn with_search_modes(mut self, search_modes: HoundarrSearchModes) -> Self {
+        self.search_modes = search_modes;
+        self
+    }
+
+    /// Read the new instance back, so a success status is not the only proof.
+    async fn confirm_registered(&self, kind: &str, name: &str) -> Result<(), ApiError> {
+        if self.list_registered(kind).await?.iter().any(|n| n == name) {
+            Ok(())
+        } else {
+            tracing::warn!(
+                kind,
+                name,
+                "Houndarr accepted the form but created no instance"
+            );
+            Err(ApiError::OperationFailed {
+                message: "Houndarr accepted the form but did not create the instance".to_string(),
+            })
+        }
+    }
+
+    fn create_form<'a>(
+        &self,
+        kind: &'a str,
+        instance: &'a RegisteredArrInstance,
+    ) -> Vec<(&'static str, &'a str)> {
+        let mut form = vec![
+            ("name", instance.name.as_str()),
+            ("type", kind),
+            ("url", instance.base_url.as_str()),
+            ("api_key", instance.api_key.as_str()),
+            ("connection_verified", "true"),
+        ];
+        form.extend(self.search_modes.form_fields());
+        form
     }
 
     fn validate_kind(kind: &str) -> Result<(), ApiError> {
@@ -232,13 +277,7 @@ impl CrossAppSync for HoundarrClient {
             // server independently re-probes the *arr instance regardless of this
             // flag's value (services/instance_submit.py's _verify_remote), so it's
             // not a trust-me bypass, just the UI's "I ran the test" checkbox state.
-            .form(&[
-                ("name", instance.name.as_str()),
-                ("type", kind),
-                ("url", instance.base_url.as_str()),
-                ("api_key", instance.api_key.as_str()),
-                ("connection_verified", "true"),
-            ])
+            .form(&self.create_form(kind, instance))
             .send()
             .await
             .map_err(ApiError::Request)?;
@@ -259,10 +298,10 @@ impl CrossAppSync for HoundarrClient {
                     message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
                 });
             }
-            return Ok(());
+            return self.confirm_registered(kind, &instance.name).await;
         }
         if status.is_success() {
-            Ok(())
+            self.confirm_registered(kind, &instance.name).await
         } else {
             let status = status.as_u16();
             let body = resp.text().await.unwrap_or_else(|e| {
@@ -477,6 +516,87 @@ mod tests {
         }
     }
 
+    async fn mount_status(server: &MockServer, name: &str, kind: &str) {
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "instances": [{ "name": name, "type": kind }]
+            })))
+            .mount(server)
+            .await;
+    }
+
+    /// Register one Sonarr instance and return the form that Houndarr received.
+    async fn submitted_form(modes: HoundarrSearchModes) -> String {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        mount_status(&server, "Sonarr1", "sonarr").await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap()
+            .with_search_modes(modes);
+        let instance = RegisteredArrInstance {
+            name: "Sonarr1".to_string(),
+            base_url: "http://sonarr:8989".to_string(),
+            api_key: "key".to_string(),
+        };
+        client.register("sonarr", &instance).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let create = requests
+            .iter()
+            .find(|r| r.url.path() == "/settings/instances")
+            .unwrap();
+        String::from_utf8(create.body.clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn register_turns_every_search_mode_on_by_default() {
+        let form = submitted_form(HoundarrSearchModes::default()).await;
+        for field in ["missing_enabled", "cutoff_enabled", "upgrade_enabled"] {
+            assert!(form.contains(&format!("{field}=on")), "{form}");
+        }
+    }
+
+    #[tokio::test]
+    async fn register_omits_a_disabled_search_mode() {
+        let form = submitted_form(HoundarrSearchModes {
+            missing: true,
+            cutoff: false,
+            upgrade: false,
+        })
+        .await;
+        assert!(form.contains("missing_enabled=on"), "{form}");
+        assert!(!form.contains("cutoff_enabled"), "{form}");
+        assert!(!form.contains("upgrade_enabled"), "{form}");
+    }
+
+    #[tokio::test]
+    async fn register_fails_when_a_success_status_creates_nothing() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<p>form error</p>"))
+            .mount(&server)
+            .await;
+        mount_status(&server, "Other", "sonarr").await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let instance = RegisteredArrInstance {
+            name: "Sonarr1".to_string(),
+            base_url: "http://sonarr:8989".to_string(),
+            api_key: "key".to_string(),
+        };
+        let err = client.register("sonarr", &instance).await.unwrap_err();
+        assert!(err.to_string().contains("did not create"), "{err}");
+    }
+
     #[tokio::test]
     async fn register_sends_csrf_token_as_header_not_form_field() {
         let server = MockServer::start().await;
@@ -493,6 +613,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("<table>...</table>"))
             .mount(&server)
             .await;
+
+        mount_status(&server, "Sonarr1", "sonarr").await;
 
         let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
             .await
@@ -517,6 +639,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings"))
             .mount(&server)
             .await;
+
+        mount_status(&server, "Radarr1", "radarr").await;
 
         let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
             .await

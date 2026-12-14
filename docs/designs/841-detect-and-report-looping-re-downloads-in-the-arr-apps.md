@@ -29,3 +29,18 @@ Persist previous active content IDs separately within the same bounded report so
 With tagging enabled, add one stable `looping` tag only to supported entity types, preserving all existing tags. Sonarr episode detection aggregates to series tagging; Radarr uses movie tagging; Lidarr album detection aggregates to artist tagging. This intentionally affects all content under that parent and must be documented. Never remove a pre-existing tag automatically. If the pinned API cannot safely read/merge/update tags, report tagging unsupported while retaining the detection result. A tag-write failure is visible and does not erase loop evidence.
 
 Fixtures must cover repeated polls/restarts, boundaries, duplicate/multi-episode events, manual bulk cleanup, all five classifications, missing fields, partial history, data cap, deterministic report ordering, stale recovery, namespace metrics, and tag preservation. #835 supplies shared observation/metric conventions; neither issue may create an independent conflicting poll or condition writer.
+
+## Implementation notes
+
+The implementation differs from the design in these points.
+
+- `tagDetectedItems` is not implemented, and the field does not exist. It has its own issue.
+- Evidence holds the event type and time. It does not hold quality or custom-format values.
+- A missed deletion leaves the metric series until the operator restarts.
+- Disabling detection empties the report ConfigMap. It is removed with the app, so the operator needs no `delete` permission.
+- One poll publishes at most 10 per-item Events and one summary.
+- One poll publishes one Event for all new items, because Kubernetes merges Events that have one reason. This replaces the per-item limit above.
+- The operator reads the history pages itself. The SDK types refuse a `null` in `data` and an unknown event type.
+- A failure, a deletion, or an import ends a download. A later grab of the same release counts again.
+- The report is written only when its findings change. `windowStart` and `windowEnd` show the read that last changed it.
+- The report has no observed generation, success time, or truncation count. The status condition shows a failed read.

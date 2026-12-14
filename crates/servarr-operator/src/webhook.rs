@@ -16,6 +16,7 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{
     AppConfig, AppDefaults, AppType, RouteType, ServarrApp, ServarrAppSpec, SshMode,
 };
+use servarr_resources::seerr_migration;
 use tracing::{debug, info, warn};
 
 use crate::controller::normalize_backup_schedule;
@@ -248,6 +249,8 @@ async fn validate_spec(
 
     // Rule 1: AppConfig variant must match AppType
     validate_app_config_match(&parsed, &mut errors);
+    validate_seerr_migration(&parsed, &mut errors);
+    validate_download_loop_detection(&parsed, &mut errors);
 
     // Rule 2: Port numbers must be in range 1-65535
     validate_port_ranges(&parsed, &mut errors);
@@ -452,6 +455,41 @@ fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
                 spec.app
             ));
         }
+    }
+}
+
+/// The ownership migration runs as root, so admission refuses it beside any setting that
+/// changes the user or the volume that it would act on (#547).
+fn validate_seerr_migration(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    if !seerr_migration::requested(spec) {
+        return;
+    }
+    let conflicts = seerr_migration::blockers(spec);
+    if !conflicts.is_empty() {
+        errors.push(format!(
+            "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
+            conflicts.join(", ")
+        ));
+    }
+}
+
+fn validate_download_loop_detection(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    let enabled = spec
+        .download_loop_detection
+        .as_ref()
+        .is_some_and(|d| d.enabled);
+    let supported = matches!(
+        spec.app,
+        AppType::Sonarr | AppType::Radarr | AppType::Lidarr
+    );
+    if enabled && !supported {
+        errors.push(format!(
+            "downloadLoopDetection works only for Sonarr, Radarr, and Lidarr, not '{}'",
+            spec.app
+        ));
+    }
+    if enabled && supported && spec.api_key_secret.is_none() {
+        errors.push("downloadLoopDetection needs apiKeySecret to read the history".into());
     }
 }
 
@@ -2444,6 +2482,95 @@ mod tests {
     }
 
     // ── validate_no_duplicate_instance (admission-rejection message sanitization) ──
+
+    proptest::proptest! {
+        /// Every mix of overrides: admission names exactly the ones that are set.
+        #[test]
+        fn seerr_migration_names_exactly_the_set_overrides(
+            requested in proptest::bool::ANY,
+            uid in proptest::bool::ANY,
+            gid in proptest::bool::ANY,
+            security in proptest::bool::ANY,
+            claim in proptest::bool::ANY,
+        ) {
+            let mut value = serde_json::json!({
+                "app": "Seerr",
+                "appConfig": { "seerr": { "migrateConfigOwnership": requested } },
+            });
+            if uid {
+                value["uid"] = 2000.into();
+            }
+            if gid {
+                value["gid"] = 2000.into();
+            }
+            if security {
+                value["security"] = serde_json::json!({});
+            }
+            if claim {
+                value["persistence"] = serde_json::json!({ "volumes": [{
+                    "name": "config", "mountPath": "/app/config", "existingClaimName": "c",
+                }]});
+            }
+            let spec: ServarrAppSpec = serde_json::from_value(value).unwrap();
+            let mut errors = Vec::new();
+            validate_seerr_migration(&spec, &mut errors);
+
+            let set: Vec<&str> = [
+                ("uid", uid),
+                ("gid", gid),
+                ("security", security),
+                ("persistence.volumes[config].existingClaimName", claim),
+            ]
+            .into_iter()
+            .filter_map(|(field, on)| on.then_some(field))
+            .collect();
+            let expected: Vec<String> = (requested && !set.is_empty())
+                .then(|| format!(
+                    "appConfig.seerr.migrateConfigOwnership cannot be used with: {}",
+                    set.join(", ")
+                ))
+                .into_iter()
+                .collect();
+            proptest::prop_assert_eq!(errors, expected);
+        }
+    }
+
+    #[test]
+    fn download_loop_detection_is_refused_for_an_app_without_history() {
+        let spec: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Prowlarr",
+            "downloadLoopDetection": { "enabled": true },
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_download_loop_detection(&spec, &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn seerr_migration_is_refused_beside_an_override() {
+        let spec: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Seerr",
+            "uid": 2000,
+            "appConfig": { "seerr": { "migrateConfigOwnership": true } },
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_seerr_migration(&spec, &mut errors);
+        assert_eq!(
+            errors,
+            ["appConfig.seerr.migrateConfigOwnership cannot be used with: uid"]
+        );
+
+        let plain: ServarrAppSpec = serde_json::from_value(serde_json::json!({
+            "app": "Seerr",
+            "appConfig": { "seerr": { "migrateConfigOwnership": true } },
+        }))
+        .unwrap();
+        errors.clear();
+        validate_seerr_migration(&plain, &mut errors);
+        assert!(errors.is_empty());
+    }
 
     #[tokio::test]
     async fn validate_spec_duplicate_check_error_sanitizes_message() {

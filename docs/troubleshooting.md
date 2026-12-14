@@ -109,7 +109,7 @@ kubectl get pvc -l app.kubernetes.io/managed-by=servarr-operator
 
 ### Fix
 
-**Probe misconfiguration:** The default probes are HTTP GET on `/` with a 30-second initial delay (liveness) and 10-second initial delay (readiness), period of 10s/5s respectively, 1s timeout, and 3 failure threshold. Some apps have slow startup or different health endpoints. Override in the CR:
+**Probe misconfiguration:** Most apps have HTTP probes. Transmission and SSH bastion have TCP probes, and Transmission with credentials has `exec` probes. The initial delay, the period, and the HTTP path differ by app. The default timeout is 5 seconds, and the default failure threshold is 5. Some apps have slow startup or different health endpoints. Override in the CR:
 
 ```yaml
 spec:
@@ -661,6 +661,28 @@ List the cron jobs that run in the cluster:
 kubectl get cronjobs -A
 ```
 
+**Check the `Degraded` condition for `BlocklistBlocksPeers`:**
+
+Torrents that stall with 0 connected peers can come from a peer blocklist.
+A Gateway replaces the source address of each peer with its own private pod address.
+A blocklist that covers RFC 1918 space (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) then rejects every peer.
+The operator reports `Degraded` when the blocklist is on and a TCPRoute in the app namespace sends the peer port to the app.
+It reads the blocklist state from Transmission when `apiHealthCheck.enabled` is `true`, and from `appConfig.transmission.settings` if not.
+It does not read a UDPRoute, or a route in another namespace.
+
+`Degraded` is `Unknown` with reason `BlocklistCheckFailed` when the operator cannot finish the check.
+
+To fix it, turn the blocklist off in the Transmission preferences, or in the CR.
+A `settings` map replaces every operator default. If the app has no `settings` map today, copy the values that you want to keep, such as `download-dir` and `incomplete-dir`.
+
+```yaml
+spec:
+  appConfig:
+    transmission:
+      settings:
+        blocklist-enabled: false
+```
+
 **Check the health check settings:**
 
 ```bash
@@ -704,7 +726,7 @@ spec:
     intervalSeconds: 30
 ```
 
-## 6. Transmission RPC Accepts Requests Without Credentials
+## 11. Transmission RPC Accepts Requests Without Credentials
 
 ### Symptom
 
@@ -738,3 +760,24 @@ sudo apparmor_parser -R /etc/apparmor.d/transmission
 ```
 
 The operator does not set `appArmorProfile: RuntimeDefault`, because that stops every app container on a node where the kernel does not enforce AppArmor (#887).
+
+## 12. Seerr Cannot Write Its Config
+
+### Symptom
+
+A Seerr pod that replaced an Overseerr pod restarts, and its log reports `permission denied` under `/app/config`.
+
+### Diagnosis
+
+Seerr runs as user `1000`. The config volume still belongs to the Overseerr user.
+
+```bash
+kubectl get events --field-selector reason=SeerrMigrationSkipped
+```
+
+That event means that the migration is requested, but `uid`, `gid`, `security`, or `existingClaimName` stops it.
+
+### Fix
+
+Set `appConfig.seerr.migrateConfigOwnership: true`.
+See [Config file ownership](backup-restore.md#config-file-ownership) for the limits of this option.

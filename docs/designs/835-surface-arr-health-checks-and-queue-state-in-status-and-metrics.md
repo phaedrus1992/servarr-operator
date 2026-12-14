@@ -27,3 +27,11 @@ Health messages are untrusted strings that may contain paths or credentials. Pub
 ## Acceptance
 
 Test error/warning/empty health, queue pagination, duplicate IDs, malformed records, total mutation, bounded requests, missing credentials, independent update status, stale metrics, namespace collision, deletion, disable, and string redaction. Example alerts combine sustained queue counts with observation freshness; count gauges alone cannot prove an individual item has been stuck for 24 hours.
+
+## Implementation notes
+
+The implementation differs from the design in these points.
+
+- The status has no `lastApiHealthAttemptTime` or `lastApiHealthSuccessTime`. The throttle uses the time of the `AppHealthy` condition, and freshness comes from the last-success metric.
+- Health sources are published when the name is a class name that ends in `Check`. There is no fixed list of categories.
+- A deletion that the watcher misses leaves its series until the operator restarts.

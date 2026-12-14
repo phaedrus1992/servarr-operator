@@ -237,6 +237,10 @@ pub struct SeerrConfig {
     /// Default Radarr server settings for Seerr registration.
     #[serde(default)]
     pub radarr: Option<SeerrServerDefaults>,
+    /// Run a root init container that gives the config files to the Seerr user. Needed only
+    /// for a volume that Overseerr wrote. A namespace with restricted Pod Security rejects it.
+    #[serde(default)]
+    pub migrate_config_ownership: bool,
 }
 
 /// Default settings applied when registering a Sonarr or Radarr server in Seerr.
