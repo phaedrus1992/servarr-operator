@@ -19,11 +19,11 @@ mod test_support;
 pub mod transmission;
 
 pub use bazarr::BazarrClient;
-pub use cleanuparr::CleanuparrClient;
+pub use cleanuparr::{CleanuparrClient, DownloadClientSettings, SavedDownloadClient};
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;
-pub use houndarr::HoundarrClient;
+pub use houndarr::{HoundarrClient, HoundarrSearchModes};
 pub use jellyfin::JellyfinClient;
 pub use k8s::{SecretError, read_secret_key};
 pub use maintainerr::MaintainerrClient;

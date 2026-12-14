@@ -669,6 +669,9 @@ pub struct CleanuparrSyncSpec {
     /// Namespace to discover companion apps in. Defaults to Cleanuparr's own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
+    /// Register Transmission apps as Cleanuparr download clients.
+    #[serde(default)]
+    pub download_clients: Option<super::CleanuparrDownloadClientsSpec>,
 }
 
 /// Sync spec for Houndarr → Sonarr/Radarr/Lidarr/Readarr integration.
@@ -692,6 +695,9 @@ pub struct HoundarrSyncSpec {
     /// Secret shape as the existing admin-credentials pattern
     /// (`docs/admin-credentials.md`).
     pub admin_credentials_secret: String,
+    /// Search modes of newly registered instances. All modes are on when absent.
+    #[serde(default)]
+    pub search_defaults: Option<super::HoundarrSearchDefaults>,
 }
 
 /// Configuration for the in-cluster NFS server deployed by the MediaStack operator.

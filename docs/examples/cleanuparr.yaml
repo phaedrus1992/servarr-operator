@@ -1,6 +1,6 @@
 # Cleanuparr — removes stalled/blocked/malicious downloads and triggers
-# re-searches. With cleanuparrSync enabled, the operator discovers Sonarr and
-# Radarr in the namespace and registers them via Cleanuparr's JSON API. Unlike
+# re-searches. With cleanuparrSync enabled, the operator discovers Sonarr,
+# Radarr, and Lidarr in the namespace and registers them via Cleanuparr's JSON API. Unlike
 # Bazarr, the operator does not manage Cleanuparr's API key — create the
 # apiKeySecret yourself with the key Cleanuparr generated on first boot.
 apiVersion: servarr.dev/v1alpha1
@@ -12,3 +12,7 @@ spec:
   apiKeySecret: cleanuparr-api-key
   cleanuparrSync:
     enabled: true
+    # Gives Cleanuparr the Transmission RPC credentials, and so the power to remove
+    # torrents and data.
+    downloadClients:
+      enabled: true
