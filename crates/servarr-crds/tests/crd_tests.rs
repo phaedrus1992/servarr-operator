@@ -133,6 +133,7 @@ fn test_crd_serde_roundtrip_all_fields() {
                 size: "2Gi".into(),
                 storage_class: "fast".into(),
                 existing_claim_name: None,
+                allow_cluster_default: false,
             }],
             nfs_mounts: vec![NfsMount {
                 name: "media".into(),
@@ -157,6 +158,7 @@ fn test_crd_serde_roundtrip_all_fields() {
         app_config: None,
         api_key_secret: Some("radarr-api-key".into()),
         api_health_check: None,
+        download_loop_detection: None,
         backup: None,
         image_pull_secrets: Some(vec!["ghcr-secret".into()]),
         pod_annotations: Some(std::collections::BTreeMap::from([(
@@ -588,6 +590,7 @@ fn test_status_serde() {
             last_transition_time: "2024-01-01T00:00:00Z".into(),
         }],
         backup_status: None,
+        health_warning_count: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();
@@ -775,8 +778,13 @@ mod app_config_seerr_alias {
         (
             proptest::option::of(seerr_server_defaults()),
             proptest::option::of(seerr_server_defaults()),
+            proptest::bool::ANY,
         )
-            .prop_map(|(sonarr, radarr)| SeerrConfig { sonarr, radarr })
+            .prop_map(|(sonarr, radarr, migrate_config_ownership)| SeerrConfig {
+                sonarr,
+                radarr,
+                migrate_config_ownership,
+            })
     }
 
     proptest! {

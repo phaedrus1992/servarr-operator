@@ -11,6 +11,14 @@ resources:
     cpu: 50m
     memory: 64Mi
 
+# Default StorageClass for a protected config claim (#820).
+# Protected claims are the /config volumes of Cleanuparr, Houndarr and Unpackerr, which keep
+# an embedded SQLite database. An NFS-backed claim breaks SQLite locking, so the operator
+# refuses to create one from the cluster default. Set this to a local or block-backed class,
+# for example openebs-hostpath. Leave it empty to require an explicit storageClass or
+# allowClusterDefault: true on each volume.
+defaultConfigStorageClass: ""
+
 webhook:
   enabled: true
   # Port the webhook server listens on. The container port, the Service targetPort, and the

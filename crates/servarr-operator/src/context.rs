@@ -41,6 +41,11 @@ pub struct Context {
     /// during shutdown so a runtime exit does not drop a task before it is ever
     /// polled (#752).
     pub(crate) event_publish_tasks: tokio_util::task::TaskTracker,
+    /// Operator-wide default StorageClass for protected config claims (#820).
+    ///
+    /// `None` means no configured default. A protected config volume then needs an explicit
+    /// `storageClass` or `allowClusterDefault: true`, and its claim is refused otherwise.
+    pub(crate) default_config_storage_class: Option<String>,
 }
 
 /// Parses `WATCH_ALL_NAMESPACES`. Standalone (not just an inline step of [`Context::new`]) so
@@ -88,6 +93,11 @@ impl Context {
     /// Widening to cluster scope on a value the user did not choose is not a safe default.
     pub fn new(client: Client) -> Result<Self, EnvError> {
         let (image_overrides, legacy_image_override_apps) = load_image_overrides();
+        // An unreadable value is a startup error: silently dropping it would leave a
+        // protected config claim refused with no hint that the setting exists (#820).
+        let default_config_storage_class = crate::env::var_strict("DEFAULT_CONFIG_STORAGE_CLASS")?
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let reporter = Reporter {
             controller: "servarr-operator".into(),
             instance: crate::env::var("POD_NAME"),
@@ -106,6 +116,7 @@ impl Context {
             watch_namespace,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class,
         })
     }
 
@@ -127,6 +138,7 @@ impl Context {
             watch_namespace: Some("test".into()),
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         }
     }
 
@@ -327,6 +339,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            default_config_storage_class: None,
         }
     }
 

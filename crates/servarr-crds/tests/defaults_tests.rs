@@ -120,6 +120,7 @@ fn resolve_persistence_respects_explicit_host_keys_override() {
             size: "50Mi".into(),
             storage_class: "custom-class".into(),
             existing_claim_name: None,
+            allow_cluster_default: false,
         }],
         nfs_mounts: vec![],
         ..Default::default()
@@ -142,6 +143,7 @@ fn vol(name: &str, mount_path: &str) -> PvcVolume {
         size: "1Gi".into(),
         storage_class: String::new(),
         existing_claim_name: None,
+        allow_cluster_default: false,
     }
 }
 
@@ -210,6 +212,7 @@ fn persistence_merge_with_carries_removed_default_volumes() {
             size: "100Gi".into(),
             storage_class: String::new(),
             existing_claim_name: None,
+            allow_cluster_default: false,
         }],
         nfs_mounts: vec![],
         removed_default_volumes: vec![],
@@ -237,6 +240,7 @@ fn persistence_merge_with_unions_removed_default_volumes_from_base() {
             size: "50Gi".into(),
             storage_class: String::new(),
             existing_claim_name: None,
+            allow_cluster_default: false,
         }],
         nfs_mounts: vec![],
         removed_default_volumes: vec!["config".into()],

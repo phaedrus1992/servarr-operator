@@ -90,11 +90,11 @@ Seerr's image and config volume also change on the same transition:
   data export/import needed.
 - **Config mount path:** `/config` → `/app/config`.
 - **User:** fixed uid/gid `1000:1000` (Seerr's image runs as a non-configurable `node` user, unlike
-  the LinuxServer image it replaces, which honored your stack's PUID/PGID). As of 1.3.1, the
-  operator auto-migrates the inherited config volume's ownership to `1000:1000` on first reconcile
-  after the transition (an init container conditionally chowns it — see
-  [#535](https://github.com/phaedrus1992/servarr-operator/issues/535)); on 1.3.0 this required a
-  manual `chown -R 1000:1000` on the volume.
+  the LinuxServer image it replaces, which honored your stack's PUID/PGID). Releases 1.3.1 to
+  1.4.x changed the owner of the inherited config volume to `1000:1000` with an init container.
+  Later releases do this only when `appConfig.seerr.migrateConfigOwnership` is `true` — see
+  [Config file ownership](backup-restore.md#config-file-ownership). On 1.3.0, run
+  `chown -R 1000:1000` on the volume by hand.
 
 As with any operator-managed change that replaces a running deployment, **take a PVC snapshot of
 the app's `config` volume before upgrading** an existing Overseerr app (see

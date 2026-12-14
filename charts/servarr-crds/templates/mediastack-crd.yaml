@@ -181,6 +181,12 @@ spec:
                             Provides default Sonarr and Radarr server settings used when the operator
                             auto-registers discovered instances in Seerr.
                           properties:
+                            migrateConfigOwnership:
+                              default: false
+                              description: |-
+                                Run a root init container that gives the config files to the Seerr user. Needed only
+                                for a volume that Overseerr wrote. A namespace with restricted Pod Security rejects it.
+                              type: boolean
                             radarr:
                               description: Default Radarr server settings for Seerr registration.
                               nullable: true
@@ -544,6 +550,21 @@ spec:
                         Cleanuparr-specific credential field is needed.
                       nullable: true
                       properties:
+                        downloadClients:
+                          description: Register Transmission apps as Cleanuparr download clients.
+                          nullable: true
+                          properties:
+                            enabled:
+                              default: false
+                              description: Register the download clients.
+                              type: boolean
+                            transmissionRefs:
+                              default: []
+                              description: Names of Transmission ServarrApps in Cleanuparr's namespace. Empty selects all of them.
+                              items:
+                                type: string
+                              type: array
+                          type: object
                         enabled:
                           default: false
                           description: Enable Cleanuparr cross-app sync.
@@ -552,6 +573,46 @@ spec:
                           description: Namespace to discover companion apps in. Defaults to Cleanuparr's own namespace.
                           nullable: true
                           type: string
+                      type: object
+                    downloadLoopDetection:
+                      description: |-
+                        Report the items that Sonarr, Radarr, or Lidarr downloads again and again.
+
+                        Detection only reads from the app.
+                      nullable: true
+                      properties:
+                        enabled:
+                          default: false
+                          description: Read the history of the app and report loops.
+                          type: boolean
+                        minimumGrabs:
+                          default: 3
+                          description: Grabs of one item inside the window that make it a loop, 2 to 100.
+                          format: uint32
+                          maximum: 100.0
+                          minimum: 2.0
+                          type: integer
+                        pollIntervalSeconds:
+                          default: 900
+                          description: Seconds between two reads, 300 to 86400.
+                          format: uint32
+                          maximum: 86400.0
+                          minimum: 300.0
+                          type: integer
+                        reportLimit:
+                          default: 20
+                          description: The most items that the report lists, 1 to 100.
+                          format: uint32
+                          maximum: 100.0
+                          minimum: 1.0
+                          type: integer
+                        windowDays:
+                          default: 7
+                          description: Days of history that each read covers, 1 to 30.
+                          format: uint32
+                          maximum: 30.0
+                          minimum: 1.0
+                          type: integer
                       type: object
                     enabled:
                       default: true
@@ -681,6 +742,23 @@ spec:
                           description: Namespace to discover companion apps in. Defaults to Houndarr's own namespace.
                           nullable: true
                           type: string
+                        searchDefaults:
+                          description: Search modes of newly registered instances. All modes are on when absent.
+                          nullable: true
+                          properties:
+                            cutoffEnabled:
+                              default: true
+                              description: Search for items below the quality cutoff.
+                              type: boolean
+                            missingEnabled:
+                              default: true
+                              description: Search for missing items.
+                              type: boolean
+                            upgradeEnabled:
+                              default: true
+                              description: Search for upgrades.
+                              type: boolean
+                          type: object
                       required:
                       - adminCredentialsSecret
                       type: object
@@ -838,6 +916,17 @@ spec:
                               accessMode:
                                 default: ReadWriteOnce
                                 type: string
+                              allowClusterDefault:
+                                default: false
+                                description: |-
+                                  Opt a protected config volume into the cluster's default StorageClass.
+
+                                  Protected config volumes (the `config` volume of an app with an embedded database:
+                                  Cleanuparr, Houndarr, Unpackerr) refuse to create a claim when no storage class can be
+                                  resolved, because an NFS-backed or unknown default breaks SQLite locking (#820). Set
+                                  this to true to accept the cluster default on purpose. It has no effect on any other
+                                  volume, which keeps the historical cluster-default meaning.
+                                type: boolean
                               existingClaimName:
                                 description: |-
                                   Name of a pre-existing PVC to use instead of creating one.
@@ -1301,6 +1390,17 @@ spec:
                                   accessMode:
                                     default: ReadWriteOnce
                                     type: string
+                                  allowClusterDefault:
+                                    default: false
+                                    description: |-
+                                      Opt a protected config volume into the cluster's default StorageClass.
+
+                                      Protected config volumes (the `config` volume of an app with an embedded database:
+                                      Cleanuparr, Houndarr, Unpackerr) refuse to create a claim when no storage class can be
+                                      resolved, because an NFS-backed or unknown default breaks SQLite locking (#820). Set
+                                      this to true to accept the cluster default on purpose. It has no effect on any other
+                                      volume, which keeps the historical cluster-default meaning.
+                                    type: boolean
                                   existingClaimName:
                                     description: |-
                                       Name of a pre-existing PVC to use instead of creating one.
@@ -1602,6 +1702,17 @@ spec:
                             accessMode:
                               default: ReadWriteOnce
                               type: string
+                            allowClusterDefault:
+                              default: false
+                              description: |-
+                                Opt a protected config volume into the cluster's default StorageClass.
+
+                                Protected config volumes (the `config` volume of an app with an embedded database:
+                                Cleanuparr, Houndarr, Unpackerr) refuse to create a claim when no storage class can be
+                                resolved, because an NFS-backed or unknown default breaks SQLite locking (#820). Set
+                                this to true to accept the cluster default on purpose. It has no effect on any other
+                                volume, which keeps the historical cluster-default meaning.
+                              type: boolean
                             existingClaimName:
                               description: |-
                                 Name of a pre-existing PVC to use instead of creating one.

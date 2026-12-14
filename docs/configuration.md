@@ -310,9 +310,81 @@ Configures persistent storage. Supports PVC-backed volumes and NFS mounts.
 | `size` | `string` | `"1Gi"` |
 | `storageClass` | `string` | `""` (cluster default) |
 | `existingClaimName` | `string` | -- |
+| `allowClusterDefault` | `bool` | `false` |
 
 When `existingClaimName` is set, the operator mounts that pre-existing PVC
 instead of creating a new one (it does not own or delete the claim).
+
+The `/config` volume of Cleanuparr, Houndarr and Unpackerr is a protected config volume: each
+app keeps an embedded SQLite database there, and an NFS-backed claim breaks its locking. For
+those volumes the operator will not create a claim from the cluster default. It uses the
+operator's `defaultConfigStorageClass`, or an explicit `storageClass`, or the volume's
+`allowClusterDefault: true`. If none of those applies, no claim is created and the ServarrApp
+reports `ConfigStorageReady=False` with reason `StorageClassRequired`. See
+[installation](installation.md#defaultconfigstorageclass).
+
+### Migrating a protected config claim off NFS
+
+A claim's StorageClass is immutable, so the migration makes a new claim and points the app at
+it through `existingClaimName`. The old claim is never deleted by the operator.
+
+```bash
+# 1. Stop the app, so SQLite is not copied mid-write. The operator restores the replica
+#    count on its next reconcile, so run steps 2 and 3 before that happens.
+kubectl -n media scale deploy/media-cleanuparr --replicas=0
+
+# 2. Create a new claim on the safe class the operator default uses (or any class you name).
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: media-cleanuparr-config-local
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: openebs-hostpath
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# 3. Copy /config from the old claim to the new one with a one-off pod.
+kubectl -n media apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cleanuparr-config-copy
+spec:
+  restartPolicy: Never
+  containers:
+    - name: copy
+      image: busybox
+      command: ["sh", "-c", "cp -a /old/. /new/"]
+      volumeMounts:
+        - {name: old, mountPath: /old}
+        - {name: new, mountPath: /new}
+  volumes:
+    - name: old
+      persistentVolumeClaim: {claimName: media-cleanuparr-config}
+    - name: new
+      persistentVolumeClaim: {claimName: media-cleanuparr-config-local}
+EOF
+kubectl -n media wait --for=condition=Succeeded pod/cleanuparr-config-copy --timeout=10m
+kubectl -n media logs cleanuparr-config-copy
+kubectl -n media delete pod cleanuparr-config-copy
+
+# 4. Point the ServarrApp at the new claim, then scale back up. The operator restores any
+#    compiled default volume this patch omits, so only the config volume changes.
+kubectl -n media patch servarrapp media-cleanuparr --type merge -p \
+  '{"spec":{"persistence":{"volumes":[{"name":"config","mountPath":"/config","size":"1Gi","existingClaimName":"media-cleanuparr-config-local"}]}}}'
+kubectl -n media scale deploy/media-cleanuparr --replicas=1
+
+# 5. Verify the app started and its database is healthy, then retire the old claim yourself.
+```
+
+Do not copy a live SQLite database and its WAL file separately: that is not a backup. Stop the
+app first, or use the app's own online backup.
+
+While the claim sits on the wrong class, the ServarrApp reports `ConfigStorageReady=False` with reason `StorageClassMigrationRequired`, in addition to the `ConfigStorageMigrationAdvisory` Warning Event.
 
 **NfsMount fields:**
 
@@ -515,7 +587,11 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The operator's default settings disable the RPC IP whitelist (`rpc-whitelist-enabled: false`). A client whose address is on the whitelist is exempt from the RPC credentials, so the whitelist would let localhost and the LAN skip the `adminCredentials` authentication. Set `settings.rpc-whitelist-enabled` to `true` only if that exemption is what you want.
+The LinuxServer image sets the RPC IP whitelist at each pod start, after the operator.
+It turns the whitelist off unless the `WHITELIST` environment variable is set, so `rpc-whitelist-enabled` and `rpc-whitelist` in `settings` have no lasting effect.
+An app with no `adminCredentials` therefore accepts RPC calls from any client that can reach it.
+Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
+To turn the whitelist on, set `WHITELIST` in `env`. A whitelisted client is exempt from the RPC credentials.
 
 **PeerPortConfig fields:**
 
@@ -799,6 +875,32 @@ spec:
     intervalSeconds: 30
 ```
 
+**Health and queue observation.** For Sonarr, Radarr, Lidarr, and Prowlarr, each poll also reads the health report of the app.
+An error entry sets `AppHealthy` to `False` with reason `HealthErrors`.
+The message names the health checks, not their text, because that text can hold paths and keys. Read the details in the app UI.
+`status.healthWarningCount` counts the warning entries.
+An app with no `apiKeySecret` reports `AppHealthy` `Unknown` with reason `MissingApiKey`.
+
+For Sonarr, Radarr, and Lidarr, the poll also reads the whole download queue and reports the `QueueObserved` condition.
+A queue that the operator cannot read in full reports `Unknown`, and the counts keep their last values.
+
+The operator exports these metrics:
+
+| Metric | Labels |
+|---|---|
+| `servarr_operator_queue_items` | `namespace`, `app`, `app_type`, `state`, `status` |
+| `servarr_operator_transmission_torrents` | `namespace`, `app`, `error` |
+| `servarr_operator_api_observation_success` | `namespace`, `app`, `source` |
+| `servarr_operator_api_observation_last_success_timestamp_seconds` | `namespace`, `app`, `source` |
+
+A count does not show how long one item waits. Combine a sustained count with a fresh observation:
+
+```promql
+min_over_time(servarr_operator_queue_items{state="importBlocked"}[24h]) > 0
+  and on (namespace, app)
+time() - servarr_operator_api_observation_last_success_timestamp_seconds{source="queue"} < 900
+```
+
 **Transmission download-client self-heal.** For `Transmission`-type apps, `apiHealthCheck.enabled: true` also turns on detection of torrents whose on-disk data has gone missing -- e.g. an external cleanup job deleted files a torrent still references in its session, and it starts reporting `"No data found!"`. Unlike the general health check above, this does **not** require `apiKeySecret` (Transmission auth uses `adminCredentials` instead, if configured).
 
 Each reconcile, the operator: detects torrents reporting a local data error, and triggers Transmission's own `torrent-verify` to re-check the files. Detection alone -- the `DownloadDataMissing` Warning Event and the `DownloadDataHealthy` status condition -- only needs `apiHealthCheck.enabled`. Actually **removing** a torrent confirmed still missing its data after the verify additionally requires `apiHealthCheck.autoRemoveOrphanedTorrents: true` -- a separate, destructive opt-in (deliberately not named `autoRemove`, unlike this CRD's sync-block `autoRemove` fields below, which default to `true` and mean the much milder "deregister on CR delete"), so upgrading to a version with self-heal (or copying `enabled: true` from these docs) never starts deleting torrent entries without explicit consent. With `autoRemoveOrphanedTorrents` left at its default `false`, a confirmed-orphaned torrent is reported (as `MissingDataDetected`, "confirmed orphaned") but left alone. When `autoRemoveOrphanedTorrents: true`, the operator removes it (never the same pass it was detected, and never while Transmission is still hash-checking it) -- only Transmission's bookkeeping entry is removed, on-disk data is never deleted.
@@ -1020,12 +1122,14 @@ spec:
 
 **Type:** `CleanuparrSyncSpec` -- **Optional**
 
-Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr and Radarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key -- unlike Bazarr, the operator does not manage this key automatically. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
+Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key -- unlike Bazarr, the operator does not manage this key automatically. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
 
 | Sub-field | Type | Default |
 |---|---|---|
 | `enabled` | `bool` | `false` |
 | `namespaceScope` | `string` | Same namespace as the Cleanuparr CR |
+| `downloadClients.enabled` | `bool` | `false` |
+| `downloadClients.transmissionRefs` | `[]string` | `[]` (all Transmission apps) |
 
 ```yaml
 spec:
@@ -1033,7 +1137,74 @@ spec:
   apiKeySecret: cleanuparr-api-key
   cleanuparrSync:
     enabled: true
+    downloadClients:
+      enabled: true
 ```
+
+`downloadClients` registers each Transmission app in Cleanuparr's own namespace as a download client.
+`namespaceScope` does not apply to it.
+With an empty `transmissionRefs`, a Transmission app that you add later is registered too.
+It gives Cleanuparr the RPC credentials of the app, and so the power to remove its torrents and data.
+The operator reads the credentials from `adminCredentials`, or from the deprecated `appConfig.transmission.auth`.
+It does not register an app that sets its credentials in `env`.
+An update keeps the enabled state and the HTTP authentication settings that you set in Cleanuparr.
+
+The operator changes only the clients that it created.
+It records their ids in the `<app>-download-clients` ConfigMap.
+If a client with the same name already exists, `CleanuparrSyncReady` reports the conflict. Delete or rename that client in Cleanuparr.
+The operator does not delete a client when you disable the sync or remove an app.
+After a node restart, one `Connection refused` result is normal while Transmission starts.
+
+---
+
+### `downloadLoopDetection`
+
+**Type:** `DownloadLoopDetectionSpec` -- **Optional**
+
+For `Sonarr`, `Radarr`, and `Lidarr`. The operator reads the history of the app and reports the items that it downloads again and again.
+It only reads from the app.
+
+| Sub-field | Type | Default |
+|---|---|---|
+| `enabled` | `bool` | `false` |
+| `pollIntervalSeconds` | `uint32` | `900` (300 to 86400) |
+| `windowDays` | `uint32` | `7` (1 to 30) |
+| `minimumGrabs` | `uint32` | `3` (2 to 100) |
+| `reportLimit` | `uint32` | `20` (1 to 100) |
+
+```yaml
+spec:
+  app: Sonarr
+  apiKeySecret: sonarr-api-key
+  downloadLoopDetection:
+    enabled: true
+```
+
+`DownloadLoopsHealthy` is `False` when an item reached `minimumGrabs` grabs inside the window.
+`DownloadLoopsObserved` is `Unknown` when the history read failed. The last verdict and report stay.
+A release that is grabbed again after a failure, an upgrade deletion, a reject, or an import counts again.
+
+The operator writes the report only when its findings change.
+`windowStart` and `windowEnd` show the read that last changed it.
+
+The `<app>-download-loops` ConfigMap holds the report as `report.json`.
+Each entry has a `kind`:
+
+| Kind | Between the grabs |
+|---|---|
+| `failed` | A download failed. |
+| `upgrade` | The app deleted a file to upgrade it. |
+| `reject` | A download was ignored, or an album import was incomplete. |
+| `mixed` | More than one of these. |
+| `unknown` | None of these. |
+
+The report holds release titles, so give read access to the ConfigMap with that in mind.
+A `DownloadLoopDetected` Event appears when items start to loop.
+One Event names up to 3 of the new items and counts the others.
+The Event is best effort. The conditions and the report are the record.
+Detection needs `apiKeySecret`.
+If the window holds more than 10,000 records, the read fails. Lower `windowDays`.
+The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts the looping items.
 
 ---
 
@@ -1047,6 +1218,9 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 |---|---|---|
 | `enabled` | `bool` | `false` |
 | `namespaceScope` | `string` | Same namespace as the Houndarr CR |
+| `searchDefaults.missingEnabled` | `bool` | `true` |
+| `searchDefaults.cutoffEnabled` | `bool` | `true` |
+| `searchDefaults.upgradeEnabled` | `bool` | `true` |
 | `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
 
 ```yaml
@@ -1056,6 +1230,10 @@ spec:
     enabled: true
     adminCredentialsSecret: houndarr-admin
 ```
+
+`searchDefaults` applies only when the operator registers an instance.
+The operator does not change an instance that Houndarr already has.
+An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 ---
 

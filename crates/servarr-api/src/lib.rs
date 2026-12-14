@@ -19,11 +19,11 @@ mod test_support;
 pub mod transmission;
 
 pub use bazarr::BazarrClient;
-pub use cleanuparr::CleanuparrClient;
+pub use cleanuparr::{CleanuparrClient, DownloadClientSettings, SavedDownloadClient};
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;
-pub use houndarr::HoundarrClient;
+pub use houndarr::{HoundarrClient, HoundarrSearchModes};
 pub use jellyfin::JellyfinClient;
 pub use k8s::{SecretError, read_secret_key};
 pub use maintainerr::MaintainerrClient;
@@ -31,7 +31,12 @@ pub use plex::PlexClient;
 pub use prowlarr::ProwlarrClient;
 pub use sabnzbd::SabnzbdClient;
 pub use seerr::SeerrClient;
-pub use servarr_v3::{AppKind, ServarrClient};
+pub use servarr_v3::{
+    AppKind, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES, QueueCounts,
+    ServarrClient,
+};
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;
-pub use transmission::{BasicCredentials, DeleteLocalData, TorrentInfo, TransmissionClient};
+pub use transmission::{
+    BasicCredentials, DeleteLocalData, SessionInfo, TorrentInfo, TransmissionClient,
+};

@@ -62,6 +62,7 @@ fn arb_status() -> impl Strategy<Value = ServarrAppStatus> {
                     observed_generation,
                     conditions,
                     backup_status,
+                    health_warning_count: None,
                 }
             },
         )

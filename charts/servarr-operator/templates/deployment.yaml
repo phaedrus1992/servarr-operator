@@ -66,6 +66,10 @@ spec:
             - name: DEFAULT_IMAGE_{{ upper $app }}_TAG
               value: {{ $img.tag | quote }}
             {{- end }}
+            {{- with .Values.defaultConfigStorageClass }}
+            - name: DEFAULT_CONFIG_STORAGE_CLASS
+              value: {{ . | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

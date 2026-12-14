@@ -55,6 +55,10 @@ pub struct SessionInfo {
     pub download_dir: String,
     #[serde(default)]
     pub config_dir: String,
+    #[serde(default)]
+    pub blocklist_enabled: Option<bool>,
+    #[serde(default)]
+    pub peer_port: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

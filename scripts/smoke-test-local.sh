@@ -199,6 +199,7 @@ helm template smoke "$REPO_ROOT/charts/servarr-operator/" \
   --set image.pullPolicy=Never \
   --set webhook.enabled=false \
   --set watchAllNamespaces=false \
+  --set defaultConfigStorageClass=standard \
   --namespace "$NAMESPACE" |
   kubectl apply -f -
 
