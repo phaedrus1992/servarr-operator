@@ -150,7 +150,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
                 RetryOutlook::NeedsManualFix
             }
             Self::InvalidApiKey | Self::InvalidUrl(_) => RetryOutlook::NeedsManualFix,
-            // `Request` (transport-level: DNS, connect, timeout) and `OperationFailed` (the
+            // `Request` and `Transport` (DNS, connect, timeout, decode) and `OperationFailed` (the
             // downstream app rejected the operation with a free-text message we can't reliably
             // classify further) are left as may-self-resolve, matching the prior undifferentiated
             // behavior for both. Any other ApiResponse status (5xx, 429, or unmapped) is a
@@ -158,7 +158,8 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             Self::ApiResponse { .. }
             | Self::Request(_)
             | Self::OperationFailed { .. }
-            | Self::IncompleteSnapshot(_) => RetryOutlook::MaySelfResolve,
+            | Self::IncompleteSnapshot(_)
+            | Self::Transport { .. } => RetryOutlook::MaySelfResolve,
         }
     }
 }

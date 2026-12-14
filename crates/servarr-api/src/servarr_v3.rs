@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
+use crate::sdk::{map_sdk_err, sdk_client};
 
 mod backup;
 mod history;
@@ -158,70 +159,6 @@ fn oo_str(v: &Option<Option<String>>) -> String {
         .to_string()
 }
 
-/// Extracts the real HTTP status from a generated OpenAPI SDK error, when one exists.
-///
-/// The five generated `apis::Error<T>` types (sonarr/radarr/lidarr/prowlarr/overseerr) are
-/// structurally identical but not the same Rust type, so this trait unifies them for
-/// `map_sdk_err` (and `prowlarr`/`overseerr`'s own crate-local `map_*` functions) without
-/// forcing every `.map_err(...)` call site to name the concrete SDK crate. `pub(crate)` so the
-/// other client modules in this crate can reuse it instead of re-implementing the same match.
-pub(crate) trait SdkResponseStatus {
-    fn response_status(&self) -> Option<u16>;
-}
-
-impl<T> SdkResponseStatus for sonarr::apis::Error<T> {
-    fn response_status(&self) -> Option<u16> {
-        match self {
-            Self::ResponseError(rc) => Some(rc.status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-impl<T> SdkResponseStatus for radarr::apis::Error<T> {
-    fn response_status(&self) -> Option<u16> {
-        match self {
-            Self::ResponseError(rc) => Some(rc.status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-impl<T> SdkResponseStatus for lidarr::apis::Error<T> {
-    fn response_status(&self) -> Option<u16> {
-        match self {
-            Self::ResponseError(rc) => Some(rc.status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-impl<T> SdkResponseStatus for prowlarr::apis::Error<T> {
-    fn response_status(&self) -> Option<u16> {
-        match self {
-            Self::ResponseError(rc) => Some(rc.status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-impl<T> SdkResponseStatus for overseerr::apis::Error<T> {
-    fn response_status(&self) -> Option<u16> {
-        match self {
-            Self::ResponseError(rc) => Some(rc.status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-fn map_sdk_err<E: std::fmt::Debug + SdkResponseStatus>(e: E) -> ApiError {
-    let status = e.response_status().unwrap_or(0);
-    ApiError::ApiResponse {
-        status,
-        body: format!("{e:?}"),
-    }
-}
-
 // --- Conversion helpers from SDK model types to our types ---
 
 fn system_status_from_sonarr(r: sonarr::models::SystemResource) -> SystemStatus {
@@ -326,13 +263,17 @@ macro_rules! root_folder_from {
     ($mod:ident, $items:expr) => {
         $items
             .into_iter()
-            .map(|r: $mod::models::RootFolderResource| RootFolder {
-                id: r.id.unwrap_or(0) as i64,
-                path: oo_str(&r.path),
-                accessible: r.accessible.unwrap_or(false),
-                free_space: r.free_space.and_then(|v| v).unwrap_or(0),
+            .map(|r: $mod::models::RootFolderResource| {
+                let id =
+                    r.id.ok_or(ApiError::IncompleteSnapshot("a root folder has no id"))?;
+                Ok(RootFolder {
+                    id: i64::from(id),
+                    path: oo_str(&r.path),
+                    accessible: r.accessible.unwrap_or(false),
+                    free_space: r.free_space.and_then(|v| v).unwrap_or(0),
+                })
             })
-            .collect()
+            .collect::<Result<Vec<_>, ApiError>>()
     };
 }
 
@@ -354,14 +295,18 @@ macro_rules! backup_from {
     ($mod:ident, $items:expr) => {
         $items
             .into_iter()
-            .map(|b: $mod::models::BackupResource| Backup {
-                id: b.id.unwrap_or(0) as i64,
-                name: oo_str(&b.name),
-                path: oo_str(&b.path),
-                size: b.size.unwrap_or(0),
-                time: b.time.unwrap_or_default(),
+            .map(|b: $mod::models::BackupResource| {
+                let id =
+                    b.id.ok_or(ApiError::IncompleteSnapshot("a backup has no id"))?;
+                Ok(Backup {
+                    id: i64::from(id),
+                    name: oo_str(&b.name),
+                    path: oo_str(&b.path),
+                    size: b.size.unwrap_or(0),
+                    time: b.time.unwrap_or_default(),
+                })
             })
-            .collect()
+            .collect::<Result<Vec<_>, ApiError>>()
     };
 }
 
@@ -375,6 +320,7 @@ impl ServarrClient {
         let http_url = format!("{base}/api/v3/");
 
         let mut sonarr_config = sonarr::apis::configuration::Configuration::new();
+        sonarr_config.client = sdk_client();
         sonarr_config.base_path = base.clone();
         sonarr_config.api_key = Some(sonarr::apis::configuration::ApiKey {
             prefix: None,
@@ -382,6 +328,7 @@ impl ServarrClient {
         });
 
         let mut radarr_config = radarr::apis::configuration::Configuration::new();
+        radarr_config.client = sdk_client();
         radarr_config.base_path = base.clone();
         radarr_config.api_key = Some(radarr::apis::configuration::ApiKey {
             prefix: None,
@@ -389,6 +336,7 @@ impl ServarrClient {
         });
 
         let mut lidarr_config = lidarr::apis::configuration::Configuration::new();
+        lidarr_config.client = sdk_client();
         lidarr_config.base_path = base.clone();
         lidarr_config.api_key = Some(lidarr::apis::configuration::ApiKey {
             prefix: None,
@@ -396,6 +344,7 @@ impl ServarrClient {
         });
 
         let mut prowlarr_config = prowlarr::apis::configuration::Configuration::new();
+        prowlarr_config.client = sdk_client();
         prowlarr_config.base_path = base;
         prowlarr_config.api_key = Some(prowlarr::apis::configuration::ApiKey {
             prefix: None,
@@ -463,16 +412,16 @@ impl ServarrClient {
         match self.kind {
             AppKind::Sonarr => sonarr::apis::root_folder_api::list_root_folder(&self.sonarr_config)
                 .await
-                .map(|v| root_folder_from!(sonarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| root_folder_from!(sonarr, v)),
             AppKind::Radarr => radarr::apis::root_folder_api::list_root_folder(&self.radarr_config)
                 .await
-                .map(|v| root_folder_from!(radarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| root_folder_from!(radarr, v)),
             AppKind::Lidarr => lidarr::apis::root_folder_api::list_root_folder(&self.lidarr_config)
                 .await
-                .map(|v| root_folder_from!(lidarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| root_folder_from!(lidarr, v)),
             // Prowlarr does not have a root folder API
             AppKind::Prowlarr => Ok(Vec::new()),
         }
@@ -505,21 +454,21 @@ impl ServarrClient {
         match self.kind {
             AppKind::Sonarr => sonarr::apis::backup_api::list_system_backup(&self.sonarr_config)
                 .await
-                .map(|v| backup_from!(sonarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| backup_from!(sonarr, v)),
             AppKind::Radarr => radarr::apis::backup_api::list_system_backup(&self.radarr_config)
                 .await
-                .map(|v| backup_from!(radarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| backup_from!(radarr, v)),
             AppKind::Lidarr => lidarr::apis::backup_api::list_system_backup(&self.lidarr_config)
                 .await
-                .map(|v| backup_from!(lidarr, v))
-                .map_err(map_sdk_err),
+                .map_err(map_sdk_err)
+                .and_then(|v| backup_from!(lidarr, v)),
             AppKind::Prowlarr => {
                 prowlarr::apis::backup_api::list_system_backup(&self.prowlarr_config)
                     .await
-                    .map(|v| backup_from!(prowlarr, v))
                     .map_err(map_sdk_err)
+                    .and_then(|v| backup_from!(prowlarr, v))
             }
         }
     }
@@ -597,7 +546,10 @@ impl ServarrClient {
     /// treat that as "credentials already configured" rather than a fatal error.
     pub async fn configure_admin(&self, username: &str, password: &str) -> Result<(), ApiError> {
         let mut config: serde_json::Value = self.http.get("config/host").await?;
-        let id = config.get("id").and_then(|v| v.as_i64()).unwrap_or(1);
+        let id = config
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or(ApiError::IncompleteSnapshot("the host config has no id"))?;
         config["authenticationMethod"] = serde_json::json!("forms");
         config["username"] = serde_json::json!(username);
         config["password"] = serde_json::json!(password);
@@ -691,36 +643,6 @@ mod tests {
     fn oo_str_some_some_empty() {
         let v = Some(Some(String::new()));
         assert_eq!(oo_str(&v), "");
-    }
-
-    #[test]
-    fn map_sdk_err_preserves_response_status() {
-        let response_err = sonarr::apis::Error::ResponseError(sonarr::apis::ResponseContent {
-            status: reqwest::StatusCode::UNAUTHORIZED,
-            content: "invalid api key".to_string(),
-            entity: None::<()>,
-        });
-        let err = map_sdk_err(response_err);
-        match err {
-            ApiError::ApiResponse { status, body } => {
-                assert_eq!(status, 401);
-                assert!(body.contains("invalid api key"));
-            }
-            other => panic!("expected ApiResponse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn map_sdk_err_falls_back_to_zero_for_non_response_errors() {
-        // Serde/Io/Reqwest variants never carry a real HTTP status — 0 is correct here,
-        // not a bug: it accurately means "no HTTP response was involved".
-        let serde_err: sonarr::apis::Error<()> =
-            sonarr::apis::Error::Serde(serde_json::from_str::<()>("not json").unwrap_err());
-        let err = map_sdk_err(serde_err);
-        match err {
-            ApiError::ApiResponse { status, .. } => assert_eq!(status, 0),
-            other => panic!("expected ApiResponse, got {other:?}"),
-        }
     }
 
     #[test]

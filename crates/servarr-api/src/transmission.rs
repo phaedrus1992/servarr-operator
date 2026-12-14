@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -328,10 +329,10 @@ impl TransmissionClient {
     ) -> Result<T, ApiError> {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             return Err(ApiError::ApiResponse { status, body });
         }
-        let rpc_resp: RpcResponse<T> = resp.json().await.map_err(ApiError::Request)?;
+        let rpc_resp: RpcResponse<T> = resp.bounded_json().await?;
         if rpc_resp.result != "success" {
             return Err(ApiError::OperationFailed {
                 message: rpc_resp.result,

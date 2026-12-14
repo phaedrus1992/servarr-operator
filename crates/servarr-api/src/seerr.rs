@@ -1,7 +1,8 @@
+use crate::bounded_body::BoundedBody;
 use serde::Serialize;
 
 use crate::client::ApiError;
-use crate::servarr_v3::SdkResponseStatus;
+use crate::sdk::{map_sdk_err, sdk_client, transport_kind};
 
 /// Client for the Seerr settings API.
 ///
@@ -19,14 +20,6 @@ struct LocalAuthRequest<'a> {
     password: &'a str,
 }
 
-fn map_err<E: std::fmt::Debug>(e: overseerr::apis::Error<E>) -> ApiError {
-    let status = e.response_status().unwrap_or(0);
-    ApiError::ApiResponse {
-        status,
-        body: format!("{e:?}"),
-    }
-}
-
 impl SeerrClient {
     /// Create a new Seerr API client.
     ///
@@ -34,6 +27,7 @@ impl SeerrClient {
     /// `api_key` is sent as the `X-Api-Key` header.
     pub fn new(base_url: &str, api_key: &str) -> Self {
         let mut config = overseerr::apis::configuration::Configuration::new();
+        config.client = sdk_client();
         config.base_path = base_url.trim_end_matches('/').to_string();
         config.api_key = Some(overseerr::apis::configuration::ApiKey {
             prefix: None,
@@ -46,7 +40,7 @@ impl SeerrClient {
     pub async fn list_sonarr(&self) -> Result<Vec<overseerr::models::SonarrSettings>, ApiError> {
         overseerr::apis::settings_api::list_sonarr(&self.config)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Register a new Sonarr server.
@@ -56,7 +50,7 @@ impl SeerrClient {
     ) -> Result<overseerr::models::SonarrSettings, ApiError> {
         overseerr::apis::settings_api::create_sonarr(&self.config, settings)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Update an existing Sonarr server registration.
@@ -67,14 +61,14 @@ impl SeerrClient {
     ) -> Result<overseerr::models::SonarrSettings, ApiError> {
         overseerr::apis::settings_api::update_sonarr(&self.config, id, settings)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Remove a Sonarr server registration.
     pub async fn delete_sonarr(&self, id: i32) -> Result<(), ApiError> {
         overseerr::apis::settings_api::delete_sonarr(&self.config, id)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
             .map(|_| ())
     }
 
@@ -82,7 +76,7 @@ impl SeerrClient {
     pub async fn list_radarr(&self) -> Result<Vec<overseerr::models::RadarrSettings>, ApiError> {
         overseerr::apis::settings_api::list_radarr(&self.config)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Register a new Radarr server.
@@ -92,7 +86,7 @@ impl SeerrClient {
     ) -> Result<overseerr::models::RadarrSettings, ApiError> {
         overseerr::apis::settings_api::create_radarr(&self.config, settings)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Update an existing Radarr server registration.
@@ -103,14 +97,14 @@ impl SeerrClient {
     ) -> Result<overseerr::models::RadarrSettings, ApiError> {
         overseerr::apis::settings_api::update_radarr(&self.config, id, settings)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
     }
 
     /// Remove a Radarr server registration.
     pub async fn delete_radarr(&self, id: i32) -> Result<(), ApiError> {
         overseerr::apis::settings_api::delete_radarr(&self.config, id)
             .await
-            .map_err(map_err)
+            .map_err(map_sdk_err)
             .map(|_| ())
     }
 
@@ -127,18 +121,15 @@ impl SeerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| ApiError::ApiResponse {
-                // reqwest::Error here means the request itself failed to complete (DNS,
-                // connect, timeout) — there is no HTTP response to read a status from.
-                // 0 is accurate, not a bug.
-                status: 0,
-                body: e.to_string(),
+            .map_err(|e| ApiError::Transport {
+                kind: transport_kind(&e),
+                detail: e.to_string(),
             })?;
         if resp.status().is_success() {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -192,43 +183,6 @@ mod tests {
         match err {
             ApiError::ApiResponse { status, .. } => assert_eq!(status, 401),
             other => panic!("unexpected: {other}"),
-        }
-    }
-
-    #[test]
-    fn map_err_preserves_response_status() {
-        let response_err =
-            overseerr::apis::Error::ResponseError(overseerr::apis::ResponseContent {
-                status: reqwest::StatusCode::UNAUTHORIZED,
-                content: "invalid api key".to_string(),
-                entity: None::<()>,
-            });
-        let err = map_err(response_err);
-        match err {
-            ApiError::ApiResponse { status, body } => {
-                assert_eq!(status, 401);
-                assert!(body.contains("invalid api key"));
-            }
-            other => panic!("expected ApiResponse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn map_err_formats_debug() {
-        // The overseerr SDK Error type wraps a reqwest error or a response body.
-        // We can test map_err by constructing an ApiError from a simple Debug value.
-        let sdk_err: overseerr::apis::Error<()> =
-            overseerr::apis::Error::Io(std::io::Error::other("test io error"));
-        let api_err = map_err(sdk_err);
-        match api_err {
-            ApiError::ApiResponse { status, body } => {
-                assert_eq!(status, 0);
-                assert!(
-                    body.contains("test io error"),
-                    "body should contain the error message, got: {body}"
-                );
-            }
-            other => panic!("expected ApiResponse, got: {other}"),
         }
     }
 }
