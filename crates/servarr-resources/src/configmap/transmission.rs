@@ -10,9 +10,8 @@ use crate::common;
 
 /// Default Transmission settings written by the init container.
 ///
-/// The RPC IP whitelist is off. A whitelisted client is exempt from the RPC credentials,
-/// so leaving it on would exempt localhost and the LAN from authentication. A user can
-/// enable it through `settings`.
+/// The RPC IP whitelist is on, because it is the only access restriction of an app with no
+/// `adminCredentials`. The init scripts turn it off when credentials are mounted (#891).
 fn default_transmission_settings() -> String {
     #[expect(
         clippy::unwrap_used,
@@ -34,7 +33,7 @@ fn default_transmission_settings() -> String {
         "seed-queue-enabled": true,
         "seed-queue-size": 10,
         "rpc-host-whitelist-enabled": false,
-        "rpc-whitelist-enabled": false,
+        "rpc-whitelist-enabled": true,
         "rpc-whitelist": "127.0.0.1,::1,10.*,172.*,192.168.*",
         "cache-size-mb": 4,
         "umask": "002",
@@ -45,7 +44,13 @@ fn default_transmission_settings() -> String {
 }
 
 /// Build the init script that merges settings and credentials into `settings.json` (#834, #848).
-fn apply_settings_script(uid: i64, gid: i64) -> String {
+fn apply_settings_script(uid: i64, gid: i64, user_set_whitelist: bool) -> String {
+    // A whitelisted client skips the RPC credentials, so credentials turn the whitelist off.
+    let whitelist = if user_set_whitelist {
+        ""
+    } else {
+        r#", "rpc-whitelist-enabled": false"#
+    };
     format!(
         r#"#!/bin/sh
 set -e
@@ -97,7 +102,7 @@ if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; the
   jq -n \
     --rawfile user /run/secrets/admin/username \
     --rawfile pass /run/secrets/admin/password \
-    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n"))}}' \
+    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n")){whitelist}}}' \
     > "$AUTH_FILE"
 fi
 
@@ -159,7 +164,16 @@ pub(super) fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
         default_transmission_settings()
     };
 
-    let apply_script = apply_settings_script(uid, gid);
+    let user_set_whitelist = matches!(
+        app.spec.app_config,
+        Some(AppConfig::Transmission(ref tc)) if tc.settings.get("rpc-whitelist-enabled").is_some()
+    );
+    let apply_script = apply_settings_script(uid, gid, user_set_whitelist);
+    let auth_whitelist = if user_set_whitelist {
+        ""
+    } else {
+        r#" | .["rpc-whitelist-enabled"] = false"#
+    };
 
     // Custom cont-init.d script that runs AFTER init-transmission-config.
     // Dependency chain: init-transmission-config → init-config-end → init-mods
@@ -209,7 +223,7 @@ TMP=$(mktemp)
 if jq \
   --rawfile user /run/secrets/admin/username \
   --rawfile pass /run/secrets/admin/password \
-  '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))' \
+  '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))__WHITELIST__' \
   "$SETTINGS_FILE" > "$TMP" 2>/dev/null; then
   cp "$TMP" "$SETTINGS_FILE"
   echo "[transmission-auth] Admin credentials set successfully."
@@ -222,7 +236,10 @@ fi
     let mut data = BTreeMap::new();
     data.insert("settings-override.json".into(), settings_json);
     data.insert("apply-settings.sh".into(), apply_script);
-    data.insert("99-transmission-auth.sh".into(), auth_script.to_string());
+    data.insert(
+        "99-transmission-auth.sh".into(),
+        auth_script.replace("__WHITELIST__", auth_whitelist),
+    );
 
     Some(ConfigMap {
         metadata: ObjectMeta {

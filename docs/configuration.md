@@ -587,7 +587,12 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The operator's default settings disable the RPC IP whitelist (`rpc-whitelist-enabled: false`). A client whose address is on the whitelist is exempt from the RPC credentials, so the whitelist would let localhost and the LAN skip the `adminCredentials` authentication. The operator writes these defaults only when the app has no `settings` map. A `settings` map replaces the defaults in full, so set `rpc-whitelist-enabled: false` in it as well. Set it to `true` only if that exemption is what you want.
+The RPC IP whitelist depends on `adminCredentials`.
+Without credentials, the operator default keeps the whitelist on (`rpc-whitelist-enabled: true`), so only clients in `127.0.0.1`, `::1`, `10.*`, `172.*`, and `192.168.*` reach the RPC endpoint.
+If your pod network uses another range, set `adminCredentials`, or set `rpc-whitelist` in `settings`.
+With credentials, the init scripts turn the whitelist off, because a client on the whitelist is exempt from the credentials.
+A `settings` map replaces the operator defaults in full.
+An `rpc-whitelist-enabled` key in that map always wins over the init scripts.
 
 **PeerPortConfig fields:**
 
