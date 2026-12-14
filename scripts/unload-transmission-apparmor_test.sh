@@ -54,5 +54,12 @@ expect no-profile 0 kernel "docker-default (enforce)"
 expect removes-profile 0 kernel "transmission-daemon (enforce)"
 expect profile-stays 1 stuck "transmission-daemon (enforce)"
 expect check-only 1 kernel "transmission-daemon (enforce)" --check
+# Another profile with the word stays loaded, so there is nothing to do.
+expect other-profile 0 stuck "transmission-gtk (enforce)"
+expect unknown-argument 2 kernel "transmission-daemon (enforce)" --chek
+grep -q "^transmission-daemon " "$WORK_DIR/unknown-argument/profiles" || {
+  echo "FAIL unknown-argument changed the profile list"
+  fail_count=$((fail_count + 1))
+}
 
 [[ $fail_count -eq 0 ]]

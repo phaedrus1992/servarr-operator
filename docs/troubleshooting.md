@@ -767,3 +767,10 @@ The log names the cause: the file is not readable JSON, or the container cannot 
 Repair or remove `settings.json` on the config volume, then delete the pod.
 The operator stops the pod here because the daemon could start with RPC authentication off.
 
+### A host AppArmor profile has the same effect
+
+A node can load an AppArmor profile named `transmission-daemon` that also applies in the container.
+The daemon then cannot read `settings.json`, and it accepts RPC requests without credentials.
+The init container does not detect this.
+Check the node with `sudo aa-status | grep transmission`, and remove the profile on the host.
+

@@ -8,6 +8,8 @@
 # Usage: scripts/unload-transmission-apparmor.sh [--check]
 #   --check  report a loaded profile and fail, but change nothing
 #
+# Only the profiles named transmission-daemon are touched.
+#
 set -euo pipefail
 
 APPARMOR_DIR="${APPARMOR_DIR:-/sys/kernel/security/apparmor}"
@@ -26,11 +28,24 @@ as_root() {
 loaded_profiles() {
   local all
   all=$(as_root cat "$APPARMOR_DIR/profiles")
-  printf '%s\n' "$all" | sed -n '/transmission/s/ (.*)$//p'
+  # Exact names, so that another profile with this word stays loaded.
+  printf '%s\n' "$all" |
+    sed -n -E 's#^(transmission-daemon|/usr/bin/transmission-daemon) \(.*\)$#\1#p'
 }
 
 main() {
-  local mode=${1:-unload} names name
+  local mode=${1:-} names name
+  case "$mode" in
+    '' | --check) ;;
+    -h | --help)
+      echo "Usage: $0 [--check]"
+      return 0
+      ;;
+    *)
+      echo "ERROR: unknown argument: $mode. Usage: $0 [--check]" >&2
+      return 2
+      ;;
+  esac
   if [[ ! -e "$APPARMOR_DIR/profiles" ]]; then
     echo "AppArmor is not enabled on this host"
     return 0
