@@ -1,8 +1,13 @@
 name: CI
 
+# `pull_request` runs the checks for a fork. `push` is limited to the base branches, so a
+# branch with a pull request runs them once. Do not add a path filter: a filtered run leaves
+# the required checks in "Expected".
 on:
   push:
-    branches: ['**']
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main, 'release/**']
   workflow_dispatch:
 
 concurrency:
@@ -92,6 +97,9 @@ jobs:
 
       - name: Test the CRD generation script
         run: bash scripts/generate-crds_test.sh
+
+      - name: Test the AppArmor unload script
+        run: bash scripts/unload-transmission-apparmor_test.sh
 
   image-defaults-sync:
     runs-on: ubuntu-latest
@@ -209,12 +217,7 @@ jobs:
         # operator: it denies the container's daemon /config/settings.json, so the
         # daemon runs on built-in defaults and the credential check measures the
         # host. Remove it before the cluster starts.
-        run: |
-          if [ -f /etc/apparmor.d/transmission ]; then
-            sudo apparmor_parser -R /etc/apparmor.d/transmission
-          else
-            echo "no transmission AppArmor profile on this runner"
-          fi
+        run: bash scripts/unload-transmission-apparmor.sh
 
       - name: Set up kind cluster
         uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0

@@ -746,3 +746,24 @@ That event means that the migration is requested, but `uid`, `gid`, `security`, 
 
 Set `appConfig.seerr.migrateConfigOwnership: true`.
 See [Config file ownership](backup-restore.md#config-file-ownership) for the limits of this option.
+
+## 12. Transmission Init Container Fails on `settings.json`
+
+### Symptom
+
+The `apply-settings` init container of a `Transmission` app with `adminCredentials` fails.
+Its log says `the admin credentials are not in /config/settings.json`.
+
+### Diagnosis
+
+```bash
+kubectl logs <pod-name> -c apply-settings
+```
+
+The log names the cause: the file is not readable JSON, or the container cannot write it.
+
+### Fix
+
+Repair or remove `settings.json` on the config volume, then delete the pod.
+The operator stops the pod here because the daemon could start with RPC authentication off.
+

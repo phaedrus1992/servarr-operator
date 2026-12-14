@@ -114,10 +114,13 @@ elif ! jq empty "$SETTINGS_FILE" >/dev/null 2>&1; then
   cause="settings.json is not readable JSON (check file ownership on an adopted PVC)"
 fi
 if [ -z "$cause" ] && jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
-    cp "$TMP" "$SETTINGS_FILE" 2>/dev/null \
-        || echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
+    if ! cp "$TMP" "$SETTINGS_FILE" 2>/dev/null; then
+        cause="could not write settings.json (check file ownership on adopted PVC)"
+        echo "Warning: $cause"
+    fi
 else
-    echo "Warning: settings merge failed: ${{cause:-a settings file is not a JSON object}}" >&2
+    cause="${{cause:-a settings file is not a JSON object}}"
+    echo "Warning: settings merge failed: $cause" >&2
 fi
 rm -f "$TMP" "$AUTH_FILE"
 
@@ -131,7 +134,15 @@ if ! chmod_err=$(chmod 660 "$SETTINGS_FILE" 2>&1); then
     echo "Warning: could not chmod settings.json to 660 (continuing): $chmod_err"
 fi
 
-echo "Settings applied; see any warnings above."
+if [ -z "$cause" ]; then
+    echo "Settings applied; see any warnings above."
+elif [ -f /run/secrets/admin/username ]; then
+    # Without the merge, the daemon can start with RPC authentication off.
+    echo "Error: the admin credentials are not in $SETTINGS_FILE: $cause. Repair or remove that file on the config volume, then delete the pod." >&2
+    exit 1
+else
+    echo "Settings NOT applied: $cause"
+fi
 "#
     )
 }

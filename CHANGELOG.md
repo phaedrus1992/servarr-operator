@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Stop the Transmission pod at init when `adminCredentials` is set and `settings.json` cannot be updated. The pod started before, possibly with RPC authentication off (#918).
+- Send Lidarr and Prowlarr backup requests to `/api/v1`. They went to `/api/v3` (#934).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).

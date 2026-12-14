@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#
+# Remove the host AppArmor profile of transmission-daemon before the smoke test.
+#
+# A host profile with that name also applies to the daemon in the container. It denies the
+# read of settings.json, so the smoke test would measure the host and not the operator.
+#
+# Usage: scripts/unload-transmission-apparmor.sh [--check]
+#   --check  report a loaded profile and fail, but change nothing
+#
+set -euo pipefail
+
+APPARMOR_DIR="${APPARMOR_DIR:-/sys/kernel/security/apparmor}"
+SUDO="${SUDO-sudo}"
+
+# Print the names of the loaded transmission profiles. The list is readable by root only.
+loaded_profiles() {
+  local all
+  all=$($SUDO cat "$APPARMOR_DIR/profiles")
+  printf '%s\n' "$all" | sed -n '/transmission/s/ (.*)$//p'
+}
+
+main() {
+  local mode=${1:-unload} names name
+  if [[ ! -e "$APPARMOR_DIR/profiles" ]]; then
+    echo "AppArmor is not enabled on this host"
+    return 0
+  fi
+  names=$(loaded_profiles)
+  if [[ -z "$names" ]]; then
+    echo "no transmission AppArmor profile is loaded"
+    return 0
+  fi
+  if [[ "$mode" == "--check" ]]; then
+    echo "ERROR: these AppArmor profiles change the smoke test result: ${names}" >&2
+    echo "  Run scripts/unload-transmission-apparmor.sh, then run the smoke test again." >&2
+    return 1
+  fi
+  while IFS= read -r name; do
+    echo "unloading AppArmor profile ${name}"
+    printf '%s' "$name" | $SUDO tee "$APPARMOR_DIR/.remove" >/dev/null
+  done <<<"$names"
+  names=$(loaded_profiles)
+  if [[ -n "$names" ]]; then
+    echo "ERROR: AppArmor profiles are still loaded: ${names}" >&2
+    return 1
+  fi
+}
+
+main "$@"

@@ -529,9 +529,12 @@ impl ServarrClient {
     /// The SDK crates do not expose a create-backup endpoint, so this
     /// falls back to a direct HTTP POST.
     pub async fn create_backup(&self) -> Result<Backup, ApiError> {
-        self.http
-            .post("system/backup", &serde_json::json!({}))
-            .await
+        // The client base is `api/v3/`, and Lidarr and Prowlarr serve `api/v1/`.
+        let route = match self.kind {
+            AppKind::Sonarr | AppKind::Radarr => "system/backup",
+            AppKind::Lidarr | AppKind::Prowlarr => "../v1/system/backup",
+        };
+        self.http.post(route, &serde_json::json!({})).await
     }
 
     /// POST `/api/v3/system/backup/restore/{id}` — restore from a backup.
@@ -627,6 +630,29 @@ impl HealthCheck for ServarrClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn create_backup_uses_the_api_version_of_the_app() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (kind, route) in [
+            (AppKind::Sonarr, "/api/v3/system/backup"),
+            (AppKind::Radarr, "/api/v3/system/backup"),
+            (AppKind::Lidarr, "/api/v1/system/backup"),
+            (AppKind::Prowlarr, "/api/v1/system/backup"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(500))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = ServarrClient::new(&server.uri(), "key", kind).expect("client");
+
+            assert!(client.create_backup().await.is_err(), "{route}");
+        }
+    }
 
     // ---- version_public_summary (#744): update.version is an API response body, so it
     // must be bounded and stripped before it can reach a tenant-visible Condition.

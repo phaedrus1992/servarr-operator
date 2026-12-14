@@ -68,6 +68,11 @@ if ! kubectl cluster-info --request-timeout=5s &>/dev/null; then
 fi
 echo "  Cluster OK: $(kubectl config current-context)"
 
+# A host AppArmor profile changes the Transmission result. This checks and changes nothing.
+if [[ -f "$(dirname "$0")/unload-transmission-apparmor.sh" ]]; then
+  bash "$(dirname "$0")/unload-transmission-apparmor.sh" --check
+fi
+
 # ---------------------------------------------------------------------------
 # Detect cluster type for image loading
 # ---------------------------------------------------------------------------
