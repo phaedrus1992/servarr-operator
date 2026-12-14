@@ -7400,6 +7400,115 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// A rotated API key must reach Prowlarr. The update path compares the
+    /// registered key, not only the name, so a new key is PUT to the app.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_updates_when_the_api_key_rotates() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // One discovered Sonarr whose Secret holds the new key.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "cm90YXRlZC1rZXk=" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr still holds the old key for the same baseUrl.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "old-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // The rotated key must be PUT to the existing app.
+        Mock::given(method("PUT"))
+            .and(path_regex("/api/v1/applications/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "rotated-key" }
+                ],
+                "tags": []
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
     // ---- sync_bazarr_apps tests ----
 
     #[tokio::test]

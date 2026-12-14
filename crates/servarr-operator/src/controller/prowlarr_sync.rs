@@ -121,8 +121,15 @@ pub(super) async fn sync_prowlarr_apps(
         };
 
         if let Some(existing_app) = existing_by_url.get(&app.base_url()) {
-            // Update if name changed
-            if existing_app.name != app.name {
+            // Update when the name or the API key changed. The operator manages
+            // the key, so a rotated Secret must reach Prowlarr; comparing only
+            // the name would leave the old key registered forever.
+            let existing_key = existing_app
+                .fields
+                .iter()
+                .find(|f| f.name == "apiKey")
+                .and_then(|f| f.value.as_str());
+            if existing_app.name != app.name || existing_key != Some(app.api_key.as_str()) {
                 match existing_app.id {
                     Some(id) => {
                         info!(prowlarr = %prowlarr_name, app = %app.name, "updating Prowlarr application");
