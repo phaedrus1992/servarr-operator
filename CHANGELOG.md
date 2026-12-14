@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Upgrade `serde_json` to 1.0.157 to close RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
+
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
 - Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
