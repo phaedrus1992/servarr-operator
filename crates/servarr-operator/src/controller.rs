@@ -30,6 +30,7 @@ use crate::metrics::{
 };
 
 mod cleanup;
+mod cleanup_classify;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
@@ -3678,9 +3679,10 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 #[cfg(test)]
 mod tests {
     use super::cleanup::{
-        ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook, SonarrSeerr,
-        cleanup_prowlarr_registration_body, cleanup_seerr_registration_body, seerr_remove_server,
+        SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
+        seerr_remove_server,
     };
+    use super::cleanup_classify::{ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook};
     use super::download_health::remediate::{
         poll_until_settled, poll_with_budget, remediate_stale_torrents,
     };
