@@ -85,6 +85,9 @@ pub enum Error {
     AppDefaults(String),
     #[error("finalizer cleanup pending retry")]
     CleanupPending,
+    /// The builders would make objects named `unknown-*` from a missing name.
+    #[error("the ServarrApp has no metadata.name")]
+    MissingName,
     /// The Secret name is a fixed operator name that tenant content must not take over.
     #[error(
         "Secret {0} exists and this ServarrApp does not own it: rename or delete it so the \
@@ -360,6 +363,9 @@ async fn publish_reconcile_success(
 }
 
 pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action, Error> {
+    if app.metadata.name.is_none() {
+        return Err(Error::MissingName);
+    }
     let client = &ctx.client;
     let name = app.name_any();
     let ns = app.namespace().unwrap_or_else(|| "default".into());
@@ -1793,11 +1799,27 @@ fn transmission_verify_client(
 ) -> Result<servarr_api::TransmissionClient, servarr_api::ApiError> {
     match transmission_access {
         Some(Ok(access)) if !access.credentials_incomplete => Ok(access.client.clone()),
-        _ => servarr_api::TransmissionClient::new(
-            base_url,
-            Some(&servarr_api::BasicCredentials::new(username, password)),
-        ),
+        Some(Ok(_)) => {
+            debug!("the shared Transmission client lacks a credential, so a new one is built");
+            new_transmission_client(base_url, username, password)
+        }
+        Some(Err(error)) => {
+            debug!(%error, "no shared Transmission client, so a new one is built");
+            new_transmission_client(base_url, username, password)
+        }
+        None => new_transmission_client(base_url, username, password),
     }
+}
+
+fn new_transmission_client(
+    base_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<servarr_api::TransmissionClient, servarr_api::ApiError> {
+    servarr_api::TransmissionClient::new(
+        base_url,
+        Some(&servarr_api::BasicCredentials::new(username, password)),
+    )
 }
 
 /// Base URL for `app`'s in-cluster Service, honoring `spec.service`/the app-type default port.
@@ -2031,7 +2053,13 @@ async fn check_api_health(
         _ => return (None, None),
     };
 
-    let health_cond = match healthy {
+    let unused_credentials = match transmission_access {
+        Some(Ok(access)) if app.spec.app == AppType::Transmission => {
+            access.credentials_error.as_deref()
+        }
+        _ => None,
+    };
+    let mut health_cond = match healthy {
         Ok(true) => Condition::ok(
             condition_types::APP_HEALTHY,
             "Healthy",
@@ -2052,6 +2080,12 @@ async fn check_api_health(
             last_transition_time: now,
         },
     };
+    if let Some(cause) = unused_credentials {
+        health_cond.message = format!(
+            "{}. The probe ran without the admin credentials: {cause}",
+            health_cond.message
+        );
+    }
 
     (Some(health_cond), update_cond)
 }

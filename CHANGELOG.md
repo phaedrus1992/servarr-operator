@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Say in `AppHealthy` that the Transmission probe ran without the admin credentials, and why (#855).
+- Name a timeout, a connection fault, an authentication fault, or a decode fault in the Kubernetes errors of conditions and Events (#854).
+- Refuse to reconcile a `ServarrApp` with no name. The operator made objects named `unknown-*` (#875).
 - Name the failed instance and the cause in the `MaintainerrSyncReady`, `CleanuparrSyncReady`, and `HoundarrSyncReady` conditions (#777).
 - Stop the Transmission pod at init when `adminCredentials` is set and `settings.json` cannot be updated. The pod started before, possibly with RPC authentication off. An adopted volume with wrong file ownership now needs a `chown`, see the troubleshooting guide (#918).
 - Create app backups with the `Backup` command. Backup creation failed with 405 for Sonarr, Radarr, Lidarr, and Prowlarr (#934).
