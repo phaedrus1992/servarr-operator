@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Name the failed instance and the cause in the `MaintainerrSyncReady`, `CleanuparrSyncReady`, and `HoundarrSyncReady` conditions (#777).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).

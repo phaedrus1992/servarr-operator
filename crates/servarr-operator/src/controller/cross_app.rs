@@ -26,6 +26,29 @@ const HOUNDARR_KINDS: Kinds = &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "
 pub(super) struct SyncCounts {
     pub(super) registered: std::collections::HashMap<&'static str, u32>,
     pub(super) failures: u32,
+    /// One entry per failure, with the kind, the instance, and a cause that a tenant may see.
+    pub(super) failed: Vec<String>,
+}
+
+/// The names that one condition message lists.
+const NAMED_FAILURES: usize = 5;
+
+/// The condition message for a sync that failed, so a tenant sees which instance failed.
+pub(super) fn failure_message(failures: u32, target: &str, failed: &[String]) -> String {
+    let named: Vec<&str> = failed
+        .iter()
+        .take(NAMED_FAILURES)
+        .map(String::as_str)
+        .collect();
+    let list = match (
+        named.is_empty(),
+        failed.len().saturating_sub(NAMED_FAILURES),
+    ) {
+        (true, _) => "see the operator log".to_string(),
+        (false, 0) => named.join("; "),
+        (false, more) => format!("{} and {more} more", named.join("; ")),
+    };
+    format!("{failures} app(s) failed to sync into {target}: {list}")
 }
 
 /// List-then-register the *arr instances discovered in the target namespace
@@ -56,6 +79,7 @@ pub(super) async fn sync_cross_app<T: servarr_api::CrossAppSync>(
                 error!(app_name, kind, error = %summary,
                     "failed to list existing {kind} instances; skipping {kind} registration to prevent duplicates");
                 counts.failures += 1;
+                counts.failed.push(format!("{kind} list: {summary}"));
                 continue;
             }
         };
@@ -76,6 +100,10 @@ pub(super) async fn sync_cross_app<T: servarr_api::CrossAppSync>(
                     warn!(app_name, kind, instance = %discovered_app.name, error = %e.log_summary(),
                         "failed to register {kind} instance");
                     counts.failures += 1;
+                    let name = &discovered_app.name;
+                    counts
+                        .failed
+                        .push(format!("{kind} {name}: {}", e.log_summary()));
                 }
             }
         }
@@ -108,14 +136,16 @@ fn search_modes(houndarr: &ServarrApp) -> HoundarrSearchModes {
         })
 }
 
-/// Count the apps of these kinds whose API key the operator could not read. A failed read
-/// is a failed registration, not an absent app.
-fn unreadable_count(kinds: Kinds, unreadable: &[(AppType, String)]) -> u32 {
-    let count = unreadable
+/// The apps of these kinds whose API key the operator could not read. A failed read is a
+/// failed registration, not an absent app.
+fn unreadable_names(kinds: Kinds, unreadable: &[(AppType, String)]) -> Vec<String> {
+    unreadable
         .iter()
-        .filter(|(app_type, _)| kinds.iter().any(|(kind, _)| kind == app_type))
-        .count();
-    u32::try_from(count).unwrap_or(u32::MAX)
+        .filter_map(|(app_type, name)| {
+            let (_, kind) = kinds.iter().find(|(kind, _)| kind == app_type)?;
+            Some(format!("{kind} {name}: cannot read the API key Secret"))
+        })
+        .collect()
 }
 
 /// Sync Sonarr, Radarr, and Lidarr into Cleanuparr via its JSON `ArrConfigController` API.
@@ -177,7 +207,9 @@ pub(super) async fn sync_cleanuparr_apps(
         &discovery.apps,
     )
     .await;
-    let failures = counts.failures + unreadable_count(CLEANUPARR_KINDS, &discovery.unreadable);
+    let unreadable = unreadable_names(CLEANUPARR_KINDS, &discovery.unreadable);
+    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
+    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
 
     let downloads = cleanuparr
         .spec
@@ -199,9 +231,7 @@ pub(super) async fn sync_cleanuparr_apps(
     // Both kinds of failure go into the condition.
     let mut errors = Vec::new();
     if failures > 0 {
-        errors.push(format!(
-            "{failures} app(s) failed to sync into Cleanuparr (see warnings above)"
-        ));
+        errors.push(failure_message(failures, "Cleanuparr", &failed));
     }
     if let Err(e) = download_result {
         errors.push(e.as_ref().to_string());
@@ -281,7 +311,9 @@ pub(super) async fn sync_houndarr_apps(
         &discovery.apps,
     )
     .await;
-    let failures = counts.failures + unreadable_count(HOUNDARR_KINDS, &discovery.unreadable);
+    let unreadable = unreadable_names(HOUNDARR_KINDS, &discovery.unreadable);
+    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
+    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
 
     info!(houndarr = %houndarr_name,
         sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
@@ -289,10 +321,8 @@ pub(super) async fn sync_houndarr_apps(
         failures, "Houndarr sync complete");
 
     if failures > 0 {
-        return Err(TenantSafeMessage::new(format!(
-            "{} app(s) failed to sync into Houndarr (see warnings above)",
-            failures
-        )));
+        let message = failure_message(failures, "Houndarr", &failed);
+        return Err(TenantSafeMessage::new(message));
     }
 
     Ok(())
@@ -373,13 +403,25 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_count_includes_only_the_kinds_of_the_caller() {
+    fn a_failure_message_names_the_instances_and_counts_the_rest() {
+        let failed: Vec<String> = (1..=7).map(|i| format!("sonarr s{i}: timeout")).collect();
+        let message = failure_message(7, "Houndarr", &failed);
+        assert!(message.starts_with("7 app(s) failed to sync into Houndarr: sonarr s1: timeout"));
+        assert!(
+            message.ends_with("sonarr s5: timeout and 2 more"),
+            "{message}"
+        );
+        assert!(failure_message(1, "Houndarr", &[]).ends_with("see the operator log"));
+    }
+
+    #[test]
+    fn unreadable_names_include_only_the_kinds_of_the_caller() {
         let unreadable = [
             (AppType::Lidarr, "lidarr".to_string()),
             (AppType::Seerr, "seerr".to_string()),
         ];
-        assert_eq!(unreadable_count(CLEANUPARR_KINDS, &unreadable), 1);
-        assert_eq!(unreadable_count(HOUNDARR_KINDS, &unreadable), 0);
+        assert_eq!(unreadable_names(CLEANUPARR_KINDS, &unreadable).len(), 1);
+        assert!(unreadable_names(HOUNDARR_KINDS, &unreadable).is_empty());
     }
 
     fn companion(name: &str, app_type: AppType) -> ServarrApp {

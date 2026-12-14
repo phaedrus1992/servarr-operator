@@ -3639,6 +3639,7 @@ async fn sync_maintainerr_servers(
         })?;
 
     let mut failures = 0;
+    let mut failed_apps: Vec<String> = Vec::new();
 
     // Read Plex token if configured
     let mut plex_token = None;
@@ -3757,6 +3758,7 @@ async fn sync_maintainerr_servers(
                     warn!(maintainerr = %maintainerr_name, sonarr = %app.name, error = %error_summary,
                         "failed to sync Sonarr to Maintainerr");
                     failures += 1;
+                    failed_apps.push(format!("sonarr {}: {error_summary}", app.name));
                 } else {
                     sonarr_count += 1;
                 }
@@ -3774,6 +3776,7 @@ async fn sync_maintainerr_servers(
                     warn!(maintainerr = %maintainerr_name, radarr = %app.name, error = %error_summary,
                         "failed to sync Radarr to Maintainerr");
                     failures += 1;
+                    failed_apps.push(format!("radarr {}: {error_summary}", app.name));
                 } else {
                     radarr_count += 1;
                 }
@@ -3869,9 +3872,8 @@ async fn sync_maintainerr_servers(
         "Maintainerr sync complete");
 
     if failures > 0 {
-        return Err(TenantSafeMessage::new(format!(
-            "{failures} app(s) failed to sync into Maintainerr (see warnings above)"
-        )));
+        let message = cross_app::failure_message(failures, "Maintainerr", &failed_apps);
+        return Err(TenantSafeMessage::new(message));
     }
 
     Ok(())
