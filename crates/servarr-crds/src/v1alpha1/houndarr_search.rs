@@ -21,13 +21,3 @@ pub struct HoundarrSearchDefaults {
 fn enabled() -> bool {
     true
 }
-
-impl Default for HoundarrSearchDefaults {
-    fn default() -> Self {
-        Self {
-            missing_enabled: true,
-            cutoff_enabled: true,
-            upgrade_enabled: true,
-        }
-    }
-}

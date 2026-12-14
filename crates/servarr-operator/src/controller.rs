@@ -1172,7 +1172,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             ConditionSpec {
                 condition_type: condition_types::CLEANUPARR_SYNC_READY,
                 ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr synced into Cleanuparr"),
+                ok_message: TenantSafeMessage::new("Cleanuparr sync complete"),
                 fail_reason: "SyncFailed",
                 fail_log: "Cleanuparr sync failed",
             },
@@ -3440,7 +3440,13 @@ async fn sync_bazarr_apps(
     let has_sonarr = exists(AppType::Sonarr);
     let has_radarr = exists(AppType::Radarr);
 
-    let mut first_error: Option<TenantSafeMessage> = None;
+    // An app that Bazarr needs and the operator cannot read is not a successful sync.
+    let mut first_error: Option<TenantSafeMessage> = unreadable
+        .iter()
+        .find(|(t, _)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .map(|(_, name)| {
+            TenantSafeMessage::new(format!("cannot read the API key Secret of {name}"))
+        });
 
     for app in &discovered {
         match app.app_type {

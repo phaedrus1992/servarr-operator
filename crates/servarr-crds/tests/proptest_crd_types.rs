@@ -921,11 +921,17 @@ proptest::proptest! {
     fn cleanuparr_sync_spec_roundtrips(
         enabled in proptest::bool::ANY,
         namespace_scope in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
+        download_clients in proptest::option::of(
+            (proptest::bool::ANY, proptest::collection::vec("[a-z]{1,8}", 0..3))
+                .prop_map(|(enabled, transmission_refs)| CleanuparrDownloadClientsSpec {
+                    enabled,
+                    transmission_refs,
+                })),
     ) {
         let spec = CleanuparrSyncSpec {
             enabled,
             namespace_scope: namespace_scope.clone(),
-            download_clients: None,
+            download_clients: download_clients.clone(),
         };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: CleanuparrSyncSpec = serde_json::from_str(&json).expect("deserialize");
@@ -939,12 +945,18 @@ proptest::proptest! {
         enabled in proptest::bool::ANY,
         namespace_scope in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
         admin_credentials_secret in "[a-z][a-z0-9-]{0,30}",
+        search_defaults in proptest::option::of(proptest::array::uniform3(proptest::bool::ANY)
+            .prop_map(|[missing_enabled, cutoff_enabled, upgrade_enabled]| HoundarrSearchDefaults {
+                missing_enabled,
+                cutoff_enabled,
+                upgrade_enabled,
+            })),
     ) {
         let spec = HoundarrSyncSpec {
             enabled,
             namespace_scope: namespace_scope.clone(),
             admin_credentials_secret: admin_credentials_secret.clone(),
-            search_defaults: None,
+            search_defaults: search_defaults.clone(),
         };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: HoundarrSyncSpec = serde_json::from_str(&json).expect("deserialize");

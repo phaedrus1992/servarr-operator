@@ -180,11 +180,16 @@ impl HoundarrClient {
         self
     }
 
-    /// Houndarr answers a rejected form with a success status, so read the instance back.
+    /// Read the new instance back, so a success status is not the only proof.
     async fn confirm_registered(&self, kind: &str, name: &str) -> Result<(), ApiError> {
         if self.list_registered(kind).await?.iter().any(|n| n == name) {
             Ok(())
         } else {
+            tracing::warn!(
+                kind,
+                name,
+                "Houndarr accepted the form but created no instance"
+            );
             Err(ApiError::OperationFailed {
                 message: "Houndarr accepted the form but did not create the instance".to_string(),
             })

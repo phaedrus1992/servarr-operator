@@ -1117,8 +1117,11 @@ spec:
 
 `downloadClients` registers each Transmission app in Cleanuparr's own namespace as a download client.
 `namespaceScope` does not apply to it.
+With an empty `transmissionRefs`, a Transmission app that you add later is registered too.
 It gives Cleanuparr the RPC credentials of the app, and so the power to remove its torrents and data.
 The operator reads the credentials from `adminCredentials`, or from the deprecated `appConfig.transmission.auth`.
+It does not register an app that sets its credentials in `env`.
+An update keeps the enabled state and the HTTP authentication settings that you set in Cleanuparr.
 
 The operator changes only the clients that it created.
 It records their ids in the `<app>-download-clients` ConfigMap.

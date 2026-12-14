@@ -1,4 +1,5 @@
 use super::*;
+use proptest::prelude::*;
 use serde_json::{Value, json};
 use servarr_crds::ServarrAppSpec;
 use wiremock::matchers::{body_partial_json, method, path};
@@ -27,6 +28,8 @@ fn record(id: &str, name: &str) -> Value {
         "id": id,
         "name": name,
         "typeName": "Transmission",
+        "enabled": false,
+        "httpAuthPassword": "mask",
         "host": "http://transmission.media.svc:9091/",
         "externalUrl": "https://tx.example.com/",
     })
@@ -54,7 +57,18 @@ async fn mount_cluster(server: &MockServer, ids: Value) {
     let maps = if ids.is_null() {
         json!([])
     } else {
-        json!([{ "metadata": { "name": "cleanuparr-download-clients" }, "data": ids }])
+        json!([{
+            "metadata": {
+                "name": "cleanuparr-download-clients",
+                "ownerReferences": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "name": "cleanuparr",
+                    "uid": "uid-cleanuparr",
+                }],
+            },
+            "data": ids,
+        }])
     };
     mount(
         server,
@@ -125,13 +139,13 @@ async fn creates_tests_and_remembers_a_new_client() {
     run(&server, &[]).await.expect("sync");
 
     let saved = requests_to(&server, "PATCH", MAP).await;
-    assert_eq!(saved[0]["data"]["uid-transmission"], "id-1");
+    assert_eq!(saved[0]["data"]["transmission"], "id-1");
 }
 
 #[tokio::test]
 async fn updates_a_managed_client_and_keeps_the_unmanaged_fields() {
     let server = MockServer::start().await;
-    mount_cluster(&server, json!({ "uid-transmission": "id-1" })).await;
+    mount_cluster(&server, json!({ "transmission": "id-1" })).await;
     mount(
         &server,
         "GET",
@@ -147,6 +161,9 @@ async fn updates_a_managed_client_and_keeps_the_unmanaged_fields() {
 
     let puts = requests_to(&server, "PUT", &format!("{CLIENTS}/id-1")).await;
     assert_eq!(puts[0]["externalUrl"], "https://tx.example.com/");
+    // The user disabled this client, and an update must not enable it again.
+    assert_eq!(puts[0]["enabled"], false);
+    assert_eq!(puts[0]["httpAuthPassword"], "mask");
     assert!(requests_to(&server, "POST", CLIENTS).await.is_empty());
 }
 
@@ -196,7 +213,7 @@ async fn keeps_the_id_when_the_connection_test_fails() {
     assert!(error.as_ref().contains("connection test failed"));
     assert!(!error.as_ref().contains("secret-in-body"));
     let saved = requests_to(&server, "PATCH", MAP).await;
-    assert_eq!(saved[0]["data"]["uid-transmission"], "id-1");
+    assert_eq!(saved[0]["data"]["transmission"], "id-1");
 }
 
 #[tokio::test]
@@ -223,7 +240,7 @@ async fn adopts_the_record_that_a_failed_create_left_behind() {
     run(&server, &[]).await.expect("adopted");
 
     let saved = requests_to(&server, "PATCH", MAP).await;
-    assert_eq!(saved[0]["data"]["uid-transmission"], "id-9");
+    assert_eq!(saved[0]["data"]["transmission"], "id-9");
 }
 
 #[tokio::test]
@@ -245,7 +262,71 @@ fn credentials_come_from_admin_credentials_before_the_legacy_auth_field() {
         "transmission": { "auth": { "secretName": "legacy" } }
     }))
     .ok();
-    assert_eq!(credentials_secret(&tx), Some("legacy"));
+    // The pod reads the legacy Secret with these two keys.
+    assert_eq!(credentials_secret(&tx), Some(("legacy", "USER", "PASS")));
     tx.spec.admin_credentials = serde_json::from_value(json!({ "secretName": "admin" })).ok();
-    assert_eq!(credentials_secret(&tx), Some("admin"));
+    assert_eq!(
+        credentials_secret(&tx),
+        Some(("admin", "username", "password"))
+    );
+}
+
+#[tokio::test]
+async fn refuses_to_register_anonymously_when_env_sets_credentials() {
+    let server = MockServer::start().await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let mut tx = app("transmission", AppType::Transmission);
+    tx.spec.env = serde_json::from_value(json!([{ "name": "USER", "value": "x" }])).expect("env");
+
+    let error = desired_settings(&client, &tx)
+        .await
+        .expect_err("anonymous registration");
+
+    assert!(error.contains("adminCredentials"));
+}
+
+proptest! {
+    #[test]
+    fn filter_targets_accounts_for_every_reference(
+        refs in prop::collection::vec("[ab]", 0..4),
+        names in prop::collection::btree_set("[abc]", 0..3),
+    ) {
+        let apps = names.iter().map(|n| app(n, AppType::Transmission)).collect();
+        let (targets, missing) = filter_targets(apps, &refs);
+        for name in &refs {
+            let found = targets.iter().any(|a| &a.name_any() == name);
+            prop_assert_eq!(found, names.contains(name));
+        }
+        let absent = refs.iter().filter(|r| !names.contains(*r)).count();
+        prop_assert_eq!(missing.len(), absent);
+    }
+}
+
+#[tokio::test]
+async fn refuses_an_id_map_that_another_owner_made() {
+    let server = MockServer::start().await;
+    let apps = vec![app("transmission", AppType::Transmission)];
+    mount(
+        &server,
+        "GET",
+        APPS,
+        200,
+        json!({ "apiVersion": "v1", "kind": "List", "metadata": {}, "items": apps }),
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        MAPS,
+        200,
+        json!({ "apiVersion": "v1", "kind": "List", "metadata": {}, "items": [
+            { "metadata": { "name": "cleanuparr-download-clients" }, "data": {} }
+        ]}),
+    )
+    .await;
+
+    let error = run(&server, &[]).await.expect_err("foreign map");
+
+    assert!(error.as_ref().contains("does not own it"));
+    assert!(requests_to(&server, "PATCH", MAP).await.is_empty());
 }

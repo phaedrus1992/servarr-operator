@@ -10,6 +10,14 @@ pub struct SavedDownloadClient {
     pub id: String,
     pub name: String,
     pub type_name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub http_auth_type: Option<String>,
+    #[serde(default)]
+    pub http_auth_username: Option<String>,
+    /// The mask that Cleanuparr returns in place of the stored password.
+    #[serde(default)]
+    pub http_auth_password: Option<String>,
     #[serde(default)]
     pub host: Option<String>,
     #[serde(default)]

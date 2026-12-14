@@ -19,6 +19,10 @@ pub struct DownloadClientSettings {
     pub username: String,
     pub password: String,
     pub url_base: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_auth_type: Option<String>,
+    pub http_auth_username: Option<String>,
+    pub http_auth_password: Option<String>,
     /// The operator does not manage these three fields. An update sends them back as saved.
     pub external_url: Option<String>,
     pub download_directory_source: Option<String>,
@@ -112,7 +116,7 @@ impl CleanuparrClient {
     }
 }
 
-async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
+pub(super) async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
     let response = request.send().await.map_err(ApiError::Request)?;
     if response.status().is_success() {
         return Ok(response);
@@ -127,4 +131,29 @@ async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Api
 
 async fn send_json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, ApiError> {
     send(request).await?.json().await.map_err(ApiError::Request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_hides_the_password() {
+        let settings = DownloadClientSettings {
+            enabled: true,
+            name: "transmission".into(),
+            type_name: "Transmission".into(),
+            host: "http://tx:9091".into(),
+            username: "admin".into(),
+            password: "super-secret".into(),
+            url_base: "transmission".into(),
+            http_auth_type: None,
+            http_auth_username: None,
+            http_auth_password: None,
+            external_url: None,
+            download_directory_source: None,
+            download_directory_target: None,
+        };
+        assert!(!format!("{settings:?}").contains("super-secret"));
+    }
 }

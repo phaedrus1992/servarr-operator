@@ -116,21 +116,7 @@ impl CrossAppSync for CleanuparrClient {
     async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
         Self::validate_kind(kind)?;
         let url = format!("{}/api/configuration/{kind}", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(ApiError::Request)?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Cleanuparr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
-        }
+        let resp = downloads::send(self.client.get(&url)).await?;
 
         let body: ConfigurationResponse = resp.json().await.map_err(ApiError::Request)?;
         Ok(body.instances.into_iter().map(|i| i.name).collect())
@@ -150,24 +136,9 @@ impl CrossAppSync for CleanuparrClient {
             api_key: &instance.api_key,
             version: arr_kind_version(kind),
         };
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
+        downloads::send(self.client.post(&url).json(&body))
             .await
-            .map_err(ApiError::Request)?;
-
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Cleanuparr error response body");
-                String::new()
-            });
-            Err(ApiError::ApiResponse { status, body })
-        }
+            .map(drop)
     }
 }
 
