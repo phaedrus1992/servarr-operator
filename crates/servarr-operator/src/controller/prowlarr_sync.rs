@@ -50,9 +50,12 @@ pub(super) async fn sync_prowlarr_apps(
     let Discovery {
         apps: discovered,
         unreadable,
+        keyless,
     } = discover_apps(client, target_ns).await?;
     let mut failed: Vec<String> = unreadable_arr_apps(&unreadable);
-    let all_read = failed.is_empty();
+    // A keyless app can never be synced, so it must not look like a vanished app
+    // that auto-remove should delete. Block the removal while any exists.
+    let all_read = failed.is_empty() && keyless.is_empty();
 
     // Get current Prowlarr applications
     let existing = prowlarr_client.list_applications().await.map_err(|e| {
