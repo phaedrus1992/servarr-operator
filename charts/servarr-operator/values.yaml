@@ -122,7 +122,7 @@ defaultImages:
     tag: "2026.12.2"
   unpackerr:
     repository: ghcr.io/unpackerr/unpackerr
-    tag: "0.16.1"
+    tag: "v1.1.1"
   cleanuparr:
     repository: ghcr.io/cleanuparr/cleanuparr
     tag: "2.11.3"
