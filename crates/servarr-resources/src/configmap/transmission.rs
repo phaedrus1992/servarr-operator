@@ -161,12 +161,11 @@ pub(super) fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
     let uid = app.spec.uid.unwrap_or(DEFAULT_UID);
     let gid = app.spec.gid.unwrap_or(DEFAULT_GID);
 
+    let user = crate::transmission_pod::effective_user_settings(app);
     let mut settings = default_transmission_settings();
-    if let (Some(base), Some(user)) = (
-        settings.as_object_mut(),
-        crate::transmission_pod::user_settings(app),
-    ) {
+    if let Some(base) = settings.as_object_mut() {
         base.extend(user.clone());
+        base.extend(crate::transmission_pod::peer_port_settings(app));
     }
     let settings_json = pretty(&settings);
 
@@ -175,8 +174,7 @@ pub(super) fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
     let mut data = BTreeMap::new();
     data.insert("settings-override.json".into(), settings_json);
     data.insert("apply-settings.sh".into(), apply_script);
-    let user_json = crate::transmission_pod::user_settings(app)
-        .map_or_else(|| "{}".to_string(), |map| pretty(&map.clone().into()));
+    let user_json = pretty(&user.into());
     data.insert("settings-user.json".into(), user_json);
     data.insert("99-transmission-auth.sh".into(), START_SCRIPT.to_string());
 

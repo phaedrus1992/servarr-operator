@@ -23,6 +23,39 @@ fn read_only_file(volume: &str, path: &str, sub_path: &str) -> VolumeMount {
     }
 }
 
+/// The user keys as the daemon gets them. The health probe calls from the loopback address,
+/// so a whitelist of the user keeps that address.
+pub(crate) fn effective_user_settings(
+    app: &ServarrApp,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut settings = user_settings(app).cloned().unwrap_or_default();
+    if let Some(serde_json::Value::String(list)) = settings.get_mut("rpc-whitelist")
+        && !list.split(',').any(|entry| entry.trim() == "127.0.0.1")
+    {
+        *list = format!("127.0.0.1,::1,{list}");
+    }
+    settings
+}
+
+/// The `settings.json` keys of `appConfig.transmission.peerPort`.
+pub(crate) fn peer_port_settings(app: &ServarrApp) -> serde_json::Map<String, serde_json::Value> {
+    let mut settings = serde_json::Map::new();
+    if let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config
+        && let Some(ref peer) = tc.peer_port
+    {
+        settings.insert("peer-port".into(), peer.port.into());
+        settings.insert(
+            "peer-port-random-on-start".into(),
+            peer.random_on_start.into(),
+        );
+        if peer.random_on_start {
+            settings.insert("peer-port-random-low".into(), peer.random_low.into());
+            settings.insert("peer-port-random-high".into(), peer.random_high.into());
+        }
+    }
+    settings
+}
+
 pub(crate) fn volume_mounts(app: &ServarrApp) -> Vec<VolumeMount> {
     if !matches!(app.spec.app, AppType::Transmission) {
         return Vec::new();

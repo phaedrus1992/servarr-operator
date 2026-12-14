@@ -137,7 +137,7 @@ healthy, and re-applied on every reconcile.
 | App | Mechanism |
 |-----|-----------|
 | SABnzbd | `GET /api?mode=set_config&section=misc&keyword=username/password` |
-| Transmission | `session-set` RPC (`rpc-username`, `rpc-password`, `rpc-authentication-required`) |
+| Transmission | `settings.json`, written at pod start. The operator checks the result through RPC |
 | Jellyfin | Startup wizard (`POST /Startup/User`) on first run; `POST /Users/{id}/Password` thereafter |
 | Tautulli | `POST /api/v2?cmd=set_credentials` |
 | Seerr | `PUT /api/v1/auth/local` |

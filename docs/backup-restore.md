@@ -161,7 +161,7 @@ spec:
 Backup status is available in the ServarrApp status subresource:
 
 ```bash
-kubectl get sa sonarr -n media -o yaml
+kubectl get servarrapp sonarr -n media -o yaml
 ```
 
 Relevant fields under `status.backupStatus`:

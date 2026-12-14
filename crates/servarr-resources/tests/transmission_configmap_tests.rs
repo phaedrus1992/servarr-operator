@@ -211,3 +211,27 @@ fn test_deployment_transmission_mounts_the_start_script_for_user_settings() {
     assert!(paths.contains(&"/run/servarr/settings-user.json".to_string()));
     assert!(!mount_paths(&make_transmission_app()).contains(&script));
 }
+
+#[test]
+fn test_configmap_transmission_keeps_loopback_in_a_user_whitelist() {
+    let app = with_settings(serde_json::json!({ "rpc-whitelist": "10.*" }));
+    assert_eq!(override_of(&app)["rpc-whitelist"], "127.0.0.1,::1,10.*");
+    let user: serde_json::Value =
+        serde_json::from_str(&script_key_of(&app, "settings-user.json")).expect("JSON");
+    assert_eq!(user["rpc-whitelist"], "127.0.0.1,::1,10.*");
+}
+
+#[test]
+fn test_configmap_transmission_peer_port_reaches_the_daemon() {
+    let mut app = make_transmission_app();
+    app.spec.app_config = Some(AppConfig::Transmission(TransmissionConfig {
+        peer_port: Some(servarr_crds::PeerPortConfig {
+            port: 40000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let settings = override_of(&app);
+    assert_eq!(settings["peer-port"], 40000);
+    assert_eq!(settings["peer-port-random-on-start"], false);
+}

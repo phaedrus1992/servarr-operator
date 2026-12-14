@@ -1,28 +1,24 @@
-//! The RPC credentials of Transmission: set them, and check that the daemon asks for them.
+//! Check that Transmission asks for the RPC credentials, and that they work.
 
 use kube::ResourceExt;
 use kube::runtime::events::{EventType, Recorder};
 use servarr_api::{ApiError, TenantSafeMessage, TransmissionClient};
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::{TenantEvent, TransmissionAccess, publish_event, transmission_verify_client};
 
-/// Enable RPC authentication, or confirm that the credentials work when it is already on.
-pub(super) async fn sync_credentials(
-    app: &ServarrApp,
+/// Confirm that the daemon asks for the credentials, and that these credentials work.
+///
+/// The pod writes them at start. `session-set` ignores the authentication keys.
+pub(super) async fn verify_credentials(
     access: Option<&Result<TransmissionAccess, String>>,
     base_url: &str,
     username: &str,
     password: &str,
 ) -> Result<(), String> {
     let anonymous = TransmissionClient::new(base_url, None).map_err(|e| e.log_summary())?;
-    // Transmission starts with authentication off when the image does not set it.
-    match anonymous.session_set_auth(username, password).await {
-        Ok(()) => {
-            info!(app = %app.name_any(), "admin-credentials: Transmission RPC auth is now on");
-            Ok(())
-        }
+    match anonymous.session_get().await {
         Err(ApiError::ApiResponse { status: 401, .. }) => {
             let client = transmission_verify_client(access, base_url, username, password)
                 .map_err(|e| e.log_summary())?;
@@ -32,10 +28,12 @@ pub(super) async fn sync_credentials(
                 .map(|_| ())
                 .map_err(|e| e.log_summary())
         }
-        Err(e) => {
-            warn!(app = %app.name_any(), error = %e.log_summary(), "admin-credentials: Transmission session-set failed");
-            Err(e.log_summary())
-        }
+        Ok(_) => Err(
+            "Transmission does not ask for credentials. Read the transmission-auth lines of the \
+             pod log, then delete the pod"
+                .to_string(),
+        ),
+        Err(e) => Err(e.log_summary()),
     }
 }
 
@@ -57,13 +55,24 @@ fn condition(answer: Result<(), ApiError>, now: &str) -> Condition {
             ),
             now,
         ),
-        Err(e) => Condition {
-            condition_type: kind.to_string(),
-            status: "Unknown".to_string(),
-            reason: "CheckFailed".to_string(),
-            message: e.log_summary(),
-            last_transition_time: now.to_string(),
-        },
+        Err(e) => {
+            let hint = match e {
+                ApiError::ApiResponse { status: 403, .. } => {
+                    ". Add the address of the operator pod to rpc-whitelist"
+                }
+                ApiError::ApiResponse { status: 421, .. } => {
+                    ". Add the Service name to rpc-host-whitelist"
+                }
+                _ => "",
+            };
+            warn!(error = %e.log_summary(), "cannot check that Transmission asks for credentials");
+            Condition::unknown(
+                kind,
+                "CheckFailed",
+                TenantSafeMessage::new(format!("{}{hint}", e.log_summary())),
+                now,
+            )
+        }
     }
 }
 
