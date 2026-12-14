@@ -661,6 +661,25 @@ List the cron jobs that run in the cluster:
 kubectl get cronjobs -A
 ```
 
+**Check the `Degraded` condition for `BlocklistBlocksPeers`:**
+
+Torrents that stall with 0 connected peers can come from a peer blocklist.
+A Gateway replaces the source address of each peer with its own private pod address.
+A blocklist that covers RFC 1918 space (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) then rejects every peer.
+The operator reports `Degraded` when the blocklist is on and a TCPRoute in the app namespace sends the peer port to the app.
+It reads the blocklist state from Transmission when `apiHealthCheck.enabled` is `true`, and from `appConfig.transmission.settings` if not.
+It does not read a UDPRoute, or a route in another namespace.
+
+To fix it, turn the blocklist off:
+
+```yaml
+spec:
+  appConfig:
+    transmission:
+      settings:
+        blocklist-enabled: false
+```
+
 **Check the health check settings:**
 
 ```bash

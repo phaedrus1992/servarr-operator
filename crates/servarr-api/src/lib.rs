@@ -34,4 +34,6 @@ pub use seerr::SeerrClient;
 pub use servarr_v3::{AppKind, ServarrClient};
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;
-pub use transmission::{BasicCredentials, DeleteLocalData, TorrentInfo, TransmissionClient};
+pub use transmission::{
+    BasicCredentials, DeleteLocalData, SessionInfo, TorrentInfo, TransmissionClient,
+};
