@@ -12,6 +12,12 @@ use serde::{Deserialize, Serialize};
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
+mod downloads;
+mod saved_client;
+
+pub use downloads::DownloadClientSettings;
+pub use saved_client::SavedDownloadClient;
+
 /// *arr kinds Cleanuparr's `ArrConfigController` accepts as a path segment.
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr", "whisparr"];
 

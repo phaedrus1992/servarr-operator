@@ -922,7 +922,11 @@ proptest::proptest! {
         enabled in proptest::bool::ANY,
         namespace_scope in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
     ) {
-        let spec = CleanuparrSyncSpec { enabled, namespace_scope: namespace_scope.clone() };
+        let spec = CleanuparrSyncSpec {
+            enabled,
+            namespace_scope: namespace_scope.clone(),
+            download_clients: None,
+        };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: CleanuparrSyncSpec = serde_json::from_str(&json).expect("deserialize");
         proptest::prop_assert_eq!(back.enabled, enabled);

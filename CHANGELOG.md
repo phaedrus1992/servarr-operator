@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
 - Register Lidarr instances in Cleanuparr. Cleanuparr could not see failed Lidarr imports, because the operator registered only Sonarr and Radarr (#789).
 - Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).

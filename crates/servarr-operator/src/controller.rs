@@ -35,6 +35,7 @@ mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
+mod cleanuparr_downloads;
 mod cross_app;
 mod health_throttle;
 mod peer_blocklist;

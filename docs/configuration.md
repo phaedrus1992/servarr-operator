@@ -1102,6 +1102,8 @@ Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-ty
 |---|---|---|
 | `enabled` | `bool` | `false` |
 | `namespaceScope` | `string` | Same namespace as the Cleanuparr CR |
+| `downloadClients.enabled` | `bool` | `false` |
+| `downloadClients.transmissionRefs` | `[]string` | `[]` (all Transmission apps) |
 
 ```yaml
 spec:
@@ -1109,7 +1111,20 @@ spec:
   apiKeySecret: cleanuparr-api-key
   cleanuparrSync:
     enabled: true
+    downloadClients:
+      enabled: true
 ```
+
+`downloadClients` registers each Transmission app in Cleanuparr's own namespace as a download client.
+`namespaceScope` does not apply to it.
+It gives Cleanuparr the RPC credentials of the app, and so the power to remove its torrents and data.
+The operator reads the credentials from `adminCredentials`, or from the deprecated `appConfig.transmission.auth`.
+
+The operator changes only the clients that it created.
+It records their ids in the `<app>-download-clients` ConfigMap.
+If a client with the same name already exists, `CleanuparrSyncReady` reports the conflict. Delete or rename that client in Cleanuparr.
+The operator does not delete a client when you disable the sync or remove an app.
+After a node restart, one `Connection refused` result is normal while Transmission starts.
 
 ---
 

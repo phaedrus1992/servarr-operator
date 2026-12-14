@@ -105,7 +105,7 @@ spec:
 - **Seerr sync** -- Seerr automatically discovers and registers Sonarr/Radarr servers with correct 4K flags
 - **Bazarr sync** -- Bazarr automatically discovers and registers Sonarr/Radarr instances for subtitle management
 - **Subgen sync** -- Subgen automatically wires up to a Jellyfin instance for Whisper AI subtitle generation
-- **Cleanuparr sync** -- Cleanuparr automatically registers the Sonarr, Radarr, and Lidarr instances in its namespace
+- **Cleanuparr sync** -- Cleanuparr automatically registers the Sonarr, Radarr, and Lidarr instances in its namespace, and optionally Transmission as a download client,
 - **Houndarr sync** -- Houndarr automatically registers discovered *arr instances, using the admin credentials secret
 - **Unpackerr config** -- Unpackerr writes its `unpackerr.conf` from the *arr instances listed in its app config
 - **App configuration** -- Transmission settings.json, SABnzbd host whitelist, Prowlarr custom indexers

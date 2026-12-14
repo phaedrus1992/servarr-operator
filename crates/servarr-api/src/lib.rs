@@ -19,7 +19,7 @@ mod test_support;
 pub mod transmission;
 
 pub use bazarr::BazarrClient;
-pub use cleanuparr::CleanuparrClient;
+pub use cleanuparr::{CleanuparrClient, DownloadClientSettings, SavedDownloadClient};
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;

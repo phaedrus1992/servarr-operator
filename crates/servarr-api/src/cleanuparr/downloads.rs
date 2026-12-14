@@ -1,0 +1,130 @@
+//! Cleanuparr download-client registration (#793).
+//!
+//! Contract verified against Cleanuparr v2.11.3, `DownloadClientController`.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::{CleanuparrClient, SavedDownloadClient};
+use crate::client::ApiError;
+
+/// The fields that the operator sets on a download client.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadClientSettings {
+    pub enabled: bool,
+    pub name: String,
+    pub type_name: String,
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub url_base: String,
+    /// The operator does not manage these three fields. An update sends them back as saved.
+    pub external_url: Option<String>,
+    pub download_directory_source: Option<String>,
+    pub download_directory_target: Option<String>,
+}
+
+impl std::fmt::Debug for DownloadClientSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadClientSettings")
+            .field("name", &self.name)
+            .field("host", &self.host)
+            .field("password", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
+struct ClientList {
+    clients: Vec<SavedDownloadClient>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestRequest<'a> {
+    client_id: &'a str,
+    #[serde(flatten)]
+    settings: &'a DownloadClientSettings,
+}
+
+impl CleanuparrClient {
+    fn download_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/configuration/download_client{suffix}",
+            self.base_url
+        )
+    }
+
+    /// List the saved download clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the request fails or Cleanuparr rejects it.
+    pub async fn list_download_clients(&self) -> Result<Vec<SavedDownloadClient>, ApiError> {
+        let list: ClientList = send_json(self.client.get(self.download_url(""))).await?;
+        Ok(list.clients)
+    }
+
+    /// Save a new download client and return the saved record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the request fails or Cleanuparr rejects it.
+    pub async fn create_download_client(
+        &self,
+        settings: &DownloadClientSettings,
+    ) -> Result<SavedDownloadClient, ApiError> {
+        send_json(self.client.post(self.download_url("")).json(settings)).await
+    }
+
+    /// Replace the settings of a saved download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the request fails or Cleanuparr rejects it.
+    pub async fn update_download_client(
+        &self,
+        id: &str,
+        settings: &DownloadClientSettings,
+    ) -> Result<(), ApiError> {
+        let url = self.download_url(&format!("/{id}"));
+        send(self.client.put(url).json(settings)).await.map(drop)
+    }
+
+    /// Ask Cleanuparr to connect to the download client with these settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when Cleanuparr cannot connect.
+    pub async fn test_download_client(
+        &self,
+        id: &str,
+        settings: &DownloadClientSettings,
+    ) -> Result<(), ApiError> {
+        let body = TestRequest {
+            client_id: id,
+            settings,
+        };
+        send(self.client.post(self.download_url("/test")).json(&body))
+            .await
+            .map(drop)
+    }
+}
+
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
+    let response = request.send().await.map_err(ApiError::Request)?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "failed to read Cleanuparr error response body");
+        String::new()
+    });
+    Err(ApiError::ApiResponse { status, body })
+}
+
+async fn send_json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, ApiError> {
+    send(request).await?.json().await.map_err(ApiError::Request)
+}

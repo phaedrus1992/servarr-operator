@@ -544,6 +544,21 @@ spec:
                         Cleanuparr-specific credential field is needed.
                       nullable: true
                       properties:
+                        downloadClients:
+                          description: Register Transmission apps as Cleanuparr download clients.
+                          nullable: true
+                          properties:
+                            enabled:
+                              default: false
+                              description: Register the download clients.
+                              type: boolean
+                            transmissionRefs:
+                              default: []
+                              description: Names of Transmission ServarrApps in Cleanuparr's namespace. Empty selects all of them.
+                              items:
+                                type: string
+                              type: array
+                          type: object
                         enabled:
                           default: false
                           description: Enable Cleanuparr cross-app sync.

@@ -12,3 +12,7 @@ spec:
   apiKeySecret: cleanuparr-api-key
   cleanuparrSync:
     enabled: true
+    # Gives Cleanuparr the Transmission RPC credentials, and so the power to remove
+    # torrents and data.
+    downloadClients:
+      enabled: true

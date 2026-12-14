@@ -5,6 +5,7 @@ use servarr_api::TenantSafeMessage;
 use servarr_crds::{AppType, ServarrApp};
 use tracing::{error, info, warn};
 
+use super::cleanuparr_downloads::sync_download_clients;
 use super::{DiscoveredApp, discover_apps};
 
 /// The *arr kinds a companion app accepts, paired with the `AppType` discovery filter.
@@ -152,6 +153,17 @@ pub(super) async fn sync_cleanuparr_apps(
     .await;
     let failures = counts.failures + unreadable_count(CLEANUPARR_KINDS, &discovery.unreadable);
 
+    let downloads = cleanuparr
+        .spec
+        .cleanuparr_sync
+        .as_ref()
+        .and_then(|sync| sync.download_clients.as_ref())
+        .filter(|spec| spec.enabled);
+    let download_result = match downloads {
+        Some(spec) => sync_download_clients(client, cleanuparr, spec, &cleanuparr_client).await,
+        None => Ok(()),
+    };
+
     info!(cleanuparr = %cleanuparr_name,
         sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
         radarr_registered = counts.registered.get("radarr").copied().unwrap_or(0),
@@ -165,7 +177,7 @@ pub(super) async fn sync_cleanuparr_apps(
         )));
     }
 
-    Ok(())
+    download_result
 }
 
 /// Sync Sonarr and Radarr into Houndarr via its session/CSRF-protected settings form.

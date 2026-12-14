@@ -669,6 +669,9 @@ pub struct CleanuparrSyncSpec {
     /// Namespace to discover companion apps in. Defaults to Cleanuparr's own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
+    /// Register Transmission apps as Cleanuparr download clients.
+    #[serde(default)]
+    pub download_clients: Option<super::CleanuparrDownloadClientsSpec>,
 }
 
 /// Sync spec for Houndarr → Sonarr/Radarr/Lidarr/Readarr integration.
