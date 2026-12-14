@@ -2,22 +2,21 @@
 
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use servarr_crds::{AppConfig, AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp};
+use servarr_crds::{AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp};
 use std::collections::BTreeMap;
 use tracing::warn;
 
 use crate::common;
 
+/// Runs after the image writes its own settings (#917).
+const START_SCRIPT: &str = include_str!("transmission-start.sh");
+
 /// Default Transmission settings written by the init container.
 ///
 /// The image's init script sets `rpc-whitelist-enabled` after this file applies. It turns
 /// the whitelist off unless the `WHITELIST` environment variable is set (#891).
-fn default_transmission_settings() -> String {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "serde_json::json! literal is always serializable"
-    )]
-    serde_json::to_string_pretty(&serde_json::json!({
+fn default_transmission_settings() -> serde_json::Value {
+    serde_json::json!({
         "download-dir": "/downloads/complete",
         "incomplete-dir": "/downloads/incomplete",
         "incomplete-dir-enabled": true,
@@ -39,8 +38,14 @@ fn default_transmission_settings() -> String {
         "umask": "002",
         "rename-partial-files": true,
         "start-added-torrents": true,
-    }))
-    .unwrap()
+    })
+}
+
+fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|e| {
+        warn!(error = %e, "failed to serialize Transmission settings; the file will be empty");
+        String::new()
+    })
 }
 
 /// Build the init script that merges settings and credentials into `settings.json` (#834, #848).
@@ -156,83 +161,24 @@ pub(super) fn build_transmission(app: &ServarrApp) -> Option<ConfigMap> {
     let uid = app.spec.uid.unwrap_or(DEFAULT_UID);
     let gid = app.spec.gid.unwrap_or(DEFAULT_GID);
 
-    let settings_json = if let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config {
-        if tc.settings.is_null() {
-            default_transmission_settings()
-        } else {
-            serde_json::to_string_pretty(&tc.settings).unwrap_or_else(|e| {
-                warn!(error = %e, "failed to serialize Transmission settings; ConfigMap will have empty settings");
-                String::new()
-            })
-        }
-    } else {
-        default_transmission_settings()
-    };
+    let mut settings = default_transmission_settings();
+    if let (Some(base), Some(user)) = (
+        settings.as_object_mut(),
+        crate::transmission_pod::user_settings(app),
+    ) {
+        base.extend(user.clone());
+    }
+    let settings_json = pretty(&settings);
 
     let apply_script = apply_settings_script(uid, gid);
-
-    // Custom cont-init.d script that runs AFTER init-transmission-config.
-    // Dependency chain: init-transmission-config → init-config-end → init-mods
-    //   → init-mods-package-install → init-mods-end → init-custom-files
-    // So this script is guaranteed to execute after init-transmission-config has
-    // already written rpc-authentication-required (which may be false if USER/PASS
-    // were not yet in the s6 container env due to the init-envfile race).
-    //
-    // This script re-applies auth settings from the mounted secret, winning the race.
-    let auth_script = r#"#!/bin/sh
-set -e
-# The temp file holds the settings with the rpc-password hash, so it is owner-only and
-# removed on every exit path (#848).
-umask 077
-SETTINGS_FILE="/config/settings.json"
-TMP=""
-cleanup() {
-  rm -f "$TMP"
-}
-trap cleanup EXIT
-
-# A partial credential mount is a broken projection, not a reason to stay silent.
-if [ -f /run/secrets/admin/username ] && [ ! -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] Error: username is mounted but password is not. Mount both files, or neither." >&2
-  exit 1
-fi
-if [ ! -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] Error: password is mounted but username is not. Mount both files, or neither." >&2
-  exit 1
-fi
-if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] No admin credentials mounted, skipping"
-  exit 0
-fi
-
-if [ ! -f "$SETTINGS_FILE" ]; then
-  echo "[transmission-auth] settings.json not found, skipping"
-  exit 0
-fi
-
-echo "[transmission-auth] Setting admin credentials..."
-TMP=$(mktemp)
-# --rawfile keeps the values out of the argument list. The password file holds the
-# operator-derived salted hash, not the plaintext (#848). jq can quote the operands in
-# its error, and this file holds the hash, so its message is not shown: the else branch
-# names the failure instead.
-if jq \
-  --rawfile user /run/secrets/admin/username \
-  --rawfile pass /run/secrets/admin/password \
-  '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))' \
-  "$SETTINGS_FILE" > "$TMP" 2>/dev/null; then
-  cp "$TMP" "$SETTINGS_FILE"
-  echo "[transmission-auth] Admin credentials set successfully."
-else
-  echo "[transmission-auth] Could not apply the admin credentials to settings.json" >&2
-  exit 1
-fi
-"#;
 
     let mut data = BTreeMap::new();
     data.insert("settings-override.json".into(), settings_json);
     data.insert("apply-settings.sh".into(), apply_script);
-    data.insert("99-transmission-auth.sh".into(), auth_script.to_string());
+    let user_json = crate::transmission_pod::user_settings(app)
+        .map_or_else(|| "{}".to_string(), |map| pretty(&map.clone().into()));
+    data.insert("settings-user.json".into(), user_json);
+    data.insert("99-transmission-auth.sh".into(), START_SCRIPT.to_string());
 
     Some(ConfigMap {
         metadata: ObjectMeta {

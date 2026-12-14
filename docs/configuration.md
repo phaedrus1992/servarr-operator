@@ -587,11 +587,17 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The LinuxServer image sets the RPC IP whitelist at each pod start, after the operator.
-It turns the whitelist off unless the `WHITELIST` environment variable is set, so `rpc-whitelist-enabled` and `rpc-whitelist` in `settings` have no lasting effect.
-An app with no `adminCredentials` therefore accepts RPC calls from any client that can reach it.
+The operator writes its default settings, and the keys in `settings` replace the defaults with the same name.
+A key that is in neither stays as Transmission last wrote it.
+
+The LinuxServer image writes some of these keys again at each pod start, such as `rpc-whitelist-enabled` and `rpc-host-whitelist-enabled`.
+After that, the operator applies your `settings` one more time, so your values have effect.
+If you set no whitelist keys, the image turns the IP whitelist off unless the `WHITELIST` environment variable is set.
+An app with no `adminCredentials` accepts RPC calls from any client that can reach it.
 Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
-To turn the whitelist on, set `WHITELIST` in `env`. A whitelisted client is exempt from the RPC credentials.
+
+When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
+The `RpcAuthEnforced` condition is `False` when Transmission accepts that request.
 
 **PeerPortConfig fields:**
 
