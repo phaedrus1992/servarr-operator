@@ -488,6 +488,9 @@ fn validate_download_loop_detection(spec: &ServarrAppSpec, errors: &mut Vec<Stri
             spec.app
         ));
     }
+    if enabled && supported && spec.api_key_secret.is_none() {
+        errors.push("downloadLoopDetection needs apiKeySecret to read the history".into());
+    }
 }
 
 fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<String>) {

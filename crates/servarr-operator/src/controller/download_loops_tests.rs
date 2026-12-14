@@ -31,7 +31,9 @@ async fn mount(server: &MockServer, verb: &str, route: &str, status: u16, body: 
 
 /// Three grabs of episode 7 in the last three hours.
 fn history() -> Value {
+    // Newest first, as the app returns it.
     let records: Vec<Value> = (1..=3)
+        .rev()
         .map(|i| {
             let date = Timestamp::now() - SignedDuration::from_hours(4 - i64::from(i));
             json!({
@@ -250,4 +252,59 @@ fn many_new_loops_get_one_event_note() {
     );
     let known: BTreeSet<i32> = (0..25).collect();
     assert_eq!(announcement(&entries, &known, "map"), None);
+}
+
+/// An app that turned detection off after it reported.
+fn disabled(name: &str, reason: &str) -> ServarrApp {
+    let mut app = app(name);
+    app.spec.download_loop_detection = None;
+    app.status = Some(servarr_crds::ServarrAppStatus {
+        conditions: vec![Condition::unknown(
+            condition_types::DOWNLOAD_LOOPS_OBSERVED,
+            reason,
+            TenantSafeMessage::new("text"),
+            &Timestamp::now().to_string(),
+        )],
+        ..Default::default()
+    });
+    app
+}
+
+#[tokio::test]
+async fn a_failed_cleanup_waits_before_the_next_try() {
+    let server = MockServer::start().await;
+
+    let result = run(&server, &disabled("waits", "CleanupFailed")).await;
+
+    assert_eq!(result.conditions.len(), 1);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_cleanup_keeps_a_condition() {
+    let server = MockServer::start().await;
+    mount(&server, "GET", MAPS, 500, json!({})).await;
+
+    let result = run(&server, &disabled("fails", "Observed")).await;
+
+    assert_eq!(result.conditions[0].reason, "CleanupFailed");
+}
+
+#[tokio::test]
+async fn cleanup_leaves_the_map_of_another_owner() {
+    let server = MockServer::start().await;
+    let foreign = json!([{ "metadata": { "name": "other-download-loops" } }]);
+    mount_report_store(&server, "other", foreign).await;
+
+    let result = run(&server, &disabled("other", "Observed")).await;
+
+    assert!(result.conditions.is_empty());
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }

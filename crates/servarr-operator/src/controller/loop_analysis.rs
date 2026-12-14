@@ -11,6 +11,7 @@ use servarr_api::HistoryRecord;
 const MAX_EVIDENCE: usize = 5;
 /// The longest title that a report holds.
 const MAX_TITLE: usize = 200;
+const MAX_EVENT_NAME: usize = 64;
 
 /// Why an item was grabbed again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -83,6 +84,15 @@ fn distinct_grabs<'a>(events: &[&'a HistoryRecord]) -> Vec<&'a HistoryRecord> {
     grabs
 }
 
+/// Text from an indexer or an app, without the characters that change how it is shown.
+fn clean(text: &str, max: usize) -> String {
+    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    text.chars()
+        .filter(|c| !c.is_control() && !hidden(*c))
+        .take(max)
+        .collect()
+}
+
 fn time_of(record: &HistoryRecord) -> Timestamp {
     record.date.parse().unwrap_or(Timestamp::MIN)
 }
@@ -145,13 +155,7 @@ fn entry(content_id: i32, mut events: Vec<&HistoryRecord>, minimum: usize) -> Op
     let skip = events.len().saturating_sub(MAX_EVIDENCE);
     Some(LoopEntry {
         content_id,
-        // Indexers write these titles, so control characters are removed.
-        title: last
-            .title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(MAX_TITLE)
-            .collect(),
+        title: clean(&last.title, MAX_TITLE),
         kind,
         grabs: grabs.len(),
         first_grab: first.date.clone(),
@@ -160,7 +164,7 @@ fn entry(content_id: i32, mut events: Vec<&HistoryRecord>, minimum: usize) -> Op
             .iter()
             .skip(skip)
             .map(|r| Evidence {
-                event: r.event.clone(),
+                event: clean(&r.event, MAX_EVENT_NAME),
                 date: r.date.clone(),
             })
             .collect(),
@@ -244,7 +248,7 @@ mod tests {
         let mut records = [record(1, 7, "grabbed", "a"), record(2, 7, "grabbed", "b")];
         records[0].date = "2026-01-01T00:00:00.5Z".into();
         records[1].date = "2026-01-01T00:00:00Z".into();
-        records[0].title = "bad\u{1b}[31m\ntitle".into();
+        records[0].title = "bad\u{1b}[31m\n\u{202e}title".into();
         let entry = &find_loops(&records, 2)[0];
         assert_eq!(entry.first_grab, "2026-01-01T00:00:00Z");
         assert_eq!(entry.title, "bad[31mtitle");

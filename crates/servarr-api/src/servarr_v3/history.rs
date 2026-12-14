@@ -90,12 +90,22 @@ impl ServarrClient {
     ) -> Result<Vec<HistoryRecord>, ApiError> {
         let mut records = Vec::new();
         let mut seen = HashSet::new();
+        let mut newest_allowed: Option<String> = None;
         for number in 1..=MAX_PAGES {
             let page = self.history_page(number).await?;
             let last_page = page.len() < usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX);
             let before = seen.len();
             for raw in page {
                 let record = complete(raw, self.kind)?;
+                // The stop at the window start is correct only when the newest comes first.
+                // The first 19 characters are the time to the second.
+                let second: String = record.date.chars().take(19).collect();
+                if newest_allowed.is_some_and(|previous| second > previous) {
+                    return Err(ApiError::IncompleteSnapshot(
+                        "the history is not sorted newest first",
+                    ));
+                }
+                newest_allowed = Some(second);
                 if is_old(&record.date) {
                     return Ok(records);
                 }
@@ -111,7 +121,7 @@ impl ServarrClient {
             }
         }
         Err(ApiError::IncompleteSnapshot(
-            "the window holds more records than the page limit",
+            "the window holds more records than the page limit, so lower windowDays",
         ))
     }
 
@@ -233,6 +243,18 @@ mod tests {
 
         assert_eq!(history[0].event, "someNewEvent");
         assert_eq!(history[0].reason.as_deref(), Some("Upgrade"));
+    }
+
+    #[tokio::test]
+    async fn a_history_in_the_wrong_order_fails_the_read() {
+        let server = MockServer::start().await;
+        let records = json!([
+            grab(1, "2026-01-01T00:00:00Z"),
+            grab(2, "2026-01-09T00:00:00Z")
+        ]);
+        mount(&server, "/api/v3/history", 1, records).await;
+
+        assert!(client(&server).history_since(|_| false).await.is_err());
     }
 
     #[tokio::test]

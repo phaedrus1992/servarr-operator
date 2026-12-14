@@ -31,6 +31,8 @@ const MAX_REPORT_BYTES: usize = 256 * 1024;
 /// The most looping ids that the report remembers.
 const MAX_TRACKED: usize = 10_000;
 const SOURCE: &str = "history";
+/// A failed cleanup waits this long, so its new status does not retry it at once.
+const CLEANUP_RETRY_SECONDS: u32 = 300;
 /// The titles that the Event names, and the length of each. An Event note holds 1 KiB.
 const EVENT_TITLES: usize = 3;
 const EVENT_TITLE_CHARS: usize = 60;
@@ -92,18 +94,24 @@ pub(super) async fn check_download_loops(
     };
     let observed = current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED);
     let text = now.to_string();
-    if is_destructive_poll_throttled(observed, Some(spec.poll_interval_seconds), &text)
+    // The gate fails closed on a time that does not parse, so such a time is not throttled.
+    if observed.is_some_and(|c| c.last_transition_time.parse::<Timestamp>().is_ok())
+        && is_destructive_poll_throttled(observed, Some(spec.poll_interval_seconds), &text)
         && read_apps().contains(&app.uid().unwrap_or_default())
     {
         return previous(app);
     }
     read_apps().insert(app.uid().unwrap_or_default());
+    if app.spec.api_key_secret.is_none() {
+        return failed(app, "set spec.apiKeySecret to read the history", &text);
+    }
     let api = match base_url {
         Ok(base_url) => super::observation::api_client(client, app, &base_url).await,
         Err(e) => return failed(app, &e, &text),
     };
     let Some(api) = api else {
-        return failed(app, "cannot make an API client for this app", &text);
+        let cause = "cannot make an API client. Check the Secret in spec.apiKeySecret";
+        return failed(app, cause, &text);
     };
     match poll(client, app, spec, &api, now).await {
         Ok(status) => status,
@@ -299,12 +307,12 @@ fn build_report(
     }
 }
 
-/// The report map of this name, or `None`. A map that another owner made is an error.
+/// The map of this name, and whether this app owns it.
 async fn find_map(
     client: &Client,
     app: &ServarrApp,
     name: &str,
-) -> Result<Option<ConfigMap>, String> {
+) -> Result<Option<(ConfigMap, bool)>, String> {
     // The operator has `list` on ConfigMaps, not `get`.
     let maps = Api::<ConfigMap>::namespaced(client.clone(), &common::app_namespace(app))
         .list(&ListParams::default().fields(&format!("metadata.name={name}")))
@@ -314,21 +322,29 @@ async fn find_map(
         return Ok(None);
     };
     let uid = app.uid();
-    if map
+    let owned = map
         .owner_references()
         .iter()
-        .any(|o| Some(&o.uid) == uid.as_ref())
-    {
-        Ok(Some(map))
-    } else {
-        Err(format!(
+        .any(|o| Some(&o.uid) == uid.as_ref());
+    Ok(Some((map, owned)))
+}
+
+/// The report map of this app. A map that another owner made is an error.
+async fn find_own_map(
+    client: &Client,
+    app: &ServarrApp,
+    name: &str,
+) -> Result<Option<ConfigMap>, String> {
+    match find_map(client, app, name).await? {
+        Some((_, false)) => Err(format!(
             "ConfigMap {name} exists and this app does not own it"
-        ))
+        )),
+        found => Ok(found.map(|(map, _)| map)),
     }
 }
 
 async fn read_report(client: &Client, app: &ServarrApp, name: &str) -> Result<Report, String> {
-    let json = find_map(client, app, name)
+    let json = find_own_map(client, app, name)
         .await?
         .and_then(|map| map.data)
         .and_then(|mut data| data.remove("report.json"));
@@ -364,7 +380,8 @@ async fn write_report(
     Api::<ConfigMap>::namespaced(client.clone(), &namespace)
         .patch(
             name,
-            &PatchParams::apply(FIELD_MANAGER),
+            // A hand edit of the report must not block it. The caller checked the owner.
+            &PatchParams::apply(FIELD_MANAGER).force(),
             &Patch::Apply(&map),
         )
         .await
@@ -378,13 +395,20 @@ async fn write_report(
 async fn forget(client: &Client, app: &ServarrApp, now: &str) -> LoopStatus {
     remove_series(app);
     // Only an app that once reported has a condition, so other apps cost no API call.
-    if current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED).is_none() {
+    let Some(observed) = current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED) else {
         return LoopStatus::default();
+    };
+    if observed.reason == "CleanupFailed"
+        && observed.last_transition_time.parse::<Timestamp>().is_ok()
+        && is_destructive_poll_throttled(Some(observed), Some(CLEANUP_RETRY_SECONDS), now)
+    {
+        return previous(app);
     }
     let name = common::child_name(app, "download-loops");
     let result = match find_map(client, app, &name).await {
-        Ok(Some(_)) => write_report(client, app, &name, &Report::default()).await,
-        Ok(None) => Ok(()),
+        Ok(Some((_, true))) => write_report(client, app, &name, &Report::default()).await,
+        // A map of another owner holds nothing of this app.
+        Ok(_) => Ok(()),
         Err(e) => Err(e),
     };
     let Err(error) = result else {
