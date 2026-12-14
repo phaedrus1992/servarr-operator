@@ -15,6 +15,7 @@ Supported app types (Servarr v3):
 
 During its reconciliation loop, the operator creates a backup when the cron schedule fires.
 It runs the `Backup` command of the app (`/api/v3/command`, or `/api/v1/command` for Lidarr and Prowlarr), and waits up to 60 seconds for it.
+A backup that takes longer is reported as `pending`, and the app finishes it.
 It lists and prunes backups through the `system/backup` endpoints.
 Each backup and restore operation emits Kubernetes events and Prometheus metrics.
 
