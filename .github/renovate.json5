@@ -31,7 +31,7 @@
     'helmUpdateSubChartArchives',
     'npmDedupe',
   ],
-  prCreation: 'immediate',
+  prCreation: 'not-pending',
   prHourlyLimit: 0,
   rangeStrategy: 'bump',
   rebaseWhen: 'behind-base-branch',

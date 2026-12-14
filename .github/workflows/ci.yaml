@@ -1,12 +1,8 @@
 name: CI
 
-# `pull_request` runs the checks for a fork. `push` is limited to the base branches, so a
-# branch with a pull request runs them once. Do not add a path filter: a filtered run leaves
-# the required checks in "Expected".
 on:
   push:
-    branches: [main, 'release/**']
-  pull_request:
+    branches: ['**']
   workflow_dispatch:
 
 concurrency:
