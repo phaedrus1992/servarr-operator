@@ -191,7 +191,7 @@
     {
       groupName: 'Servarr App Images',
       groupSlug: 'servarr-images',
-      matchFileNames: ['image-defaults.toml', 'charts/servarr-operator/values.yaml'],
+      matchFileNames: ['image-defaults.toml', 'charts/servarr-operator/values.yaml', 'docs/installation.md'],
     },
 
     // Major isolation (most specific — placed LAST so it overrides the
@@ -232,7 +232,7 @@
     // branches while the image-defaults.toml half is allowed through.
     {
       description: 'Allow minor Servarr image bumps on release/* branches',
-      matchFileNames: ['image-defaults.toml', 'charts/servarr-operator/values.yaml'],
+      matchFileNames: ['image-defaults.toml', 'charts/servarr-operator/values.yaml', 'docs/installation.md'],
       matchBaseBranches: ['/^release\\//'],
       matchUpdateTypes: ['minor'],
       enabled: true,
@@ -287,6 +287,17 @@
       ],
       matchStrings: [
         '  (?<depName>[a-z-]+):\\n    repository:\\s*(?<packageName>[^\\n]+)\\n    tag:\\s*"(?<currentValue>[^"]+)"',
+      ],
+      datasourceTemplate: 'docker',
+    },
+    // The same images in the generated table of the install docs.
+    {
+      customType: 'regex',
+      managerFilePatterns: [
+        '/(^|/)docs\\/installation\\.md$/',
+      ],
+      matchStrings: [
+        '\\| (?<depName>[a-z-]+) \\| `(?<packageName>[^`]+)` \\| `(?<currentValue>[^`]+)` \\|',
       ],
       datasourceTemplate: 'docker',
     },
