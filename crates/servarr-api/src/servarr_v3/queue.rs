@@ -22,6 +22,10 @@ pub const QUEUE_STATES: &[&str] = &[
     "failedPending",
     "failed",
     "ignored",
+    // Lidarr names its failure states differently.
+    "downloadFailed",
+    "downloadFailedPending",
+    "importFailed",
     "other",
 ];
 
@@ -91,10 +95,8 @@ macro_rules! page_from {
     }};
 }
 
-fn incomplete(reason: &str) -> ApiError {
-    ApiError::OperationFailed {
-        message: format!("the queue snapshot is incomplete: {reason}"),
-    }
+fn incomplete(reason: &'static str) -> ApiError {
+    ApiError::IncompleteSnapshot(reason)
 }
 
 impl ServarrClient {
@@ -261,6 +263,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lidarr_failure_states_keep_their_names() {
+        let server = MockServer::start().await;
+        let records = json!([
+            record(1, "failed", "importFailed"),
+            record(2, "failed", "downloadFailed"),
+        ]);
+        mount_page(&server, "/api/v1/queue", 1, 2, records).await;
+
+        let counts = client(&server, AppKind::Lidarr)
+            .queue_counts()
+            .await
+            .expect("counts")
+            .expect("Lidarr has a queue");
+
+        assert_eq!(counts[&("importFailed", "failed")], 1);
+        assert_eq!(counts[&("downloadFailed", "failed")], 1);
+    }
+
+    #[tokio::test]
     async fn a_changed_total_is_an_error() {
         let server = MockServer::start().await;
         let route = "/api/v3/queue";
@@ -283,7 +304,7 @@ mod tests {
 
         let error = client(&server, AppKind::Radarr).queue_counts().await;
 
-        assert!(error.is_err_and(|e| e.to_string().contains("total changed")));
+        assert!(error.is_err_and(|e| e.log_summary().contains("total changed")));
     }
 
     #[tokio::test]

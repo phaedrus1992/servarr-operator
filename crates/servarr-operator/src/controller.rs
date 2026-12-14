@@ -158,8 +158,10 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
         )
         // A deleted app must not leave its metric series behind (#835).
         .for_each(|event| {
-            if let Ok(watcher::Event::Delete(ref app)) = event {
-                observation::remove_series(app);
+            match event {
+                Ok(watcher::Event::Delete(ref app)) => observation::remove_series(app),
+                Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
+                Ok(_) => {}
             }
             std::future::ready(())
         })

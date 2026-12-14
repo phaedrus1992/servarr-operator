@@ -17,7 +17,9 @@ use servarr_api::{
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 use tracing::warn;
 
-use super::health_throttle::{CorruptTimestampPolicy, is_health_poll_throttled};
+use super::health_throttle::{
+    CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
+};
 use super::transmission_access::TransmissionAccess;
 use crate::metrics::{
     API_OBSERVATION_LAST_SUCCESS, API_OBSERVATION_SUCCESS, QUEUE_ITEMS, TRANSMISSION_TORRENTS,
@@ -25,9 +27,12 @@ use crate::metrics::{
 
 /// A poll of a large queue reads many pages. This bounds how long one reconcile waits.
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The arr SDK client has no timeout of its own, so a silent app would stall a reconcile.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most source names that a condition message lists.
-const MAX_SOURCES: usize = 16;
+const MAX_SOURCES: usize = 12;
 
+const HEALTH_ERRORS: &str = "HealthErrors";
 const HEALTH: &str = "health";
 const QUEUE: &str = "queue";
 const TORRENTS: &str = "torrents";
@@ -112,16 +117,40 @@ impl Series {
     }
 }
 
+/// The app types that have a download queue.
+const QUEUE_APP_TYPES: &[&str] = &["sonarr", "radarr", "lidarr"];
+
+/// Drop the series that the current app type does not own.
+fn remove_foreign_series(app: &ServarrApp) {
+    let series = Series::of(app);
+    let (namespace, name) = (series.namespace.as_str(), series.app.as_str());
+    for app_type in QUEUE_APP_TYPES.iter().filter(|t| **t != series.app_type) {
+        remove_queue_series(namespace, name, app_type);
+    }
+    if app.spec.app != AppType::Transmission {
+        for (_, error) in TORRENT_ERRORS {
+            let _ = TRANSMISSION_TORRENTS.remove_label_values(&[namespace, name, error]);
+        }
+    }
+}
+
+fn remove_queue_series(namespace: &str, name: &str, app_type: &str) {
+    // Removal fails only for a series that does not exist, which is the wanted state.
+    for state in QUEUE_STATES {
+        for status in QUEUE_STATUSES {
+            let labels = [namespace, name, app_type, state, status];
+            let _ = QUEUE_ITEMS.remove_label_values(&labels);
+        }
+    }
+}
+
 /// Drop every series of an app that is deleted or no longer observed.
 pub(crate) fn remove_series(app: &ServarrApp) {
     let series = Series::of(app);
     let (namespace, name) = (series.namespace.as_str(), series.app.as_str());
-    // Removal fails only for a series that does not exist, which is the wanted state.
-    for state in QUEUE_STATES {
-        for status in QUEUE_STATUSES {
-            let labels = [namespace, name, series.app_type, state, status];
-            let _ = QUEUE_ITEMS.remove_label_values(&labels);
-        }
+    // A deleted app can have had any type before.
+    for app_type in QUEUE_APP_TYPES {
+        remove_queue_series(namespace, name, app_type);
     }
     for (_, error) in TORRENT_ERRORS {
         let _ = TRANSMISSION_TORRENTS.remove_label_values(&[namespace, name, error]);
@@ -162,11 +191,13 @@ async fn observe_arr(
     now: &str,
 ) -> Observation {
     let series = Series::of(app);
-    let health = api.health().await.map_err(|e| {
-        let summary = e.log_summary();
+    let health = match tokio::time::timeout(HEALTH_TIMEOUT, api.health()).await {
+        Ok(report) => report.map_err(|e| e.log_summary()),
+        Err(_) => Err("the health report read took too long".to_string()),
+    };
+    if let Err(ref summary) = health {
         warn!(app = %series.app, error = %summary, "health report read failed");
-        summary
-    });
+    }
     series.record(HEALTH, health.is_ok());
     let probe_failed = probe.is_some_and(|c| c.status == "False");
     let (health, warnings) = judge_health(health, probe_failed, now);
@@ -210,8 +241,11 @@ async fn observe_queue(api: &ServarrClient, series: &Series, now: &str) -> Optio
 
 /// A source is the class name of a health check. Anything else is not published.
 fn source_name(source: &str) -> &str {
-    let is_class_name =
-        (1..=64).contains(&source.len()) && source.bytes().all(|b| b.is_ascii_alphanumeric());
+    // Every arr health check is a class whose name ends in `Check`. Digits are refused, so
+    // that a key cannot pass.
+    let is_class_name = source.len() <= 64
+        && source.ends_with("Check")
+        && source.bytes().all(|b| b.is_ascii_alphabetic());
     if is_class_name { source } else { "other" }
 }
 
@@ -247,14 +281,21 @@ fn judge_health(
         return (None, Some(warnings));
     }
     let sources: BTreeSet<&str> = errors.iter().map(|e| source_name(&e.source)).collect();
-    let listed: Vec<&str> = sources.into_iter().take(MAX_SOURCES).collect();
+    let unlisted = sources.len().saturating_sub(MAX_SOURCES);
+    let mut listed = sources
+        .into_iter()
+        .take(MAX_SOURCES)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if unlisted > 0 {
+        listed = format!("{listed}, and {unlisted} more");
+    }
     let condition = Condition::fail(
         condition_types::APP_HEALTHY,
-        "HealthErrors",
+        HEALTH_ERRORS,
         TenantSafeMessage::new(format!(
-            "{} health error(s) from: {}. See the app UI for details.",
-            errors.len(),
-            listed.join(", ")
+            "{} health error(s) from: {listed}. See the app UI for details.",
+            errors.len()
         )),
         now,
     );
@@ -266,10 +307,15 @@ async fn observe_transmission(
     app: &ServarrApp,
     access: Option<&Result<TransmissionAccess, String>>,
 ) {
-    let Some(Ok(access)) = access else {
-        return;
-    };
     let series = Series::of(app);
+    let access = match access {
+        Some(Ok(access)) => access,
+        // The counts keep their last values, so say that they are old.
+        _ => {
+            series.record(TORRENTS, false);
+            return;
+        }
+    };
     let torrents = access.client.torrent_get(&["id", "error"], None).await;
     series.record(TORRENTS, torrents.is_ok());
     match torrents {
@@ -299,7 +345,17 @@ pub(super) async fn observe_app(
         remove_series(app);
         return Observation::default();
     };
+    remove_foreign_series(app);
     let existing = super::current_condition(app, condition_types::APP_HEALTHY);
+    // A health error can last for days, so it is throttled like a healthy result (#835).
+    if let Some(reported) = existing.filter(|c| c.reason == HEALTH_ERRORS)
+        && is_destructive_poll_throttled(Some(reported), check.interval_seconds, now)
+    {
+        return Observation {
+            health: Some(reported.clone()),
+            ..Observation::previous(app)
+        };
+    }
     if is_health_poll_throttled(
         existing,
         check.interval_seconds,
@@ -313,19 +369,50 @@ pub(super) async fn observe_app(
         return Observation::default();
     }
     if !has_health_report(&app.spec.app) {
+        remove_series(app);
         return Observation::default();
     }
     if app.spec.api_key_secret.is_none() {
+        remove_series(app);
         return missing_api_key(now);
     }
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     // A bad base URL or an unreadable key already has its condition from the probe.
     let Ok(base_url) = super::resolve_service_base_url(app, &ns, base_url_override) else {
-        return Observation::default();
+        return unreachable_app(app, probe, now);
     };
     match api_client(client, app, &base_url).await {
         Some(api) => observe_arr(app, &api, probe, now).await,
-        None => Observation::default(),
+        None => unreachable_app(app, probe, now),
+    }
+}
+
+/// No client could be made, so no source was read.
+fn unreachable_app(app: &ServarrApp, probe: Option<&Condition>, now: &str) -> Observation {
+    let series = Series::of(app);
+    series.record(HEALTH, false);
+    let probe_failed = probe.is_some_and(|c| c.status == "False");
+    let health = (!probe_failed).then(|| {
+        Condition::unknown(
+            condition_types::APP_HEALTHY,
+            "HealthReadFailed",
+            TenantSafeMessage::new("The operator cannot make an API client for this app"),
+            now,
+        )
+    });
+    let queue = (app.spec.app != AppType::Prowlarr).then(|| {
+        series.record(QUEUE, false);
+        Condition::unknown(
+            condition_types::QUEUE_OBSERVED,
+            "ClientUnavailable",
+            TenantSafeMessage::new("The operator cannot make an API client for this app"),
+            now,
+        )
+    });
+    Observation {
+        health,
+        queue,
+        ..Default::default()
     }
 }
 

@@ -158,3 +158,59 @@ async fn an_app_with_the_health_check_off_is_not_observed() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_failed_transmission_client_marks_the_torrent_counts_old() {
+    let transmission = app("noclient", AppType::Transmission);
+    let access: Result<TransmissionAccess, String> = Err("no client".into());
+
+    observe_transmission(&transmission, Some(&access)).await;
+
+    let success = API_OBSERVATION_SUCCESS.with_label_values(&["media", "noclient", TORRENTS]);
+    assert_eq!(success.get(), 0);
+}
+
+#[tokio::test]
+async fn an_unreadable_key_leaves_the_queue_unknown() {
+    let server = MockServer::start().await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let sonarr = app("nosecret", AppType::Sonarr);
+
+    let observation = observe_app(&client, &sonarr, Some(&server.uri()), None, None, "now").await;
+
+    assert_eq!(
+        observation.queue.expect("queue").reason,
+        "ClientUnavailable"
+    );
+}
+
+#[test]
+fn the_source_list_is_capped_and_refuses_key_shaped_names() {
+    let mut report: Vec<HealthCheckResult> = (b'A'..=b'P')
+        .map(|letter| {
+            entry(
+                "error",
+                &format!("{}Check", char::from(letter).to_string().repeat(50)),
+            )
+        })
+        .collect();
+    report.push(entry("error", "0123456789abcdef0123456789abCheck"));
+
+    let (condition, _) = judge_health(Ok(report), false, "now");
+
+    let message = condition.expect("condition").message;
+    assert!(message.contains("more"), "{message}");
+    assert!(message.len() <= 1024, "{}", message.len());
+    assert_eq!(source_name("0123456789abcdefCheck"), "other");
+}
+
+#[test]
+fn a_type_change_drops_the_series_of_the_old_type() {
+    let changed = app("retyped", AppType::Radarr);
+    let old = app("retyped", AppType::Sonarr);
+    Series::of(&old).publish_queue(&QueueCounts::from([(("imported", "completed"), 3)]));
+
+    remove_foreign_series(&changed);
+
+    assert_eq!(queue_gauge("retyped", "imported", "completed"), 0);
+}
