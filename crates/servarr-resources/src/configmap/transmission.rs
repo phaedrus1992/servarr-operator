@@ -10,9 +10,8 @@ use crate::common;
 
 /// Default Transmission settings written by the init container.
 ///
-/// The RPC IP whitelist is off. A whitelisted client is exempt from the RPC credentials,
-/// so leaving it on would exempt localhost and the LAN from authentication. A user can
-/// enable it through `settings`.
+/// The image's init script sets `rpc-whitelist-enabled` after this file applies. It turns
+/// the whitelist off unless the `WHITELIST` environment variable is set (#891).
 fn default_transmission_settings() -> String {
     #[expect(
         clippy::unwrap_used,

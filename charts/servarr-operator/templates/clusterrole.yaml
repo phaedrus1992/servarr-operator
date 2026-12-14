@@ -65,6 +65,10 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "tcproutes"]
     verbs: ["create", "patch"]
+  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["tcproutes"]
+    verbs: ["list"]
   # cert-manager Certificates: SSA create/patch
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
