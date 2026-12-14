@@ -2598,11 +2598,9 @@ async fn maybe_run_backup(
             )
             .await;
 
-            // A backup that still runs can be a partial file, so nothing is deleted then.
             let retention = backup_spec.retention_count;
-            if result == "success" {
-                backup_prune::prune_backups(&api_client, retention, &app_name, app_type).await;
-            }
+            let keep = backup_prune::keep_count(retention, result == "success");
+            backup_prune::prune_backups(&api_client, keep, &app_name, app_type).await;
 
             Some(servarr_crds::BackupStatus {
                 last_backup_time: Some(chrono_now()),
