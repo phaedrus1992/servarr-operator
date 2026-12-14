@@ -8551,6 +8551,86 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// A Prowlarr application with no id must fail Transient, never delete by id 0.
+    /// A delete of id 0 that 404s would classify as Terminal and release the
+    /// finalizer, leaving the real registration in Prowlarr.
+    #[tokio::test]
+    async fn cleanup_prowlarr_registration_without_id_is_transient() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+
+        let sonarr = make_test_app("my-sonarr", "test", AppType::Sonarr);
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": { "name": "my-prowlarr", "namespace": "test",
+                                  "uid": "prowl-uid", "resourceVersion": "1" },
+                    "spec": {
+                        "app": "Prowlarr",
+                        "apiKeySecret": "my-prowlarr-api-key",
+                        "prowlarrSync": { "enabled": true }
+                    }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/my-prowlarr-api-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "my-prowlarr-api-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr has the Sonarr app registered, but with no id.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "name": "Sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "sonarr-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+        // No DELETE mock is mounted. If the code deletes by id 0, wiremock answers
+        // 404, which classifies as Terminal, and the assertion below fails.
+
+        let obj_ref = sonarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = cleanup_prowlarr_registration(
+            &client,
+            &sonarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
     // ---- cleanup_seerr_registration ----
 
     #[tokio::test]

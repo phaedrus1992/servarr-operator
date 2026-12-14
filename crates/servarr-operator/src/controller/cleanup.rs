@@ -103,16 +103,25 @@ pub(super) async fn cleanup_prowlarr_registration_body(
             .iter()
             .any(|f| f.name == "baseUrl" && f.value.as_str() == Some(&app_url))
     }) {
+        let Some(id) = registered.id else {
+            // Deleting id 0 would address the wrong application, and the 404 that
+            // follows classifies as Terminal, which would release the finalizer and
+            // leave the real registration behind. Fail Transient instead.
+            return Err(cleanup_err_new(
+                format!("the Prowlarr application for {app_url} has no id",),
+                "failed to remove the Prowlarr registration",
+            ));
+        };
         info!(
             app = %app.name_any(),
-            prowlarr_app_id = registered.id,
+            prowlarr_app_id = id,
             "removing app from Prowlarr on deletion"
         );
         prowlarr_client
-            .delete_application(registered.id)
+            .delete_application(id)
             .await
             .cleanup_map_err(
-                &format!("failed to delete Prowlarr application {}", registered.id),
+                &format!("failed to delete Prowlarr application {id}"),
                 |e| e.log_summary(),
             )?;
 

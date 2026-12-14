@@ -102,7 +102,7 @@ pub(super) async fn sync_prowlarr_apps(
         };
 
         let new_app = servarr_api::prowlarr::ProwlarrApp {
-            id: 0,
+            id: None,
             name: app.name.clone(),
             sync_level: "fullSync".into(),
             implementation: implementation.into(),
@@ -123,20 +123,30 @@ pub(super) async fn sync_prowlarr_apps(
         if let Some(existing_app) = existing_by_url.get(&app.base_url()) {
             // Update if name changed
             if existing_app.name != app.name {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "updating Prowlarr application");
-                let mut updated = new_app;
-                updated.id = existing_app.id;
-                if let Err(e) = prowlarr_client
-                    .update_application(existing_app.id, &updated)
-                    .await
-                {
-                    let summary = e.log_summary();
-                    warn!(
-                        app = %app.name,
-                        error = %summary,
-                        "failed to update Prowlarr application"
-                    );
-                    failed.push(format!("{} {}: {summary}", app.app_type, app.name));
+                match existing_app.id {
+                    Some(id) => {
+                        info!(prowlarr = %prowlarr_name, app = %app.name, "updating Prowlarr application");
+                        let mut updated = new_app;
+                        updated.id = Some(id);
+                        if let Err(e) = prowlarr_client.update_application(id, &updated).await {
+                            let summary = e.log_summary();
+                            warn!(
+                                app = %app.name,
+                                error = %summary,
+                                "failed to update Prowlarr application"
+                            );
+                            failed.push(format!("{} {}: {summary}", app.app_type, app.name));
+                        }
+                    }
+                    None => {
+                        // Prowlarr returned no id, so there is no endpoint to update.
+                        // Record it instead of PUTting to id 0.
+                        warn!(prowlarr = %prowlarr_name, app = %app.name, "Prowlarr application has no id, cannot update");
+                        failed.push(format!(
+                            "{} {}: Prowlarr returned no id for the existing registration",
+                            app.app_type, app.name
+                        ));
+                    }
                 }
             }
         } else {
@@ -161,13 +171,30 @@ pub(super) async fn sync_prowlarr_apps(
                 .and_then(|f| f.value.as_str())
                 .unwrap_or("");
             if !url.is_empty() && !synced_urls.contains(url) {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "removing stale application from Prowlarr");
-                cross_app::record_failure(
-                    &mut failed,
-                    "remove",
-                    &app.name,
-                    prowlarr_client.delete_application(app.id).await.err(),
-                );
+                match app.id {
+                    Some(id) => {
+                        info!(prowlarr = %prowlarr_name, app = %app.name, "removing stale application from Prowlarr");
+                        cross_app::record_failure(
+                            &mut failed,
+                            "remove",
+                            &app.name,
+                            prowlarr_client.delete_application(id).await.err(),
+                        );
+                    }
+                    None => {
+                        // No id means no endpoint to delete. Record it so the operator
+                        // sees the stale registration instead of it vanishing silently.
+                        warn!(prowlarr = %prowlarr_name, app = %app.name, "stale Prowlarr application has no id, cannot remove");
+                        cross_app::record_failure(
+                            &mut failed,
+                            "remove",
+                            &app.name,
+                            Some(servarr_api::ApiError::OperationFailed {
+                                message: "Prowlarr returned no id for the registration".into(),
+                            }),
+                        );
+                    }
+                }
             }
         }
     }
