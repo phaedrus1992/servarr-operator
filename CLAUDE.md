@@ -16,9 +16,11 @@ number in `Cargo.toml` / `Cargo.lock` is off-limits for direct edits.
 The generic Keep a Changelog guidance to omit dependency bumps does **not** apply to the default
 application images in `image-defaults.toml`. Those pins are what users actually run, so every bump
 is recorded — but not folded into the generic `Changed` bullets. Instead, every version entry that
-touched `image-defaults.toml` gets its own `### Image Updates` subsection, positioned after
-`Changed` and before `Fixed`. **Omit the whole section entirely on a version with no image
-changes** — don't emit an empty header.
+touched `image-defaults.toml` gets its own `### Image Updates` subsection. It is the **first**
+subsection of the version: put it after the version's prose summary (if there is one) and before
+every Keep a Changelog section (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`).
+**Omit the whole section entirely on a version with no image changes** — don't emit an empty
+header.
 
 **Per-entry format**, one line per app:
 
