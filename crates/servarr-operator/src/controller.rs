@@ -2967,10 +2967,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
             Ok(k) => k,
             Err(e) => {
                 warn!(app = %app.name_any(), error = %e.log_summary(), "skipping app: failed to read API key");
-                unreadable.push((
-                    app.spec.app.clone(),
-                    servarr_resources::common::service_name(app),
-                ));
+                unreadable.push((app.spec.app.clone(), app.name_any()));
                 continue;
             }
         };
@@ -3638,7 +3635,7 @@ async fn sync_maintainerr_servers(
             ))
         })?;
 
-    let mut failures = 0;
+    // One entry per failure, so the condition names each of them.
     let mut failed_apps: Vec<String> = Vec::new();
 
     // Read Plex token if configured
@@ -3669,7 +3666,7 @@ async fn sync_maintainerr_servers(
                     error = %kube_err_summary(&e),
                     "failed to read Plex token secret due to Kubernetes API error"
                 );
-                failures += 1;
+                failed_apps.push("plex token: cannot read the Secret".to_string());
             }
             // Non-Kube errors (missing key in secret, invalid UTF-8) are a data/config
             // problem, not an infra failure — retrying won't fix a missing key.
@@ -3686,7 +3683,16 @@ async fn sync_maintainerr_servers(
     }
 
     // Discover apps in the target namespace (excludes Plex since it uses plex.tv auth, not api_key_secret)
-    let discovered = discover_namespace_apps(client, target_ns).await?;
+    let Discovery {
+        apps: discovered,
+        unreadable,
+    } = discover_apps(client, target_ns).await?;
+    failed_apps.extend(
+        unreadable
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, AppType::Lidarr))
+            .map(|(kind, name)| format!("{kind} {name}: cannot read the API key Secret")),
+    );
 
     let mut sonarr_count = 0;
     let mut radarr_count = 0;
@@ -3705,7 +3711,7 @@ async fn sync_maintainerr_servers(
             Err(e) => {
                 warn!(maintainerr = %maintainerr_name, error = %kube_err_summary(&e),
                     "failed to list apps in target namespace; Plex will not be configured");
-                failures += 1;
+                failed_apps.push("plex: cannot list the apps of the target namespace".to_string());
                 None
             }
         }
@@ -3757,7 +3763,6 @@ async fn sync_maintainerr_servers(
                     let error_summary = e.log_summary();
                     warn!(maintainerr = %maintainerr_name, sonarr = %app.name, error = %error_summary,
                         "failed to sync Sonarr to Maintainerr");
-                    failures += 1;
                     failed_apps.push(format!("sonarr {}: {error_summary}", app.name));
                 } else {
                     sonarr_count += 1;
@@ -3775,7 +3780,6 @@ async fn sync_maintainerr_servers(
                     let error_summary = e.log_summary();
                     warn!(maintainerr = %maintainerr_name, radarr = %app.name, error = %error_summary,
                         "failed to sync Radarr to Maintainerr");
-                    failures += 1;
                     failed_apps.push(format!("radarr {}: {error_summary}", app.name));
                 } else {
                     radarr_count += 1;
@@ -3792,7 +3796,7 @@ async fn sync_maintainerr_servers(
                         let error_summary = e.log_summary();
                         warn!(maintainerr = %maintainerr_name, seerr = %app.name, error = %error_summary,
                             "failed to sync Seerr to Maintainerr");
-                        failures += 1;
+                        failed_apps.push(format!("seerr {}: {error_summary}", app.name));
                     }
                 }
             }
@@ -3807,7 +3811,7 @@ async fn sync_maintainerr_servers(
                         let error_summary = e.log_summary();
                         warn!(maintainerr = %maintainerr_name, tautulli = %app.name, error = %error_summary,
                             "failed to sync Tautulli to Maintainerr");
-                        failures += 1;
+                        failed_apps.push(format!("tautulli {}: {error_summary}", app.name));
                     }
                 }
             }
@@ -3832,7 +3836,7 @@ async fn sync_maintainerr_servers(
                 Err(e) => {
                     warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %e,
                         "failed to load app defaults for Plex");
-                    failures += 1;
+                    failed_apps.push(format!("plex {plex_name}: cannot load the app defaults"));
                     (servarr_crds::ServiceSpec::default(), true)
                 }
             };
@@ -3848,11 +3852,11 @@ async fn sync_maintainerr_servers(
                 let error_summary = e.log_summary();
                 warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %error_summary,
                     "failed to set Plex token in Maintainerr");
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name} token: {error_summary}"));
             } else if let Err(e) = maintainerr_client.set_plex(&plex_host, plex_port).await {
                 warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %e.log_summary(),
                     "failed to set Plex hostname/port in Maintainerr");
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name} address: {}", e.log_summary()));
             } else {
                 plex_configured = true;
             }
@@ -3862,11 +3866,12 @@ async fn sync_maintainerr_servers(
             // Don't double-count: a defaults-load failure already incremented `failures`
             // and is the root cause of these empty ports.
             if !plex_defaults_failed {
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name}: the Service has no ports"));
             }
         }
     }
 
+    let failures = u32::try_from(failed_apps.len()).unwrap_or(u32::MAX);
     info!(maintainerr = %maintainerr_name, sonarr_count, radarr_count,
         seerr_configured, tautulli_configured, plex_configured, failures,
         "Maintainerr sync complete");
@@ -8466,6 +8471,36 @@ mod tests {
         let result =
             sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
         assert!(result.is_ok(), "expected Ok, got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn sync_maintainerr_names_an_app_whose_key_cannot_be_read() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let m_server = MockServer::start().await;
+
+        let maintainerr = maintainerr_app_with_plex_sync(None);
+        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
+        // The secret of this Seerr app does not exist.
+        let seerr = json!([{
+            "apiVersion": "servarr.dev/v1alpha1",
+            "kind": "ServarrApp",
+            "metadata": { "name": "my-seerr", "namespace": "test" },
+            "spec": { "app": "Seerr", "apiKeySecret": "gone", "serviceName": "requests" }
+        }]);
+        mount_servarrapps_list(&mock_server, seerr).await;
+        mount_maintainerr_list_mocks(&m_server).await;
+
+        let message =
+            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri()))
+                .await
+                .expect_err("an unreadable app is a failed sync")
+                .to_string();
+
+        assert!(
+            message.contains("seerr my-seerr: cannot read the API key Secret"),
+            "{message}"
+        );
     }
 
     #[tokio::test]
