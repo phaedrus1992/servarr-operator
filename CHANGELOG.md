@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
 - Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
@@ -53,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Keys in `appConfig.transmission.settings` now replace only the operator default with the same name. Before, a `transmission` block dropped all the defaults. An app with its own `settings` now also gets the other defaults at each start (#888).
+- The values in `appConfig.transmission.settings` now have effect. The Transmission image replaced some of them at each pod start. Check your `rpc-whitelist` and `rpc-host-whitelist-enabled` values before you upgrade, because they can now refuse the operator and your other apps (#917).
+- `appConfig.transmission.peerPort` now sets the peer port of the daemon. Before, it changed only the Kubernetes ports.
+- `AdminCredentialsConfigured` no longer reports success when Transmission does not ask for credentials (#942).
 - A child app that the API server refuses no longer stops the whole `MediaStack`. The stack applies the other apps and names the refused ones in the new `ChildrenApplied` condition (#931).
 - Prowlarr and Seerr sync no longer removes a registration when the operator cannot read one of the apps. The sync now names each app that fails (#926).
 - Calls to Sonarr, Radarr, Lidarr, Prowlarr, and Seerr now have a timeout. An error now states a timeout, a failed connection, or a bad response, not `status: 0` (#928).

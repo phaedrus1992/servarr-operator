@@ -45,6 +45,7 @@ mod observation;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
+mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
@@ -1280,6 +1281,14 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
+    let rpc_auth_condition =
+        match resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()) {
+            Ok(url) => rpc_auth::check(&app, &url, &recorder, &obj_ref, &chrono_now()).await,
+            Err(e) => {
+                warn!(%name, error = %e, "cannot build the URL for the RPC authentication check");
+                None
+            }
+        };
 
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
@@ -1303,6 +1312,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             cleanuparr_sync: cleanuparr_sync_condition,
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
+            rpc_auth: rpc_auth_condition,
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
@@ -1518,19 +1528,8 @@ async fn sync_admin_credentials(
     let ac = app.spec.admin_credentials.as_ref()?;
     let now = chrono_now();
 
-    // #517: `apiHealthCheck.intervalSeconds` documents that it bounds Transmission RPC load,
-    // but this function's `session_set_auth` handshake runs unconditionally on every reconcile
-    // regardless of the interval. That's deliberate, not the oversight #517 first assumed:
-    // gating it on a status-condition timestamp is unsafe here specifically. The LSIO base
-    // image's init script resets `rpc-authentication-required` to false on every container
-    // start (see the checksum-annotation comment above in `reconcile`), and this RPC is the
-    // *only* code path that re-enables it. A reconcile fires on that same pod-restart event,
-    // but if `ADMIN_CREDENTIALS_CONFIGURED` still looks "fresh" from before the restart (well
-    // within `intervalSeconds`), a time-based throttle would skip re-enabling auth and leave
-    // Transmission's RPC endpoint unauthenticated for up to the rest of the window -- the
-    // condition timestamp has no way to know the app underneath it just restarted. Documented
-    // as the accepted trade-off (see docs/configuration.md); do not add a throttle here without
-    // also solving that detection problem (e.g. keying off Pod/Deployment restart time).
+    // #517: the Transmission check runs on each reconcile. A time limit on it would hide a
+    // pod restart that brought the daemon back without authentication.
 
     let username = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "username").await
     {
@@ -1623,40 +1622,7 @@ async fn sync_admin_credentials(
             }
         }
         AppType::Transmission => {
-            // Try to enable auth without credentials first (Transmission starts with auth
-            // disabled when LSIO's env var mechanism doesn't fire).  If we get 401,
-            // auth is already enabled (e.g., by LSIO or a previous reconcile) and our
-            // credentials should already be correct; confirm by fetching session info.
-            info!(app = %app.name_any(), url = %base_url, "admin-credentials: syncing Transmission RPC auth");
-            match servarr_api::TransmissionClient::new(&base_url, None) {
-                Ok(c_no_auth) => match c_no_auth.session_set_auth(&username, &password).await {
-                    Ok(()) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission session-set succeeded (auth now enabled)");
-                        Ok(())
-                    }
-                    Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission auth already enabled, verifying credentials");
-                        match transmission_verify_client(
-                            transmission_access,
-                            &base_url,
-                            &username,
-                            &password,
-                        ) {
-                            Ok(c_auth) => c_auth
-                                .session_get()
-                                .await
-                                .map(|_| ())
-                                .map_err(|e| e.log_summary()),
-                            Err(e) => Err(e.log_summary()),
-                        }
-                    }
-                    Err(e) => {
-                        warn!(app = %app.name_any(), error = %e.log_summary(), "admin-credentials: Transmission session-set failed");
-                        Err(e.log_summary())
-                    }
-                },
-                Err(e) => Err(e.log_summary()),
-            }
+            rpc_auth::verify_credentials(transmission_access, &base_url, &username, &password).await
         }
         AppType::Jellyfin => match servarr_api::JellyfinClient::new(&base_url) {
             Ok(c) => c
@@ -2204,6 +2170,7 @@ struct StatusConditions {
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
     config_storage: Option<Condition>,
+    rpc_auth: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2270,6 +2237,7 @@ async fn update_status(
         download_loops,
         health_warnings,
         config_storage: config_storage_condition,
+        rpc_auth,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2364,6 +2332,7 @@ async fn update_status(
     // only when its reconcile sub-step ran (API health, update check, admin
     // creds, cross-app sync, restore). (#15)
     for cond in [
+        rpc_auth,
         health_condition,
         update_condition,
         admin_creds_condition,
@@ -5752,7 +5721,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/transmission/rpc"))
             .and(body_partial_json(
-                serde_json::json!({"method": "session-set"}),
+                serde_json::json!({"method": "session-get"}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": "success",
@@ -5781,9 +5750,8 @@ mod tests {
             .await
             .expect("sync must always attempt, never return None for a throttle skip");
         assert_eq!(
-            cond.status, "True",
-            "sync must succeed against the mock RPC endpoint, proving it was NOT throttled \
-             by the fresh existing condition"
+            cond.status, "False",
+            "the mock asks for no credentials, so the fresh condition must not be kept"
         );
         mock_server.verify().await;
     }
@@ -6634,6 +6602,7 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -6720,6 +6689,7 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -9870,7 +9840,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_admin_credentials_transmission_success() {
+    async fn sync_admin_credentials_transmission_fails_when_no_credentials_are_asked() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -9895,7 +9865,11 @@ mod tests {
             .and(path("/transmission/rpc"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "result": "success",
-                "arguments": {}
+                "arguments": {
+                    "version": "4.0.0", "rpc-version": 17,
+                    "rpc-version-minimum": 1, "download-dir": "/downloads",
+                    "config-dir": "/config"
+                }
             })))
             .mount(&mock_server)
             .await;
@@ -9904,7 +9878,8 @@ mod tests {
         let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
 
         let cond = result.expect("expected Some(Condition)");
-        assert_eq!(cond.status, "True", "expected True but got {}", cond.status);
+        assert_eq!(cond.status, "False", "{}", cond.message);
+        assert!(cond.message.contains("does not ask"), "{}", cond.message);
     }
 
     #[tokio::test]
@@ -9929,7 +9904,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // Unauthenticated attempt (session-set) gets 401; must not also match the
+        // The request without credentials gets 401; must not also match the
         // authenticated retry below, since wiremock picks the first matching mock.
         Mock::given(method("POST"))
             .and(path("/transmission/rpc"))
