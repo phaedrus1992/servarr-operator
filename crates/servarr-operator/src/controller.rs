@@ -1012,26 +1012,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
     let health_condition = observation.health.or(health_condition);
-    let loops = download_loops::check_download_loops(
-        client,
-        &app,
-        resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()),
-        k8s_openapi::jiff::Timestamp::now(),
-    )
-    .await;
-    if let Some(note) = &loops.announcement {
-        publish_event(
-            &recorder,
-            &obj_ref,
-            TenantEvent {
-                type_: EventType::Warning,
-                reason: "DownloadLoopDetected",
-                note: TenantSafeMessage::new(note),
-                action: "CheckDownloadLoops",
-            },
-        )
-        .await;
-    }
+    let base_url = resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref());
+    let loop_conditions =
+        download_loops::check_and_announce(client, &app, base_url, &recorder, &obj_ref).await;
 
     // Admin credential sync via live API or env-var injection (Sonarr, Radarr, Lidarr,
     // Prowlarr, SABnzbd, Transmission, Jellyfin, Tautulli, Seerr, Bazarr). Not Cleanuparr,
@@ -1308,7 +1291,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
-            download_loops: loops.conditions,
+            download_loops: loop_conditions,
             health_warnings: observation.warnings,
             config_storage: config_storage_condition,
         },

@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::ConfigMap;
+use k8s_openapi::api::core::v1::{ConfigMap, ObjectReference};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 use kube::api::{Api, ListParams, Patch, PatchParams};
+use kube::runtime::events::{EventType, Recorder};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use servarr_api::{ServarrClient, TenantSafeMessage};
@@ -20,7 +21,7 @@ use tracing::warn;
 
 use super::health_throttle::is_destructive_poll_throttled;
 use super::loop_analysis::{LoopEntry, LoopKind, find_loops};
-use super::{FIELD_MANAGER, kube_err_public_summary};
+use super::{FIELD_MANAGER, TenantEvent, kube_err_public_summary, publish_event};
 use crate::metrics::{API_OBSERVATION_LAST_SUCCESS, API_OBSERVATION_SUCCESS, LOOPING_ITEMS};
 
 /// A long window is many pages. This bounds how long one reconcile waits.
@@ -56,6 +57,27 @@ struct Report {
     entries: Vec<LoopEntry>,
     /// Every looping item, so that an item is announced once.
     active_ids: Vec<i32>,
+}
+
+/// Check one app, publish the Event for new loops, and return the status conditions.
+pub(super) async fn check_and_announce(
+    client: &Client,
+    app: &ServarrApp,
+    base_url: Result<String, String>,
+    recorder: &Recorder,
+    obj_ref: &ObjectReference,
+) -> Vec<Condition> {
+    let status = check_download_loops(client, app, base_url, Timestamp::now()).await;
+    if let Some(note) = status.announcement {
+        let event = TenantEvent {
+            type_: EventType::Warning,
+            reason: "DownloadLoopDetected",
+            note: TenantSafeMessage::new(note),
+            action: "CheckDownloadLoops",
+        };
+        publish_event(recorder, obj_ref, event).await;
+    }
+    status.conditions
 }
 
 /// Check one app. The arr client is made only when a read is due.
