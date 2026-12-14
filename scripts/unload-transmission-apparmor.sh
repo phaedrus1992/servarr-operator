@@ -13,10 +13,19 @@ set -euo pipefail
 APPARMOR_DIR="${APPARMOR_DIR:-/sys/kernel/security/apparmor}"
 SUDO="${SUDO-sudo}"
 
+# Run a command through SUDO. An empty SUDO runs it directly.
+as_root() {
+  if [[ -n "$SUDO" ]]; then
+    "$SUDO" "$@"
+  else
+    "$@"
+  fi
+}
+
 # Print the names of the loaded transmission profiles. The list is readable by root only.
 loaded_profiles() {
   local all
-  all=$($SUDO cat "$APPARMOR_DIR/profiles")
+  all=$(as_root cat "$APPARMOR_DIR/profiles")
   printf '%s\n' "$all" | sed -n '/transmission/s/ (.*)$//p'
 }
 
@@ -38,7 +47,7 @@ main() {
   fi
   while IFS= read -r name; do
     echo "unloading AppArmor profile ${name}"
-    printf '%s' "$name" | $SUDO tee "$APPARMOR_DIR/.remove" >/dev/null
+    printf '%s' "$name" | as_root tee "$APPARMOR_DIR/.remove" >/dev/null
   done <<<"$names"
   names=$(loaded_profiles)
   if [[ -n "$names" ]]; then
