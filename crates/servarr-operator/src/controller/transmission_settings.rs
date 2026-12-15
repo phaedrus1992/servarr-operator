@@ -17,25 +17,59 @@ use super::{TenantEvent, TransmissionAccess, publish_event};
 const MAX_NAMED_KEYS: usize = 10;
 
 /// Two values are the same when they are equal, or when both are numbers of equal value.
+/// Integers compare exactly, because an `f64` cannot tell two large integers apart.
 /// The daemon can report `100` as `100.0`.
 fn same_value(wanted: &Value, live: &Value) -> bool {
-    match (wanted.as_f64(), live.as_f64()) {
-        (Some(w), Some(l)) if wanted.is_number() && live.is_number() => (w - l).abs() < 1e-9,
+    match (wanted, live) {
+        (Value::Number(w), Value::Number(l)) => {
+            if let (Some(a), Some(b)) = (w.as_i64(), l.as_i64()) {
+                return a == b;
+            }
+            if let (Some(a), Some(b)) = (w.as_u64(), l.as_u64()) {
+                return a == b;
+            }
+            matches!((w.as_f64(), l.as_f64()), (Some(a), Some(b)) if (a - b).abs() < 1e-9)
+        }
         _ => wanted == live,
     }
 }
 
-/// The keys of `wanted` that the daemon reports with another value, in key order.
-///
-/// A key that the daemon does not report cannot be checked, so it is not listed.
-fn differing_keys(wanted: &Map<String, Value>, live: &Map<String, Value>) -> Vec<String> {
-    let mut keys: Vec<String> = wanted
+/// The keys of `wanted` that the daemon reports with another value, and the keys that it does
+/// not report. Both lists are in key order.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Comparison {
+    differing: Vec<String>,
+    /// A key that `session-get` does not return, such as `rpc-password`. It cannot be checked.
+    unverified: Vec<String>,
+}
+
+fn compare(wanted: &Map<String, Value>, live: &Map<String, Value>) -> Comparison {
+    let mut result = Comparison::default();
+    for (key, value) in wanted {
+        match live.get(key) {
+            Some(l) if same_value(value, l) => {}
+            Some(_) => result.differing.push(key.clone()),
+            None => result.unverified.push(key.clone()),
+        }
+    }
+    result.differing.sort();
+    result.unverified.sort();
+    result
+}
+
+/// The keys as one text. The Events API refuses a note of more than 1024 characters, so a
+/// long list is cut and counted.
+fn named_keys(keys: &[String]) -> String {
+    let named = keys
         .iter()
-        .filter(|(key, value)| live.get(*key).is_some_and(|l| !same_value(value, l)))
-        .map(|(key, _)| key.clone())
-        .collect();
-    keys.sort();
-    keys
+        .take(MAX_NAMED_KEYS)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match keys.len().saturating_sub(MAX_NAMED_KEYS) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }
 
 fn condition(
@@ -56,40 +90,37 @@ fn condition(
             );
         }
     };
-    let differing = differing_keys(wanted, &live);
-    if differing.is_empty() {
-        return Condition::ok(
+    let found = compare(wanted, &live);
+    if !found.differing.is_empty() {
+        return Condition::fail(
             kind,
-            "SettingsApplied",
-            TenantSafeMessage::new("Transmission holds the settings of the ServarrApp"),
+            "SettingsDiffer",
+            TenantSafeMessage::new(format!(
+                "Transmission runs with other values for: {}. Read the transmission-auth lines \
+                 of the pod log, then delete the pod",
+                named_keys(&found.differing)
+            )),
             now,
         );
     }
-    let named: Vec<&str> = differing
-        .iter()
-        .take(MAX_NAMED_KEYS)
-        .map(String::as_str)
-        .collect();
-    let more = differing.len().saturating_sub(MAX_NAMED_KEYS);
-    let tail = if more > 0 {
-        format!(" and {more} more")
+    let message = if found.unverified.is_empty() {
+        "Transmission holds the settings of the ServarrApp".to_string()
     } else {
-        String::new()
+        format!(
+            "Transmission holds the settings that it reports. It does not report: {}",
+            named_keys(&found.unverified)
+        )
     };
-    Condition::fail(
+    Condition::ok(
         kind,
-        "SettingsDiffer",
-        TenantSafeMessage::new(format!(
-            "Transmission runs with other values for: {}{tail}. Read the transmission-auth lines \
-             of the pod log, then delete the pod",
-            named.join(", ")
-        )),
+        "SettingsApplied",
+        TenantSafeMessage::new(message),
         now,
     )
 }
 
-/// `None` when the app is not Transmission, the CR holds no settings, or the operator has no
-/// access to the daemon.
+/// `None` when the app is not Transmission, the CR holds no settings, or the health check is
+/// off, so that the operator has no access to the daemon.
 pub(super) async fn check(
     app: &ServarrApp,
     access: Option<&Result<TransmissionAccess, String>>,
@@ -108,7 +139,14 @@ pub(super) async fn check(
         Ok(access) => access.client.session_settings().await,
         Err(cause) => {
             warn!(app = %app.name_any(), %cause, "no access to read the Transmission settings");
-            return None;
+            return Some(Condition::unknown(
+                condition_types::TRANSMISSION_SETTINGS_APPLIED,
+                "NoAccess",
+                TenantSafeMessage::new(
+                    "The operator has no access to read the settings of the daemon",
+                ),
+                now,
+            ));
         }
     };
     let condition = condition(&wanted, live, now);
@@ -143,14 +181,29 @@ mod tests {
         let wanted = map(json!({ "speed-limit-down": 100, "download-dir": "/data", "a": true }));
         let live = map(json!({ "speed-limit-down": 900, "download-dir": "/data", "a": false }));
 
-        assert_eq!(differing_keys(&wanted, &live), ["a", "speed-limit-down"]);
+        assert_eq!(compare(&wanted, &live).differing, ["a", "speed-limit-down"]);
     }
 
     #[test]
-    fn a_key_that_the_daemon_does_not_report_is_not_listed() {
+    fn a_key_that_the_daemon_does_not_report_is_unverified() {
         let wanted = map(json!({ "rpc-password": "x" }));
 
-        assert!(differing_keys(&wanted, &map(json!({}))).is_empty());
+        let found = compare(&wanted, &map(json!({})));
+
+        assert!(found.differing.is_empty());
+        assert_eq!(found.unverified, ["rpc-password"]);
+    }
+
+    #[test]
+    fn the_message_of_a_true_condition_names_the_unverified_keys() {
+        let wanted = map(json!({ "rpc-password": "x", "speed-limit-down": 100 }));
+        let live = map(json!({ "speed-limit-down": 100 }));
+
+        let found = condition(&wanted, Ok(live), "now");
+
+        assert_eq!(found.status, "True");
+        assert!(found.message.contains("rpc-password"));
+        assert!(!found.message.contains("speed-limit-down"));
     }
 
     #[test]
@@ -158,7 +211,16 @@ mod tests {
         let wanted = map(json!({ "ratio-limit": 2, "speed-limit-up": 50 }));
         let live = map(json!({ "ratio-limit": 2.0, "speed-limit-up": 50.5 }));
 
-        assert_eq!(differing_keys(&wanted, &live), ["speed-limit-up"]);
+        assert_eq!(compare(&wanted, &live).differing, ["speed-limit-up"]);
+    }
+
+    #[test]
+    fn two_large_integers_are_different_values() {
+        let near = json!(9_007_199_254_740_993_i64);
+        let other = json!(9_007_199_254_740_992_i64);
+
+        assert!(!same_value(&near, &other));
+        assert!(same_value(&near, &near));
     }
 
     #[test]
@@ -261,5 +323,85 @@ mod tests {
         let found = check_against(json!({ "speed-limit-down": 100 })).await;
 
         assert_eq!(found.map(|c| c.status), Some("True".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_the_operator_cannot_reach_gives_an_unknown_condition() {
+        let server = wiremock::MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let mut app = super::super::tests::make_test_app("tr", "test", AppType::Transmission);
+        app.spec.app_config = Some(servarr_crds::AppConfig::Transmission(
+            servarr_crds::TransmissionConfig {
+                settings: json!({ "speed-limit-down": 100 }),
+                peer_port: None,
+                auth: None,
+            },
+        ));
+        let recorder = super::super::tests::make_recorder(&client);
+        let obj_ref = kube::Resource::object_ref(&app, &());
+        let denied = Err("secret read denied".to_string());
+
+        let found = check(&app, Some(&denied), &recorder, &obj_ref, "now").await;
+
+        assert_eq!(
+            found.map(|c| (c.status, c.reason)),
+            Some(("Unknown".to_string(), "NoAccess".to_string()))
+        );
+    }
+
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn arb_value() -> impl Strategy<Value = Value> {
+            prop_oneof![
+                any::<i64>().prop_map(|n| json!(n)),
+                any::<bool>().prop_map(|b| json!(b)),
+                "[a-z]{0,6}".prop_map(|text| json!(text)),
+            ]
+        }
+
+        fn arb_map() -> impl Strategy<Value = Map<String, Value>> {
+            prop::collection::btree_map("[a-z-]{1,8}", arb_value(), 0..6)
+                .prop_map(|entries| entries.into_iter().collect())
+        }
+
+        proptest! {
+            #[test]
+            fn same_value_is_reflexive_and_symmetric(a in arb_value(), b in arb_value()) {
+                prop_assert!(same_value(&a, &a));
+                prop_assert_eq!(same_value(&a, &b), same_value(&b, &a));
+            }
+
+            #[test]
+            fn two_integers_are_the_same_value_only_when_equal(a in any::<i64>(), b in any::<i64>()) {
+                prop_assert_eq!(same_value(&json!(a), &json!(b)), a == b);
+            }
+
+            #[test]
+            fn compare_splits_the_keys_of_wanted(wanted in arb_map(), live in arb_map()) {
+                let found = compare(&wanted, &live);
+                for key in found.differing.iter().chain(&found.unverified) {
+                    prop_assert!(wanted.contains_key(key));
+                }
+                prop_assert!(found.differing.windows(2).all(|pair| pair[0] < pair[1]));
+                prop_assert!(found.unverified.windows(2).all(|pair| pair[0] < pair[1]));
+                prop_assert!(found.differing.iter().all(|k| !found.unverified.contains(k)));
+                prop_assert!(found.unverified.iter().all(|k| !live.contains_key(k)));
+            }
+
+            #[test]
+            fn the_same_map_has_no_difference(wanted in arb_map()) {
+                prop_assert_eq!(compare(&wanted, &wanted), Comparison::default());
+            }
+
+            #[test]
+            fn an_empty_live_map_leaves_every_key_unverified(wanted in arb_map()) {
+                let found = compare(&wanted, &Map::new());
+                prop_assert!(found.differing.is_empty());
+                prop_assert_eq!(found.unverified.len(), wanted.len());
+            }
+        }
     }
 }

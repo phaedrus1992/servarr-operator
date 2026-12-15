@@ -40,4 +40,36 @@ mod tests {
         // Whitespace-only normalizes to empty (caller's guard treats it as unset).
         assert_eq!(normalize_backup_schedule("   "), "");
     }
+
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// An expression of 1 to 8 fields, with random blanks around and between the fields.
+        fn arb_expression() -> impl Strategy<Value = (usize, String)> {
+            (
+                prop::collection::vec("[0-9*]{1,3}", 1..9),
+                " {0,3}",
+                " {1,3}",
+            )
+                .prop_map(|(fields, pad, gap)| {
+                    (fields.len(), format!("{pad}{}{pad}", fields.join(&gap)))
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn normalizing_twice_gives_the_same_text((_, text) in arb_expression()) {
+                let once = normalize_backup_schedule(&text);
+                prop_assert_eq!(normalize_backup_schedule(&once), once);
+            }
+
+            #[test]
+            fn five_fields_gain_one_and_other_counts_keep_theirs((count, text) in arb_expression()) {
+                let fields = normalize_backup_schedule(&text).split_whitespace().count();
+                prop_assert_eq!(fields, if count == 5 { 6 } else { count });
+            }
+        }
+    }
 }
