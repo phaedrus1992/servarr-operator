@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -270,17 +271,14 @@ impl MaintainerrClient {
     async fn envelope_body(resp: reqwest::Response) -> Result<String, ApiError> {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_else(|e| {
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Maintainerr error response body");
                 String::new()
             });
             return Err(ApiError::ApiResponse { status, body });
         }
 
-        let body = resp.text().await.unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "failed to read Maintainerr response body");
-            String::new()
-        });
+        let body = resp.bounded_text().await?;
         classify_success_body(body)
     }
 

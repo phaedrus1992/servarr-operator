@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{ApiError, HttpClient};
@@ -85,14 +86,16 @@ struct StartupRemoteAccessRequest {
 /// Rewraps an `ApiError` with a step-name prefix in the body, preserving the
 /// original HTTP status code. Used to distinguish which wizard step failed.
 fn wrap_step_err(step: &str, e: ApiError) -> ApiError {
-    let status = if let ApiError::ApiResponse { status, .. } = &e {
-        *status
-    } else {
-        500
-    };
-    ApiError::ApiResponse {
-        status,
-        body: format!("{step}: {e}"),
+    match e {
+        ApiError::ApiResponse { status, body } => ApiError::ApiResponse {
+            status,
+            body: format!("{step}: {body}"),
+        },
+        ApiError::Transport { kind, detail } => ApiError::Transport {
+            kind,
+            detail: format!("{step}: {detail}"),
+        },
+        other => other,
     }
 }
 
@@ -146,7 +149,7 @@ impl JellyfinClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -175,7 +178,7 @@ impl JellyfinClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -207,7 +210,7 @@ impl JellyfinClient {
         if resp.status().is_success() || status == 404 {
             Ok(())
         } else {
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -232,7 +235,7 @@ impl JellyfinClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -254,7 +257,7 @@ impl JellyfinClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -280,11 +283,11 @@ impl JellyfinClient {
             .await
             .map_err(ApiError::Request)?;
         if resp.status().is_success() {
-            let auth: AuthResponse = resp.json().await.map_err(ApiError::Request)?;
+            let auth: AuthResponse = resp.bounded_json().await?;
             Ok(auth.access_token)
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -304,12 +307,10 @@ impl JellyfinClient {
             .await
             .map_err(ApiError::Request)?;
         if resp.status().is_success() {
-            resp.json::<Vec<JellyfinUser>>()
-                .await
-                .map_err(ApiError::Request)
+            resp.bounded_json::<Vec<JellyfinUser>>().await
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }
@@ -346,7 +347,7 @@ impl JellyfinClient {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             Err(ApiError::ApiResponse { status, body })
         }
     }

@@ -7,6 +7,7 @@
 //! `DELETE /api/configuration/{kind}/instances/{id}` (delete) — all authenticated
 //! with Cleanuparr's own API key via the `X-Api-Key` header.
 
+use crate::bounded_body::BoundedBody;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
@@ -118,7 +119,7 @@ impl CrossAppSync for CleanuparrClient {
         let url = format!("{}/api/configuration/{kind}", self.base_url);
         let resp = downloads::send(self.client.get(&url)).await?;
 
-        let body: ConfigurationResponse = resp.json().await.map_err(ApiError::Request)?;
+        let body: ConfigurationResponse = resp.bounded_json().await?;
         Ok(body.instances.into_iter().map(|i| i.name).collect())
     }
 

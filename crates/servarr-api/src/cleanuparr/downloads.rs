@@ -2,6 +2,7 @@
 //!
 //! Contract verified against Cleanuparr v2.11.3, `DownloadClientController`.
 
+use crate::bounded_body::BoundedBody;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -122,7 +123,7 @@ pub(super) async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Re
         return Ok(response);
     }
     let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_else(|e| {
+    let body = response.bounded_text().await.unwrap_or_else(|e| {
         tracing::debug!(error = %e, "failed to read Cleanuparr error response body");
         String::new()
     });
@@ -130,7 +131,7 @@ pub(super) async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Re
 }
 
 async fn send_json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, ApiError> {
-    send(request).await?.json().await.map_err(ApiError::Request)
+    send(request).await?.bounded_json().await
 }
 
 #[cfg(test)]
