@@ -298,17 +298,17 @@ Default container images for each managed application. These are used when a
 | prowlarr | `linuxserver/prowlarr` | `2.7.0` |
 | sabnzbd | `linuxserver/sabnzbd` | `5.1.2` |
 | transmission | `linuxserver/transmission` | `4.1.3` |
-| tautulli | `linuxserver/tautulli` | `2.18.2` |
+| tautulli | `linuxserver/tautulli` | `2.19.1` |
 | seerr | `ghcr.io/seerr-team/seerr` | `v3.5.2` |
-| maintainerr | `ghcr.io/maintainerr/maintainerr` | `3.33.0` |
-| jackett | `linuxserver/jackett` | `0.25.56` |
+| maintainerr | `ghcr.io/maintainerr/maintainerr` | `3.34.0` |
+| jackett | `linuxserver/jackett` | `0.25.112` |
 | bazarr | `linuxserver/bazarr` | `1.6.1` |
-| subgen | `mccloud/subgen` | `2026.11.5` |
+| subgen | `mccloud/subgen` | `2026.12.5` |
 | unpackerr | `ghcr.io/unpackerr/unpackerr` | `0.16.1` |
 | cleanuparr | `ghcr.io/cleanuparr/cleanuparr` | `2.11.3` |
-| houndarr | `ghcr.io/av1155/houndarr` | `v1.13.4` |
+| houndarr | `ghcr.io/av1155/houndarr` | `v1.14.0` |
 | jellyfin | `linuxserver/jellyfin` | `10.11.11` |
-| plex | `linuxserver/plex` | `1.43.4` |
+| plex | `linuxserver/plex` | `1.43.5` |
 | ssh-bastion | `quay.io/panubo/sshd` | `1.10.0` |
 <!-- END image-defaults -->
 
