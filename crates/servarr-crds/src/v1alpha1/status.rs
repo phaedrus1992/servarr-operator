@@ -27,6 +27,9 @@ pub struct BackupStatus {
     pub last_backup_result: Option<String>,
     #[serde(default)]
     pub backup_count: u32,
+    /// The id of a backup command that the app still runs. A later reconcile reads its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_command_id: Option<i64>,
 }
 
 impl ServarrAppStatus {
@@ -98,6 +101,9 @@ pub mod condition_types {
     pub const RESTORE_READY: &str = "RestoreReady";
     /// Transmission refuses an RPC request that has no credentials (#942).
     pub const RPC_AUTH_ENFORCED: &str = "RpcAuthEnforced";
+    /// The running Transmission holds the settings of `appConfig.transmission.settings`
+    /// (True = every setting that the daemon reports matches, False = one or more differ).
+    pub const TRANSMISSION_SETTINGS_APPLIED: &str = "TransmissionSettingsApplied";
     /// Transmission download-client data health (True = no torrents reporting missing
     /// data, False = one or more torrents reference on-disk data that has gone missing).
     pub const DOWNLOAD_DATA_HEALTHY: &str = "DownloadDataHealthy";

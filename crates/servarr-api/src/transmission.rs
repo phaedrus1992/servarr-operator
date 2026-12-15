@@ -10,6 +10,7 @@ use crate::client::ApiError;
 use crate::health::HealthCheck;
 
 mod auth;
+mod session;
 use auth::basic_auth_header;
 
 const SESSION_HEADER: &str = "X-Transmission-Session-Id";
@@ -225,11 +226,6 @@ impl TransmissionClient {
     /// Fetch session info via `session-get`.
     pub async fn session_get(&self) -> Result<SessionInfo, ApiError> {
         self.rpc_call("session-get", None).await
-    }
-
-    /// Fetch transfer statistics via `session-stats`.
-    pub async fn session_stats(&self) -> Result<SessionStats, ApiError> {
-        self.rpc_call("session-stats", None).await
     }
 
     /// Fetch torrents via `torrent-get`. `fields` selects which attributes Transmission

@@ -652,6 +652,21 @@ The log of the start script names a failure to write `settings.json`.
 A host AppArmor profile can also stop the daemon from reading the file.
 The status `Unknown` means that the operator got another answer, or none.
 
+### Transmission runs with other settings than the ServarrApp
+
+The `TransmissionSettingsApplied` condition is `False`, and a `SettingsNotApplied` Warning Event is present.
+The condition names the keys of `appConfig.transmission.settings` that the daemon reports with another value.
+The start script of the pod failed to apply the settings again, and the daemon runs with the values of the image.
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="TransmissionSettingsApplied")]}' | jq .
+kubectl logs deploy/<name> | grep transmission-auth
+```
+
+The log line `Could not apply the settings from the ServarrApp` gives the cause.
+Delete the pod after you correct the cause.
+The status `Unknown` means that the operator could not read the settings from the daemon.
+
 ## 10. Stuck Download Queues
 
 ### Symptom

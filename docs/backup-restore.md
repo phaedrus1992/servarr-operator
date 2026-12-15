@@ -16,9 +16,15 @@ Supported app types (Servarr v3):
 During its reconciliation loop, the operator creates a backup when the cron schedule fires.
 It runs the `Backup` command of the app (`/api/v3/command`, or `/api/v1/command` for Lidarr and Prowlarr), and waits up to 60 seconds for it.
 A backup that takes longer is reported as `pending`, and the app finishes it.
-The operator does not read the result of a pending backup.
-On that run it keeps one backup more than `retentionCount`, because the newest file can be incomplete.
-The backup operations metric counts it with the result `pending`.
+The status keeps the id of the command in `pendingCommandId`.
+The operator starts no second backup while the command runs.
+At each later reconcile it reads the result of the command.
+It then counts `success` or `error` in the backup operations metric, publishes the `BackupCompleted` or `BackupFailed` Event, prunes the old backups, and clears `pendingCommandId`.
+A command that the app no longer knows gives the result `unknown`, a `BackupResultUnknown` Warning Event, and the metric result `unknown`.
+A failed read keeps the command pending, and `lastBackupResult` names the cause.
+A command that is still pending after 6 hours is an `error`, so scheduled backups can go on.
+On the pending run it keeps one backup more than `retentionCount`, because the newest file can be incomplete.
+The backup operations metric counts the pending run once with the result `pending`, and counts the final result again when the operator reads it.
 It lists and prunes backups through the `system/backup` endpoints.
 Each backup and restore operation emits Kubernetes events and Prometheus metrics.
 
@@ -171,6 +177,7 @@ Relevant fields under `status.backupStatus`:
 | `lastBackupTime`   | ISO 8601 timestamp of the most recent backup.     |
 | `lastBackupResult` | Result of the last backup operation (e.g. "Success", "Failed"). |
 | `backupCount`      | Number of backups currently stored in the app.     |
+| `pendingCommandId` | Id of a backup command that the app still runs. Absent when no backup is pending. |
 
 Example status output:
 

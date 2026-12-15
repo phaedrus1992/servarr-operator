@@ -36,6 +36,10 @@ mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
+mod backup_pending;
+mod backup_run;
+mod backup_schedule;
+pub(crate) use backup_schedule::normalize_backup_schedule;
 mod backup_prune;
 mod cleanuparr_downloads;
 mod cross_app;
@@ -54,6 +58,7 @@ mod series_prune;
 use prowlarr_sync::sync_prowlarr_apps;
 use seerr_sync::sync_seerr_servers;
 mod transmission_access;
+mod transmission_settings;
 use health_throttle::{
     CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
 };
@@ -1291,6 +1296,15 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             }
         };
 
+    let settings_condition = transmission_settings::check(
+        &app,
+        transmission_access.as_ref(),
+        &recorder,
+        &obj_ref,
+        &chrono_now(),
+    )
+    .await;
+
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
     let download_data_condition =
@@ -1314,6 +1328,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             rpc_auth: rpc_auth_condition,
+            transmission_settings: settings_condition,
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
@@ -2172,6 +2187,7 @@ struct StatusConditions {
     /// #820).
     config_storage: Option<Condition>,
     rpc_auth: Option<Condition>,
+    transmission_settings: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2239,6 +2255,7 @@ async fn update_status(
         health_warnings,
         config_storage: config_storage_condition,
         rpc_auth,
+        transmission_settings,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2334,6 +2351,7 @@ async fn update_status(
     // creds, cross-app sync, restore). (#15)
     for cond in [
         rpc_auth,
+        transmission_settings,
         health_condition,
         update_condition,
         admin_creds_condition,
@@ -2404,19 +2422,6 @@ pub fn error_policy(app: Arc<ServarrApp>, error: &Error, ctx: Arc<Context>) -> A
     Action::requeue(Duration::from_secs(60))
 }
 
-/// Normalize a backup cron schedule to the 6-field form the `cron` crate
-/// requires. The documented/standard format is 5-field (e.g. `0 3 * * *`), so a
-/// `0` seconds field is prepended when the expression has 5 fields; 6- and
-/// 7-field expressions pass through unchanged.
-pub(crate) fn normalize_backup_schedule(expr: &str) -> String {
-    let expr = expr.trim();
-    if expr.split_whitespace().count() == 5 {
-        format!("0 {expr}")
-    } else {
-        expr.to_string()
-    }
-}
-
 async fn maybe_run_backup(
     client: &Client,
     app: &ServarrApp,
@@ -2438,10 +2443,8 @@ async fn maybe_run_backup(
             warn!(error = %e.log_summary(), "backup: failed to read API key");
             // status.backupStatus.lastBackupResult is tenant-visible, so it must go through
             // the stricter public_summary(), not the plain Display.
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("secret read error: {}", e.public_summary())),
-                ..Default::default()
-            });
+            let result = format!("secret read error: {}", e.public_summary());
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2451,6 +2454,13 @@ async fn maybe_run_backup(
         AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr
     ) {
         return None;
+    }
+
+    // A backup that the app still ran at the end of the last reconcile has no result yet.
+    if let Some(status) =
+        backup_pending::resume(app, &api_key, base_url_override, recorder, obj_ref).await
+    {
+        return Some(status);
     }
 
     // Check if backup is due based on cron schedule.
@@ -2480,12 +2490,9 @@ async fn maybe_run_backup(
                 },
             )
             .await;
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!(
-                    "invalid schedule: '{schedule_display}' is not a valid cron expression"
-                )),
-                ..Default::default()
-            });
+            let result =
+                format!("invalid schedule: '{schedule_display}' is not a valid cron expression");
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2518,19 +2525,7 @@ async fn maybe_run_backup(
         return app.status.as_ref().and_then(|s| s.backup_status.clone());
     }
 
-    let app_name = servarr_resources::common::service_name(app);
-    let defaults = match servarr_crds::AppDefaults::try_for_app(&app.spec.app) {
-        Ok(d) => d,
-        Err(e) => {
-            warn!(app = %app_name, error = %e, "failed to load app defaults; skipping backup");
-            return None;
-        }
-    };
-    let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let base_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{app_name}.{ns}.svc:{port}"));
+    let base_url = backup_pending::base_url(app, base_url_override)?;
 
     let app_kind = app_type_to_kind(&app.spec.app)?;
     // Safe as-is: `ServarrClient::new` builds the client but never sends a request, so it can
@@ -2539,115 +2534,19 @@ async fn maybe_run_backup(
     let api_client = match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
         Ok(c) => c,
         Err(e) => {
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("client error: {e}")),
-                ..Default::default()
-            });
+            return Some(backup_pending::status_with_result(
+                app,
+                format!("client error: {e}"),
+            ));
         }
     };
 
-    let app_type = app.spec.app.as_str();
-
-    if backup_time_corrupted {
-        publish_event(
-            recorder,
-            obj_ref,
-            TenantEvent {
-                type_: EventType::Warning,
-                reason: "CorruptedBackupTime",
-                note: TenantSafeMessage::new(
-                    "Failed to parse last_backup_time; backup triggered due to unparseable timestamp",
-                ),
-                action: "Backup",
-            },
-        )
-        .await;
-    }
-
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "BackupStarted",
-            note: TenantSafeMessage::new("Scheduled backup started"),
-            action: "Backup",
-        },
-    )
-    .await;
-
-    info!(app = %app_name, "creating backup");
-    match api_client.create_backup().await {
-        Ok(made) => {
-            let (result, reason, note) = match made {
-                Some(backup) => {
-                    info!(app = %app_name, backup_id = backup.id, "backup created");
-                    increment_backup_operations(app_type, "backup", "success");
-                    let note = format!("Backup {} created successfully", backup.id);
-                    ("success", "BackupCompleted", note)
-                }
-                // The app still runs it. A new request on the next reconcile adds a second one.
-                None => {
-                    warn!(app = %app_name, "backup still runs in the app");
-                    increment_backup_operations(app_type, "backup", "pending");
-                    let note = "The app still runs the backup. The next one follows the schedule";
-                    (
-                        "pending: the app still runs the backup",
-                        "BackupPending",
-                        note.into(),
-                    )
-                }
-            };
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Normal,
-                    reason,
-                    note: TenantSafeMessage::new(note),
-                    action: "Backup",
-                },
-            )
-            .await;
-
-            let retention = backup_spec.retention_count;
-            let keep = backup_prune::keep_count(retention, result == "success");
-            backup_prune::prune_backups(&api_client, keep, &app_name, app_type).await;
-
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: Some(chrono_now()),
-                last_backup_result: Some(result.into()),
-                backup_count: retention.min(
-                    api_client
-                        .list_backups()
-                        .await
-                        .map(|b| b.len() as u32)
-                        .unwrap_or(0),
-                ),
-            })
-        }
-        Err(e) => {
-            let summary = e.log_summary();
-            warn!(app = %app_name, error = %summary, "backup failed");
-            increment_backup_operations(app_type, "backup", "error");
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Warning,
-                    reason: "BackupFailed",
-                    note: TenantSafeMessage::new(format!("Backup failed: {summary}")),
-                    action: "Backup",
-                },
-            )
-            .await;
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: last_backup.map(|_| chrono_now()),
-                last_backup_result: Some(format!("error: {summary}")),
-                backup_count: 0,
-            })
-        }
-    }
+    let trigger = backup_run::Trigger {
+        time_corrupted: backup_time_corrupted,
+        had_previous: last_backup.is_some(),
+        retention: backup_spec.retention_count,
+    };
+    Some(backup_run::run(&api_client, app, &trigger, recorder, obj_ref).await)
 }
 
 /// Attempt a backup restore for `app`.
@@ -5986,30 +5885,6 @@ mod tests {
         assert!(now.ends_with('Z'), "should end with Z: {now}");
     }
 
-    // ---- normalize_backup_schedule ----
-
-    #[test]
-    fn normalize_backup_schedule_pads_standard_five_field_cron() {
-        // 5-field standard cron gets a "0" seconds field, then parses under the
-        // `cron` crate (which rejects bare 5-field input).
-        let normalized = normalize_backup_schedule("0 3 * * *");
-        assert_eq!(normalized, "0 0 3 * * *");
-        assert!(cron::Schedule::from_str(&normalized).is_ok());
-        // Surrounding whitespace is trimmed before padding.
-        assert_eq!(normalize_backup_schedule("  0 3 * * *  "), "0 0 3 * * *");
-        // 6- and 7-field expressions pass through unchanged.
-        assert_eq!(normalize_backup_schedule("0 0 3 * * *"), "0 0 3 * * *");
-        assert_eq!(
-            normalize_backup_schedule("0 0 3 * * * 2099"),
-            "0 0 3 * * * 2099"
-        );
-        // Fewer than 5 fields is left as-is and rejected downstream by the parser.
-        assert_eq!(normalize_backup_schedule("0 3 * *"), "0 3 * *");
-        assert!(cron::Schedule::from_str(&normalize_backup_schedule("0 3 * *")).is_err());
-        // Whitespace-only normalizes to empty (caller's guard treats it as unset).
-        assert_eq!(normalize_backup_schedule("   "), "");
-    }
-
     // ---- maybe_run_backup ----
 
     /// For the `Api` variant specifically, the log-safe `Display` and `public_summary()` collapse
@@ -6273,7 +6148,7 @@ mod tests {
 
     // ---- Helper: build a Recorder against a mock client ----
 
-    fn make_recorder(client: &Client) -> Recorder {
+    pub(super) fn make_recorder(client: &Client) -> Recorder {
         Recorder::new(
             client.clone(),
             kube::runtime::events::Reporter {
@@ -6485,7 +6360,7 @@ mod tests {
 
     // ---- Helper: build a minimal ServarrApp for testing ----
 
-    fn make_test_app(name: &str, ns: &str, app_type: AppType) -> ServarrApp {
+    pub(super) fn make_test_app(name: &str, ns: &str, app_type: AppType) -> ServarrApp {
         use servarr_crds::ServarrAppSpec;
         let spec = ServarrAppSpec {
             app: app_type,
@@ -6619,6 +6494,7 @@ mod tests {
                 download_data: None,
                 peer_check: PeerCheck::Clear,
                 rpc_auth: None,
+                transmission_settings: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -6706,6 +6582,7 @@ mod tests {
                 download_data: None,
                 peer_check: PeerCheck::Clear,
                 rpc_auth: None,
+                transmission_settings: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -9404,6 +9281,7 @@ mod tests {
             last_backup_time: Some("2099-01-01T00:00:00Z".into()),
             last_backup_result: Some("success".into()),
             backup_count: 2,
+            pending_command_id: None,
         };
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(existing_status.clone()),

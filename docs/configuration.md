@@ -602,6 +602,13 @@ Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
 When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
 The `RpcAuthEnforced` condition is `False` when Transmission accepts that request.
 
+The operator also reads the settings in use with `session-get` at each reconcile, when `apiHealthCheck` is on.
+The `TransmissionSettingsApplied` condition is `False` when a key of `settings` has another value in the daemon.
+The condition names the keys, and not their values.
+A `SettingsNotApplied` Warning Event is published.
+A key that the daemon does not report cannot be checked, such as `rpc-password`. The message of a `True` condition names these keys.
+The condition is `Unknown` when the operator cannot read the settings from the daemon.
+
 **PeerPortConfig fields:**
 
 | Field | Type | Default |

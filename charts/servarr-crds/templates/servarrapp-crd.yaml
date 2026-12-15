@@ -1243,6 +1243,11 @@ spec:
                   lastBackupTime:
                     nullable: true
                     type: string
+                  pendingCommandId:
+                    description: The id of a backup command that the app still runs. A later reconcile reads its result.
+                    format: int64
+                    nullable: true
+                    type: integer
                 type: object
               conditions:
                 default: []

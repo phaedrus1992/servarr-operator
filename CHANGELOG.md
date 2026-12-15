@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The values in `appConfig.transmission.settings` now have effect. The Transmission image replaced some of them at each pod start. Check your `rpc-whitelist` and `rpc-host-whitelist-enabled` values before you upgrade, because they can now refuse the operator and your other apps (#917).
 - `appConfig.transmission.peerPort` now sets the peer port of the daemon. Before, it changed only the Kubernetes ports.
 - `AdminCredentialsConfigured` no longer reports success when Transmission does not ask for credentials (#942).
+- Read the result of a backup that takes more than 60 seconds. The status keeps the command id in `backupStatus.pendingCommandId`, and a later reconcile counts the result, publishes the Event, and prunes. Before, such a backup was never read, and a backup that always failed looked only slow. Upgrade the CRD chart with the operator (#945).
+- Report a Transmission settings re-apply that failed. The new `TransmissionSettingsApplied` condition names the keys of `appConfig.transmission.settings` that the daemon reports with another value, and a `SettingsNotApplied` Event is published (#947).
 - A child app that the API server refuses no longer stops the whole `MediaStack`. The stack applies the other apps and names the refused ones in the new `ChildrenApplied` condition (#931).
 - Prowlarr and Seerr sync no longer removes a registration when the operator cannot read one of the apps. The sync now names each app that fails (#926).
 - Calls to Sonarr, Radarr, Lidarr, Prowlarr, and Seerr now have a timeout. An error now states a timeout, a failed connection, or a bad response, not `status: 0` (#928).

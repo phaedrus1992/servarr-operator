@@ -36,13 +36,22 @@ fn arb_condition() -> impl Strategy<Value = Condition> {
 fn arb_backup_status() -> impl Strategy<Value = Option<BackupStatus>> {
     prop_oneof![
         Just(None),
-        (prop::option::of(".*"), prop::option::of(".*"), any::<u32>(),).prop_map(
-            |(last_backup_time, last_backup_result, backup_count)| Some(BackupStatus {
-                last_backup_time,
-                last_backup_result,
-                backup_count,
-            })
-        ),
+        (
+            prop::option::of(".*"),
+            prop::option::of(".*"),
+            any::<u32>(),
+            prop::option::of(any::<i64>()),
+        )
+            .prop_map(
+                |(last_backup_time, last_backup_result, backup_count, pending_command_id)| {
+                    Some(BackupStatus {
+                        last_backup_time,
+                        last_backup_result,
+                        backup_count,
+                        pending_command_id,
+                    })
+                }
+            ),
     ]
 }
 
