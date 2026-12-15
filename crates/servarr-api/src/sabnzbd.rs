@@ -106,8 +106,8 @@ impl SabnzbdClient {
             "?mode=set_config&section={section}&keyword={keyword}&value={value}&apikey={}&output=json",
             self.api_key
         );
-        let _resp: serde_json::Value = self.http.get(&path).await?;
-        Ok(())
+        let resp: serde_json::Value = self.http.get(&path).await?;
+        classify_set_config_body(&resp)
     }
 
     /// Set the admin username and password via the `set_config` API.
@@ -123,6 +123,24 @@ impl HealthCheck for SabnzbdClient {
         let version = self.version().await?;
         Ok(!version.is_empty())
     }
+}
+
+/// SABnzbd wraps every API result in `{"status": true|false, "data": [...]}` and
+/// answers a rejected `set_config` with HTTP 200 and `status: false`. Treat that
+/// shape as a failed operation; an unparseable or absent status stays success, so
+/// an unexpected body never turns a working call into an error.
+fn classify_set_config_body(body: &serde_json::Value) -> Result<(), ApiError> {
+    if body.get("status") != Some(&serde_json::Value::Bool(false)) {
+        return Ok(());
+    }
+    let message = body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("SABnzbd reported failure")
+        .to_string();
+    Err(ApiError::OperationFailed { message })
 }
 
 #[cfg(test)]
@@ -161,6 +179,29 @@ mod tests {
             .set_config("misc", "username", "admin")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_config_returns_error_on_status_false() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": false,
+                "data": ["SABnzbdGotAnError: invalid keyword"]
+            })))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .set_config("misc", "username", "x")
+            .await
+            .unwrap_err();
+        match err {
+            ApiError::OperationFailed { message } => {
+                assert!(message.contains("invalid keyword"), "{message}");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     #[tokio::test]

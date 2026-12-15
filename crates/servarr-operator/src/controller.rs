@@ -30,12 +30,18 @@ use crate::metrics::{
 };
 
 mod cleanup;
+mod cleanup_classify;
 mod deploy;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
+mod backup_pending;
+mod backup_run;
+mod backup_schedule;
+pub(crate) use backup_schedule::normalize_backup_schedule;
+mod backup_prune;
 mod cleanuparr_downloads;
 mod cross_app;
 mod download_loops;
@@ -43,9 +49,17 @@ mod health_throttle;
 mod loop_analysis;
 mod observation;
 mod peer_blocklist;
+mod prowlarr_sync;
 mod pvc_apply;
+mod rpc_auth;
 mod rpc_password;
+mod seerr_sync;
+mod series_prune;
+
+use prowlarr_sync::sync_prowlarr_apps;
+use seerr_sync::sync_seerr_servers;
 mod transmission_access;
+mod transmission_settings;
 use health_throttle::{
     CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
 };
@@ -85,6 +99,9 @@ pub enum Error {
     AppDefaults(String),
     #[error("finalizer cleanup pending retry")]
     CleanupPending,
+    /// The builders would make objects named `unknown-*` from a missing name.
+    #[error("the ServarrApp has no metadata.name")]
+    MissingName,
     /// The Secret name is a fixed operator name that tenant content must not take over.
     #[error(
         "Secret {0} exists and this ServarrApp does not own it: rename or delete it so the \
@@ -155,19 +172,21 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
         Api::<ServarrApp>::all(ctx.client.clone())
     };
     tokio::spawn(async move {
+        let mut seen = series_prune::SeenApps::default();
         reflector::reflector(
             app_writer,
             watcher::watcher(apps_for_reflector, watcher::Config::default()),
         )
         // A deleted app must not leave its metric series behind (#835).
-        .for_each(|event| {
+        .for_each(move |event| {
             match event {
-                Ok(watcher::Event::Delete(ref app)) => {
-                    observation::remove_series(app);
-                    download_loops::remove_series(app);
+                Ok(ref event) => {
+                    for app in seen.gone(event) {
+                        observation::remove_series(&app);
+                        download_loops::remove_series(&app);
+                    }
                 }
                 Err(ref e) => warn!(error = %e, "ServarrApp watch failed"),
-                Ok(_) => {}
             }
             std::future::ready(())
         })
@@ -360,6 +379,9 @@ async fn publish_reconcile_success(
 }
 
 pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action, Error> {
+    if app.metadata.name.is_none() {
+        return Err(Error::MissingName);
+    }
     let client = &ctx.client;
     let name = app.name_any();
     let ns = app.namespace().unwrap_or_else(|| "default".into());
@@ -1021,7 +1043,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .map(|c| c.status != "True")
         .unwrap_or(false);
 
-    // Backup scheduling (non-blocking)
+    // Backup scheduling (waits for the backup, within a limit)
     let backup_status = maybe_run_backup(
         client,
         &app,
@@ -1253,6 +1275,23 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
+    let rpc_auth_condition =
+        match resolve_service_base_url(&app, &ns, ctx.app_api_base_override.as_deref()) {
+            Ok(url) => rpc_auth::check(&app, &url, &recorder, &obj_ref, &chrono_now()).await,
+            Err(e) => {
+                warn!(%name, error = %e, "cannot build the URL for the RPC authentication check");
+                None
+            }
+        };
+
+    let settings_condition = transmission_settings::check(
+        &app,
+        transmission_access.as_ref(),
+        &recorder,
+        &obj_ref,
+        &chrono_now(),
+    )
+    .await;
 
     // Download-client data health (Transmission only, non-blocking). base_url_override is
     // applied further up when resolving transmission_access -- not needed again here.
@@ -1276,6 +1315,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             cleanuparr_sync: cleanuparr_sync_condition,
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
+            rpc_auth: rpc_auth_condition,
+            transmission_settings: settings_condition,
             download_data: download_data_condition,
             peer_check,
             queue_observed: observation.queue,
@@ -1491,19 +1532,8 @@ async fn sync_admin_credentials(
     let ac = app.spec.admin_credentials.as_ref()?;
     let now = chrono_now();
 
-    // #517: `apiHealthCheck.intervalSeconds` documents that it bounds Transmission RPC load,
-    // but this function's `session_set_auth` handshake runs unconditionally on every reconcile
-    // regardless of the interval. That's deliberate, not the oversight #517 first assumed:
-    // gating it on a status-condition timestamp is unsafe here specifically. The LSIO base
-    // image's init script resets `rpc-authentication-required` to false on every container
-    // start (see the checksum-annotation comment above in `reconcile`), and this RPC is the
-    // *only* code path that re-enables it. A reconcile fires on that same pod-restart event,
-    // but if `ADMIN_CREDENTIALS_CONFIGURED` still looks "fresh" from before the restart (well
-    // within `intervalSeconds`), a time-based throttle would skip re-enabling auth and leave
-    // Transmission's RPC endpoint unauthenticated for up to the rest of the window -- the
-    // condition timestamp has no way to know the app underneath it just restarted. Documented
-    // as the accepted trade-off (see docs/configuration.md); do not add a throttle here without
-    // also solving that detection problem (e.g. keying off Pod/Deployment restart time).
+    // #517: the Transmission check runs on each reconcile. A time limit on it would hide a
+    // pod restart that brought the daemon back without authentication.
 
     let username = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "username").await
     {
@@ -1596,40 +1626,7 @@ async fn sync_admin_credentials(
             }
         }
         AppType::Transmission => {
-            // Try to enable auth without credentials first (Transmission starts with auth
-            // disabled when LSIO's env var mechanism doesn't fire).  If we get 401,
-            // auth is already enabled (e.g., by LSIO or a previous reconcile) and our
-            // credentials should already be correct; confirm by fetching session info.
-            info!(app = %app.name_any(), url = %base_url, "admin-credentials: syncing Transmission RPC auth");
-            match servarr_api::TransmissionClient::new(&base_url, None) {
-                Ok(c_no_auth) => match c_no_auth.session_set_auth(&username, &password).await {
-                    Ok(()) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission session-set succeeded (auth now enabled)");
-                        Ok(())
-                    }
-                    Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                        info!(app = %app.name_any(), "admin-credentials: Transmission auth already enabled, verifying credentials");
-                        match transmission_verify_client(
-                            transmission_access,
-                            &base_url,
-                            &username,
-                            &password,
-                        ) {
-                            Ok(c_auth) => c_auth
-                                .session_get()
-                                .await
-                                .map(|_| ())
-                                .map_err(|e| e.log_summary()),
-                            Err(e) => Err(e.log_summary()),
-                        }
-                    }
-                    Err(e) => {
-                        warn!(app = %app.name_any(), error = %e.log_summary(), "admin-credentials: Transmission session-set failed");
-                        Err(e.log_summary())
-                    }
-                },
-                Err(e) => Err(e.log_summary()),
-            }
+            rpc_auth::verify_credentials(transmission_access, &base_url, &username, &password).await
         }
         AppType::Jellyfin => match servarr_api::JellyfinClient::new(&base_url) {
             Ok(c) => c
@@ -1780,11 +1777,27 @@ fn transmission_verify_client(
 ) -> Result<servarr_api::TransmissionClient, servarr_api::ApiError> {
     match transmission_access {
         Some(Ok(access)) if !access.credentials_incomplete => Ok(access.client.clone()),
-        _ => servarr_api::TransmissionClient::new(
-            base_url,
-            Some(&servarr_api::BasicCredentials::new(username, password)),
-        ),
+        Some(Ok(_)) => {
+            debug!("the shared Transmission client lacks a credential, so a new one is built");
+            new_transmission_client(base_url, username, password)
+        }
+        Some(Err(error)) => {
+            debug!(%error, "no shared Transmission client, so a new one is built");
+            new_transmission_client(base_url, username, password)
+        }
+        None => new_transmission_client(base_url, username, password),
     }
+}
+
+fn new_transmission_client(
+    base_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<servarr_api::TransmissionClient, servarr_api::ApiError> {
+    servarr_api::TransmissionClient::new(
+        base_url,
+        Some(&servarr_api::BasicCredentials::new(username, password)),
+    )
 }
 
 /// Base URL for `app`'s in-cluster Service, honoring `spec.service`/the app-type default port.
@@ -2018,7 +2031,13 @@ async fn check_api_health(
         _ => return (None, None),
     };
 
-    let health_cond = match healthy {
+    let unused_credentials = match transmission_access {
+        Some(Ok(access)) if app.spec.app == AppType::Transmission => {
+            access.credentials_error.as_deref()
+        }
+        _ => None,
+    };
+    let mut health_cond = match healthy {
         Ok(true) => Condition::ok(
             condition_types::APP_HEALTHY,
             "Healthy",
@@ -2039,6 +2058,12 @@ async fn check_api_health(
             last_transition_time: now,
         },
     };
+    if let Some(cause) = unused_credentials {
+        health_cond.message = format!(
+            "{}. The probe ran without the admin credentials: {cause}",
+            health_cond.message
+        );
+    }
 
     (Some(health_cond), update_cond)
 }
@@ -2149,6 +2174,8 @@ struct StatusConditions {
     /// Config-claim storage resolution (only set for apps with a protected config claim,
     /// #820).
     config_storage: Option<Condition>,
+    rpc_auth: Option<Condition>,
+    transmission_settings: Option<Condition>,
 }
 
 /// The condition vocabulary for a reconcile sub-step: the type plus the
@@ -2215,6 +2242,8 @@ async fn update_status(
         download_loops,
         health_warnings,
         config_storage: config_storage_condition,
+        rpc_auth,
+        transmission_settings,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
     let (ready, ready_replicas) = match deploy_api.get(name).await {
@@ -2309,6 +2338,8 @@ async fn update_status(
     // only when its reconcile sub-step ran (API health, update check, admin
     // creds, cross-app sync, restore). (#15)
     for cond in [
+        rpc_auth,
+        transmission_settings,
         health_condition,
         update_condition,
         admin_creds_condition,
@@ -2379,19 +2410,6 @@ pub fn error_policy(app: Arc<ServarrApp>, error: &Error, ctx: Arc<Context>) -> A
     Action::requeue(Duration::from_secs(60))
 }
 
-/// Normalize a backup cron schedule to the 6-field form the `cron` crate
-/// requires. The documented/standard format is 5-field (e.g. `0 3 * * *`), so a
-/// `0` seconds field is prepended when the expression has 5 fields; 6- and
-/// 7-field expressions pass through unchanged.
-pub(crate) fn normalize_backup_schedule(expr: &str) -> String {
-    let expr = expr.trim();
-    if expr.split_whitespace().count() == 5 {
-        format!("0 {expr}")
-    } else {
-        expr.to_string()
-    }
-}
-
 async fn maybe_run_backup(
     client: &Client,
     app: &ServarrApp,
@@ -2413,10 +2431,8 @@ async fn maybe_run_backup(
             warn!(error = %e.log_summary(), "backup: failed to read API key");
             // status.backupStatus.lastBackupResult is tenant-visible, so it must go through
             // the stricter public_summary(), not the plain Display.
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("secret read error: {}", e.public_summary())),
-                ..Default::default()
-            });
+            let result = format!("secret read error: {}", e.public_summary());
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2426,6 +2442,13 @@ async fn maybe_run_backup(
         AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr
     ) {
         return None;
+    }
+
+    // A backup that the app still ran at the end of the last reconcile has no result yet.
+    if let Some(status) =
+        backup_pending::resume(app, &api_key, base_url_override, recorder, obj_ref).await
+    {
+        return Some(status);
     }
 
     // Check if backup is due based on cron schedule.
@@ -2455,12 +2478,9 @@ async fn maybe_run_backup(
                 },
             )
             .await;
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!(
-                    "invalid schedule: '{schedule_display}' is not a valid cron expression"
-                )),
-                ..Default::default()
-            });
+            let result =
+                format!("invalid schedule: '{schedule_display}' is not a valid cron expression");
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2493,19 +2513,7 @@ async fn maybe_run_backup(
         return app.status.as_ref().and_then(|s| s.backup_status.clone());
     }
 
-    let app_name = servarr_resources::common::service_name(app);
-    let defaults = match servarr_crds::AppDefaults::try_for_app(&app.spec.app) {
-        Ok(d) => d,
-        Err(e) => {
-            warn!(app = %app_name, error = %e, "failed to load app defaults; skipping backup");
-            return None;
-        }
-    };
-    let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let base_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{app_name}.{ns}.svc:{port}"));
+    let base_url = backup_pending::base_url(app, base_url_override)?;
 
     let app_kind = app_type_to_kind(&app.spec.app)?;
     // Safe as-is: `ServarrClient::new` builds the client but never sends a request, so it can
@@ -2514,122 +2522,19 @@ async fn maybe_run_backup(
     let api_client = match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
         Ok(c) => c,
         Err(e) => {
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("client error: {e}")),
-                ..Default::default()
-            });
+            return Some(backup_pending::status_with_result(
+                app,
+                format!("client error: {e}"),
+            ));
         }
     };
 
-    let app_type = app.spec.app.as_str();
-
-    if backup_time_corrupted {
-        publish_event(
-            recorder,
-            obj_ref,
-            TenantEvent {
-                type_: EventType::Warning,
-                reason: "CorruptedBackupTime",
-                note: TenantSafeMessage::new(
-                    "Failed to parse last_backup_time; backup triggered due to unparseable timestamp",
-                ),
-                action: "Backup",
-            },
-        )
-        .await;
-    }
-
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "BackupStarted",
-            note: TenantSafeMessage::new("Scheduled backup started"),
-            action: "Backup",
-        },
-    )
-    .await;
-
-    info!(app = %app_name, "creating backup");
-    match api_client.create_backup().await {
-        Ok(backup) => {
-            info!(app = %app_name, backup_id = backup.id, "backup created");
-            increment_backup_operations(app_type, "backup", "success");
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Normal,
-                    reason: "BackupCompleted",
-                    note: TenantSafeMessage::new(format!(
-                        "Backup {} created successfully",
-                        backup.id
-                    )),
-                    action: "Backup",
-                },
-            )
-            .await;
-
-            // Prune old backups if over retention count. A failed list is not silently
-            // dropped: it warns and counts the failure, so old backups quietly accumulating
-            // past retention is visible in metrics rather than only in absent DELETE calls.
-            let retention = backup_spec.retention_count;
-            match api_client.list_backups().await {
-                Ok(backups) if backups.len() as u32 > retention => {
-                    let mut sorted = backups;
-                    sorted.sort_by(|a, b| a.time.cmp(&b.time));
-                    let to_delete = sorted.len() - retention as usize;
-                    for old in sorted.iter().take(to_delete) {
-                        if let Err(e) = api_client.delete_backup(old.id).await {
-                            warn!(backup_id = old.id, error = %e.log_summary(), "failed to prune old backup");
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!(
-                        app = %app_name, error = %e.log_summary(),
-                        "failed to list backups for retention pruning; old backups may accumulate"
-                    );
-                    increment_backup_operations(app_type, "prune", "error");
-                }
-            }
-
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: Some(chrono_now()),
-                last_backup_result: Some("success".into()),
-                backup_count: retention.min(
-                    api_client
-                        .list_backups()
-                        .await
-                        .map(|b| b.len() as u32)
-                        .unwrap_or(0),
-                ),
-            })
-        }
-        Err(e) => {
-            let summary = e.log_summary();
-            warn!(app = %app_name, error = %summary, "backup failed");
-            increment_backup_operations(app_type, "backup", "error");
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Warning,
-                    reason: "BackupFailed",
-                    note: TenantSafeMessage::new(format!("Backup failed: {summary}")),
-                    action: "Backup",
-                },
-            )
-            .await;
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: last_backup.map(|_| chrono_now()),
-                last_backup_result: Some(format!("error: {summary}")),
-                backup_count: 0,
-            })
-        }
-    }
+    let trigger = backup_run::Trigger {
+        time_corrupted: backup_time_corrupted,
+        had_previous: last_backup.is_some(),
+        retention: backup_spec.retention_count,
+    };
+    Some(backup_run::run(&api_client, app, &trigger, recorder, obj_ref).await)
 }
 
 /// Attempt a backup restore for `app`.
@@ -2899,13 +2804,15 @@ impl DiscoveredApp {
     }
 }
 
-/// Discover all Servarr v3 apps (Sonarr/Radarr/Lidarr) in a namespace
-/// and resolve their service URLs and API keys.
-async fn discover_namespace_apps(
-    client: &Client,
-    namespace: &str,
-) -> Result<Vec<DiscoveredApp>, TenantSafeMessage> {
-    Ok(discover_apps(client, namespace).await?.apps)
+/// The Sonarr, Radarr, and Lidarr apps whose API key the operator could not read.
+fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> Vec<String> {
+    unreadable
+        .iter()
+        .filter(|(kind, ..)| matches!(kind, AppType::Sonarr | AppType::Radarr | AppType::Lidarr))
+        .map(|(kind, name, cause)| {
+            format!("{kind} {name}: cannot read the API key Secret: {cause}")
+        })
+        .collect()
 }
 
 /// Result of a namespace discovery pass.
@@ -2913,7 +2820,11 @@ async fn discover_namespace_apps(
 struct Discovery {
     apps: Vec<DiscoveredApp>,
     /// Apps that have an `apiKeySecret` which the operator could not read.
-    unreadable: Vec<(AppType, String)>,
+    unreadable: Vec<(AppType, String, String)>,
+    /// Names of sync-eligible apps that carry no `apiKeySecret`.
+    /// A keyless app cannot be synced, so a sync that auto-removes stale
+    /// registrations must not treat it as a vanished app.
+    keyless: Vec<(AppType, String)>,
 }
 
 async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, TenantSafeMessage> {
@@ -2929,6 +2840,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
     let mut discovered = Vec::new();
     let mut unreadable = Vec::new();
+    let mut keyless = Vec::new();
     for app in &apps {
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
@@ -2946,7 +2858,10 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
         let secret_name = match app.spec.api_key_secret.as_deref() {
             Some(s) => s,
-            None => continue,
+            None => {
+                keyless.push((app.spec.app.clone(), app.name_any()));
+                continue;
+            }
         };
 
         let api_key = match servarr_api::read_secret_key(client, namespace, secret_name, "api-key")
@@ -2955,10 +2870,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
             Ok(k) => k,
             Err(e) => {
                 warn!(app = %app.name_any(), error = %e.log_summary(), "skipping app: failed to read API key");
-                unreadable.push((
-                    app.spec.app.clone(),
-                    servarr_resources::common::service_name(app),
-                ));
+                unreadable.push((app.spec.app.clone(), app.name_any(), e.public_summary()));
                 continue;
             }
         };
@@ -2983,181 +2895,8 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
     Ok(Discovery {
         apps: discovered,
         unreadable,
+        keyless,
     })
-}
-
-/// Sync discovered namespace apps into Prowlarr as registered applications.
-async fn sync_prowlarr_apps(
-    client: &Client,
-    prowlarr: &ServarrApp,
-    target_ns: &str,
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let prowlarr_name = prowlarr.name_any();
-    let ns = prowlarr.namespace().unwrap_or_else(|| "default".into());
-
-    // Build Prowlarr client
-    let secret_name = prowlarr
-        .spec
-        .api_key_secret
-        .as_deref()
-        .ok_or_else(|| TenantSafeMessage::new("Prowlarr sync requires api_key_secret"))?;
-    let prowlarr_key = servarr_api::read_secret_key(client, &ns, secret_name, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Prowlarr API key: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let prowlarr_app_name = servarr_resources::common::service_name(prowlarr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&prowlarr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = prowlarr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let prowlarr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{prowlarr_app_name}.{ns}.svc:{port}"));
-
-    let prowlarr_client =
-        servarr_api::ProwlarrClient::new(&prowlarr_url, &prowlarr_key).map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to create Prowlarr client: {}",
-                e.log_summary()
-            ))
-        })?;
-
-    // Discover apps in target namespace
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-
-    // Get current Prowlarr applications
-    let existing = prowlarr_client.list_applications().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Prowlarr applications: {}",
-            e.log_summary()
-        ))
-    })?;
-
-    // Build a map of existing apps by base URL for diffing
-    let existing_by_url: std::collections::HashMap<String, &servarr_api::prowlarr::ProwlarrApp> =
-        existing
-            .iter()
-            .filter_map(|a| {
-                a.fields
-                    .iter()
-                    .find(|f| f.name == "baseUrl")
-                    .and_then(|f| f.value.as_str())
-                    .map(|url| (url.to_string(), a))
-            })
-            .collect();
-
-    let auto_remove = prowlarr
-        .spec
-        .prowlarr_sync
-        .as_ref()
-        .map(|s| s.auto_remove)
-        .unwrap_or(true);
-
-    // Add or update discovered apps
-    let mut synced_urls = std::collections::HashSet::new();
-    for app in &discovered {
-        synced_urls.insert(app.base_url());
-
-        let implementation = match app.app_type {
-            AppType::Sonarr => "Sonarr",
-            AppType::Radarr => "Radarr",
-            AppType::Lidarr => "Lidarr",
-            _ => continue,
-        };
-
-        let config_contract = match app.app_type {
-            AppType::Sonarr => "SonarrSettings",
-            AppType::Radarr => "RadarrSettings",
-            AppType::Lidarr => "LidarrSettings",
-            _ => continue,
-        };
-
-        let new_app = servarr_api::prowlarr::ProwlarrApp {
-            id: 0,
-            name: app.name.clone(),
-            sync_level: "fullSync".into(),
-            implementation: implementation.into(),
-            config_contract: config_contract.into(),
-            fields: vec![
-                servarr_api::prowlarr::ProwlarrAppField {
-                    name: "baseUrl".into(),
-                    value: serde_json::Value::String(app.base_url()),
-                },
-                servarr_api::prowlarr::ProwlarrAppField {
-                    name: "apiKey".into(),
-                    value: serde_json::Value::String(app.api_key.clone()),
-                },
-            ],
-            tags: Vec::new(),
-        };
-
-        if let Some(existing_app) = existing_by_url.get(&app.base_url()) {
-            // Update if name changed
-            if existing_app.name != app.name {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "updating Prowlarr application");
-                let mut updated = new_app;
-                updated.id = existing_app.id;
-                if let Err(e) = prowlarr_client
-                    .update_application(existing_app.id, &updated)
-                    .await
-                {
-                    let summary = e.log_summary();
-                    warn!(
-                        app = %app.name,
-                        error = %summary,
-                        "failed to update Prowlarr application"
-                    );
-                }
-            }
-        } else {
-            // Add new
-            info!(prowlarr = %prowlarr_name, app = %app.name, "adding application to Prowlarr");
-            if let Err(e) = prowlarr_client.add_application(&new_app).await {
-                let summary = e.log_summary();
-                warn!(app = %app.name, error = %summary, "failed to add Prowlarr application");
-            }
-        }
-    }
-
-    // Remove stale apps (those in Prowlarr but not discovered)
-    if auto_remove {
-        for app in &existing {
-            let url = app
-                .fields
-                .iter()
-                .find(|f| f.name == "baseUrl")
-                .and_then(|f| f.value.as_str())
-                .unwrap_or("");
-            if !url.is_empty() && !synced_urls.contains(url) {
-                info!(prowlarr = %prowlarr_name, app = %app.name, "removing stale application from Prowlarr");
-                if let Err(e) = prowlarr_client.delete_application(app.id).await {
-                    warn!(app = %app.name, error = %e.log_summary(), "failed to remove Prowlarr application");
-                }
-            }
-        }
-    }
-
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "ProwlarrSyncComplete",
-            note: TenantSafeMessage::new(format!("Synced {} apps to Prowlarr", discovered.len())),
-            action: "ProwlarrSync",
-        },
-    )
-    .await;
-
-    Ok(())
 }
 
 /// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
@@ -3174,261 +2913,6 @@ async fn prowlarr_sync_exists(client: &Client, namespace: &str) -> bool {
             false
         }
     }
-}
-
-/// Sync discovered Sonarr/Radarr apps into Seerr as registered servers.
-async fn sync_seerr_servers(
-    client: &Client,
-    seerr: &ServarrApp,
-    target_ns: &str,
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
-    let seerr_name = seerr.name_any();
-    let ns = seerr.namespace().unwrap_or_else(|| "default".into());
-
-    // Build Seerr client
-    let secret_name = seerr
-        .spec
-        .api_key_secret
-        .as_deref()
-        .ok_or_else(|| TenantSafeMessage::new("Seerr sync requires api_key_secret"))?;
-    let seerr_key = servarr_api::read_secret_key(client, &ns, secret_name, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Seerr API key: {}",
-                e.public_summary()
-            ))
-        })?;
-
-    let seerr_app_name = servarr_resources::common::service_name(seerr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&seerr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = seerr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let seerr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{seerr_app_name}.{ns}.svc:{port}"));
-
-    let seerr_client = servarr_api::SeerrClient::new(&seerr_url, &seerr_key);
-
-    // Discover Sonarr/Radarr apps in target namespace
-    let discovered = discover_namespace_apps(client, target_ns).await?;
-
-    // Get existing server registrations
-    let existing_sonarr = seerr_client.list_sonarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Sonarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
-    let existing_radarr = seerr_client.list_radarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Radarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
-
-    // Get Seerr config for default profile/directory settings
-    let seerr_config = match &seerr.spec.app_config {
-        Some(servarr_crds::AppConfig::Seerr(c)) => Some(c.as_ref()),
-        _ => None,
-    };
-
-    let auto_remove = seerr
-        .spec
-        .seerr_sync
-        .as_ref()
-        .map(|s| s.auto_remove)
-        .unwrap_or(true);
-
-    // Track which hostname:port combos we sync so we can detect stale entries
-    let mut synced_sonarr_keys: std::collections::HashSet<(String, i32)> =
-        std::collections::HashSet::new();
-    let mut synced_radarr_keys: std::collections::HashSet<(String, i32)> =
-        std::collections::HashSet::new();
-
-    for app in &discovered {
-        let hostname = app.host.clone();
-        let port = f64::from(app.port); // Seerr API uses f64 for port numbers
-        let is4k = app.instance.as_deref() == Some("4k");
-
-        match app.app_type {
-            AppType::Sonarr => {
-                let key = (hostname.clone(), app.port);
-                synced_sonarr_keys.insert(key);
-
-                let sonarr_defaults = seerr_config.and_then(|c| c.sonarr.as_ref());
-                let (profile_id, profile_name, root_folder, enable_season_folders) = if is4k {
-                    let four_k = sonarr_defaults.and_then(|d| d.four_k.as_ref());
-                    (
-                        four_k.map(|f| f.profile_id).unwrap_or(0.0),
-                        four_k.map(|f| f.profile_name.clone()).unwrap_or_default(),
-                        four_k.map(|f| f.root_folder.clone()).unwrap_or_default(),
-                        four_k.and_then(|f| f.enable_season_folders).unwrap_or(true),
-                    )
-                } else {
-                    (
-                        sonarr_defaults.map(|d| d.profile_id).unwrap_or(0.0),
-                        sonarr_defaults
-                            .map(|d| d.profile_name.clone())
-                            .unwrap_or_default(),
-                        sonarr_defaults
-                            .map(|d| d.root_folder.clone())
-                            .unwrap_or_default(),
-                        sonarr_defaults
-                            .and_then(|d| d.enable_season_folders)
-                            .unwrap_or(true),
-                    )
-                };
-
-                let settings = overseerr::models::SonarrSettings::new(
-                    app.name.clone(),
-                    hostname.clone(),
-                    port,
-                    app.api_key.clone(),
-                    false,
-                    profile_id,
-                    profile_name,
-                    root_folder,
-                    is4k,
-                    enable_season_folders,
-                    !is4k,
-                );
-
-                // Match existing by hostname + port
-                if let Some(existing) = existing_sonarr
-                    .iter()
-                    .find(|s| s.hostname == hostname && s.port == port)
-                {
-                    let id = existing.id.unwrap_or(0.0) as i32;
-                    let mut updated = settings;
-                    updated.id = existing.id;
-                    if let Err(e) = seerr_client.update_sonarr(id, updated).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to update Sonarr in Seerr");
-                    }
-                } else {
-                    info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
-                    if let Err(e) = seerr_client.create_sonarr(settings).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to add Sonarr to Seerr");
-                    }
-                }
-            }
-            AppType::Radarr => {
-                let key = (hostname.clone(), app.port);
-                synced_radarr_keys.insert(key);
-
-                let radarr_defaults = seerr_config.and_then(|c| c.radarr.as_ref());
-                let (profile_id, profile_name, root_folder, minimum_availability) = if is4k {
-                    let four_k = radarr_defaults.and_then(|d| d.four_k.as_ref());
-                    (
-                        four_k.map(|f| f.profile_id).unwrap_or(0.0),
-                        four_k.map(|f| f.profile_name.clone()).unwrap_or_default(),
-                        four_k.map(|f| f.root_folder.clone()).unwrap_or_default(),
-                        four_k
-                            .and_then(|f| f.minimum_availability.clone())
-                            .unwrap_or_else(|| "released".to_string()),
-                    )
-                } else {
-                    (
-                        radarr_defaults.map(|d| d.profile_id).unwrap_or(0.0),
-                        radarr_defaults
-                            .map(|d| d.profile_name.clone())
-                            .unwrap_or_default(),
-                        radarr_defaults
-                            .map(|d| d.root_folder.clone())
-                            .unwrap_or_default(),
-                        radarr_defaults
-                            .and_then(|d| d.minimum_availability.clone())
-                            .unwrap_or_else(|| "released".to_string()),
-                    )
-                };
-
-                let settings = overseerr::models::RadarrSettings::new(
-                    app.name.clone(),
-                    hostname.clone(),
-                    port,
-                    app.api_key.clone(),
-                    false,
-                    profile_id,
-                    profile_name,
-                    root_folder,
-                    is4k,
-                    minimum_availability,
-                    !is4k,
-                );
-
-                // Match existing by hostname + port
-                if let Some(existing) = existing_radarr
-                    .iter()
-                    .find(|s| s.hostname == hostname && s.port == port)
-                {
-                    let id = existing.id.unwrap_or(0.0) as i32;
-                    let mut updated = settings;
-                    updated.id = existing.id;
-                    if let Err(e) = seerr_client.update_radarr(id, updated).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to update Radarr in Seerr");
-                    }
-                } else {
-                    info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");
-                    if let Err(e) = seerr_client.create_radarr(settings).await {
-                        warn!(app = %app.name, error = %e.log_summary(), "failed to add Radarr to Seerr");
-                    }
-                }
-            }
-            _ => continue,
-        }
-    }
-
-    // Remove stale servers
-    if auto_remove {
-        for existing in &existing_sonarr {
-            let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_sonarr_keys.contains(&key) {
-                let id = existing.id.unwrap_or(0.0) as i32;
-                info!(seerr = %seerr_name, server = %existing.name, "removing stale Sonarr server from Seerr");
-                if let Err(e) = seerr_client.delete_sonarr(id).await {
-                    warn!(server = %existing.name, error = %e.log_summary(), "failed to remove stale Sonarr from Seerr");
-                }
-            }
-        }
-        for existing in &existing_radarr {
-            let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_radarr_keys.contains(&key) {
-                let id = existing.id.unwrap_or(0.0) as i32;
-                info!(seerr = %seerr_name, server = %existing.name, "removing stale Radarr server from Seerr");
-                if let Err(e) = seerr_client.delete_radarr(id).await {
-                    warn!(server = %existing.name, error = %e.log_summary(), "failed to remove stale Radarr from Seerr");
-                }
-            }
-        }
-    }
-
-    let sonarr_count = discovered
-        .iter()
-        .filter(|a| a.app_type == AppType::Sonarr)
-        .count();
-    let radarr_count = discovered
-        .iter()
-        .filter(|a| a.app_type == AppType::Radarr)
-        .count();
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "SeerrSyncComplete",
-            note: TenantSafeMessage::new(format!(
-                "Synced {sonarr_count} Sonarr + {radarr_count} Radarr servers to Seerr"
-            )),
-            action: "SeerrSync",
-        },
-    )
-    .await;
-
-    Ok(())
 }
 
 /// Sync Bazarr's Sonarr/Radarr integration via POST /api/system/settings.
@@ -3481,11 +2965,15 @@ async fn sync_bazarr_apps(
     let Discovery {
         apps: discovered,
         unreadable,
+        keyless,
     } = discover_apps(client, target_ns).await?;
 
-    // An app with an unreadable Secret still exists, so it keeps its Bazarr integration.
+    // An app with an unreadable or missing Secret still exists, so it keeps its
+    // Bazarr integration.
     let exists = |kind: AppType| {
-        discovered.iter().any(|a| a.app_type == kind) || unreadable.iter().any(|(t, _)| *t == kind)
+        discovered.iter().any(|a| a.app_type == kind)
+            || unreadable.iter().any(|(t, ..)| *t == kind)
+            || keyless.iter().any(|(t, ..)| *t == kind)
     };
     let has_sonarr = exists(AppType::Sonarr);
     let has_radarr = exists(AppType::Radarr);
@@ -3493,8 +2981,8 @@ async fn sync_bazarr_apps(
     // An app that Bazarr needs and the operator cannot read is not a successful sync.
     let mut first_error: Option<TenantSafeMessage> = unreadable
         .iter()
-        .find(|(t, _)| matches!(t, AppType::Sonarr | AppType::Radarr))
-        .map(|(_, name)| {
+        .find(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .map(|(_, name, _)| {
             TenantSafeMessage::new(format!("cannot read the API key Secret of {name}"))
         });
 
@@ -3626,7 +3114,8 @@ async fn sync_maintainerr_servers(
             ))
         })?;
 
-    let mut failures = 0;
+    // One entry per failure, so the condition names each of them.
+    let mut failed_apps: Vec<String> = Vec::new();
 
     // Read Plex token if configured
     let mut plex_token = None;
@@ -3656,7 +3145,7 @@ async fn sync_maintainerr_servers(
                     error = %kube_err_summary(&e),
                     "failed to read Plex token secret due to Kubernetes API error"
                 );
-                failures += 1;
+                failed_apps.push("plex token: cannot read the Secret".to_string());
             }
             // Non-Kube errors (missing key in secret, invalid UTF-8) are a data/config
             // problem, not an infra failure — retrying won't fix a missing key.
@@ -3673,7 +3162,19 @@ async fn sync_maintainerr_servers(
     }
 
     // Discover apps in the target namespace (excludes Plex since it uses plex.tv auth, not api_key_secret)
-    let discovered = discover_namespace_apps(client, target_ns).await?;
+    let Discovery {
+        apps: discovered,
+        unreadable,
+        keyless: _,
+    } = discover_apps(client, target_ns).await?;
+    failed_apps.extend(
+        unreadable
+            .iter()
+            .filter(|(kind, ..)| !matches!(kind, AppType::Lidarr))
+            .map(|(kind, name, cause)| {
+                format!("{kind} {name}: cannot read the API key Secret: {cause}")
+            }),
+    );
 
     let mut sonarr_count = 0;
     let mut radarr_count = 0;
@@ -3692,7 +3193,7 @@ async fn sync_maintainerr_servers(
             Err(e) => {
                 warn!(maintainerr = %maintainerr_name, error = %kube_err_summary(&e),
                     "failed to list apps in target namespace; Plex will not be configured");
-                failures += 1;
+                failed_apps.push("plex: cannot list the apps of the target namespace".to_string());
                 None
             }
         }
@@ -3744,7 +3245,7 @@ async fn sync_maintainerr_servers(
                     let error_summary = e.log_summary();
                     warn!(maintainerr = %maintainerr_name, sonarr = %app.name, error = %error_summary,
                         "failed to sync Sonarr to Maintainerr");
-                    failures += 1;
+                    failed_apps.push(format!("sonarr {}: {error_summary}", app.name));
                 } else {
                     sonarr_count += 1;
                 }
@@ -3761,7 +3262,7 @@ async fn sync_maintainerr_servers(
                     let error_summary = e.log_summary();
                     warn!(maintainerr = %maintainerr_name, radarr = %app.name, error = %error_summary,
                         "failed to sync Radarr to Maintainerr");
-                    failures += 1;
+                    failed_apps.push(format!("radarr {}: {error_summary}", app.name));
                 } else {
                     radarr_count += 1;
                 }
@@ -3777,7 +3278,7 @@ async fn sync_maintainerr_servers(
                         let error_summary = e.log_summary();
                         warn!(maintainerr = %maintainerr_name, seerr = %app.name, error = %error_summary,
                             "failed to sync Seerr to Maintainerr");
-                        failures += 1;
+                        failed_apps.push(format!("seerr {}: {error_summary}", app.name));
                     }
                 }
             }
@@ -3792,7 +3293,7 @@ async fn sync_maintainerr_servers(
                         let error_summary = e.log_summary();
                         warn!(maintainerr = %maintainerr_name, tautulli = %app.name, error = %error_summary,
                             "failed to sync Tautulli to Maintainerr");
-                        failures += 1;
+                        failed_apps.push(format!("tautulli {}: {error_summary}", app.name));
                     }
                 }
             }
@@ -3817,7 +3318,7 @@ async fn sync_maintainerr_servers(
                 Err(e) => {
                     warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %e,
                         "failed to load app defaults for Plex");
-                    failures += 1;
+                    failed_apps.push(format!("plex {plex_name}: cannot load the app defaults"));
                     (servarr_crds::ServiceSpec::default(), true)
                 }
             };
@@ -3833,11 +3334,11 @@ async fn sync_maintainerr_servers(
                 let error_summary = e.log_summary();
                 warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %error_summary,
                     "failed to set Plex token in Maintainerr");
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name} token: {error_summary}"));
             } else if let Err(e) = maintainerr_client.set_plex(&plex_host, plex_port).await {
                 warn!(maintainerr = %maintainerr_name, plex = %plex_name, error = %e.log_summary(),
                     "failed to set Plex hostname/port in Maintainerr");
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name} address: {}", e.log_summary()));
             } else {
                 plex_configured = true;
             }
@@ -3847,19 +3348,19 @@ async fn sync_maintainerr_servers(
             // Don't double-count: a defaults-load failure already incremented `failures`
             // and is the root cause of these empty ports.
             if !plex_defaults_failed {
-                failures += 1;
+                failed_apps.push(format!("plex {plex_name}: the Service has no ports"));
             }
         }
     }
 
+    let failures = u32::try_from(failed_apps.len()).unwrap_or(u32::MAX);
     info!(maintainerr = %maintainerr_name, sonarr_count, radarr_count,
         seerr_configured, tautulli_configured, plex_configured, failures,
         "Maintainerr sync complete");
 
     if failures > 0 {
-        return Err(TenantSafeMessage::new(format!(
-            "{failures} app(s) failed to sync into Maintainerr (see warnings above)"
-        )));
+        let message = cross_app::failure_message(failures, "Maintainerr", &failed_apps);
+        return Err(TenantSafeMessage::new(message));
     }
 
     Ok(())
@@ -4079,9 +3580,10 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 #[cfg(test)]
 mod tests {
     use super::cleanup::{
-        ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook, SonarrSeerr,
-        cleanup_prowlarr_registration_body, cleanup_seerr_registration_body, seerr_remove_server,
+        SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
+        seerr_remove_server,
     };
+    use super::cleanup_classify::{ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook};
     use super::download_health::remediate::{
         poll_until_settled, poll_with_budget, remediate_stale_torrents,
     };
@@ -6122,7 +5624,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/transmission/rpc"))
             .and(body_partial_json(
-                serde_json::json!({"method": "session-set"}),
+                serde_json::json!({"method": "session-get"}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": "success",
@@ -6151,9 +5653,8 @@ mod tests {
             .await
             .expect("sync must always attempt, never return None for a throttle skip");
         assert_eq!(
-            cond.status, "True",
-            "sync must succeed against the mock RPC endpoint, proving it was NOT throttled \
-             by the fresh existing condition"
+            cond.status, "False",
+            "the mock asks for no credentials, so the fresh condition must not be kept"
         );
         mock_server.verify().await;
     }
@@ -6370,30 +5871,6 @@ mod tests {
         let now = chrono_now();
         assert!(now.contains('T'), "should contain T separator: {now}");
         assert!(now.ends_with('Z'), "should end with Z: {now}");
-    }
-
-    // ---- normalize_backup_schedule ----
-
-    #[test]
-    fn normalize_backup_schedule_pads_standard_five_field_cron() {
-        // 5-field standard cron gets a "0" seconds field, then parses under the
-        // `cron` crate (which rejects bare 5-field input).
-        let normalized = normalize_backup_schedule("0 3 * * *");
-        assert_eq!(normalized, "0 0 3 * * *");
-        assert!(cron::Schedule::from_str(&normalized).is_ok());
-        // Surrounding whitespace is trimmed before padding.
-        assert_eq!(normalize_backup_schedule("  0 3 * * *  "), "0 0 3 * * *");
-        // 6- and 7-field expressions pass through unchanged.
-        assert_eq!(normalize_backup_schedule("0 0 3 * * *"), "0 0 3 * * *");
-        assert_eq!(
-            normalize_backup_schedule("0 0 3 * * * 2099"),
-            "0 0 3 * * * 2099"
-        );
-        // Fewer than 5 fields is left as-is and rejected downstream by the parser.
-        assert_eq!(normalize_backup_schedule("0 3 * *"), "0 3 * *");
-        assert!(cron::Schedule::from_str(&normalize_backup_schedule("0 3 * *")).is_err());
-        // Whitespace-only normalizes to empty (caller's guard treats it as unset).
-        assert_eq!(normalize_backup_schedule("   "), "");
     }
 
     // ---- maybe_run_backup ----
@@ -6659,7 +6136,7 @@ mod tests {
 
     // ---- Helper: build a Recorder against a mock client ----
 
-    fn make_recorder(client: &Client) -> Recorder {
+    pub(super) fn make_recorder(client: &Client) -> Recorder {
         Recorder::new(
             client.clone(),
             kube::runtime::events::Reporter {
@@ -6871,7 +6348,7 @@ mod tests {
 
     // ---- Helper: build a minimal ServarrApp for testing ----
 
-    fn make_test_app(name: &str, ns: &str, app_type: AppType) -> ServarrApp {
+    pub(super) fn make_test_app(name: &str, ns: &str, app_type: AppType) -> ServarrApp {
         use servarr_crds::ServarrAppSpec;
         let spec = ServarrAppSpec {
             app: app_type,
@@ -7004,6 +6481,8 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
+                transmission_settings: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -7090,6 +6569,8 @@ mod tests {
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
+                rpc_auth: None,
+                transmission_settings: None,
                 queue_observed: None,
                 download_loops: Vec::new(),
                 health_warnings: None,
@@ -7175,7 +6656,7 @@ mod tests {
         )
         .await;
 
-        let result = discover_namespace_apps(&client, "test").await;
+        let result = discover_apps(&client, "test").await.map(|d| d.apps);
         assert!(
             result.is_ok(),
             "discover_namespace_apps should succeed, got: {result:?}"
@@ -7248,7 +6729,7 @@ mod tests {
         )
         .await;
 
-        let result = discover_namespace_apps(&client, "test").await;
+        let result = discover_apps(&client, "test").await.map(|d| d.apps);
         assert!(
             result.is_ok(),
             "discover_namespace_apps should succeed, got: {result:?}"
@@ -7263,6 +6744,47 @@ mod tests {
         assert!(
             !apps.iter().any(|a| a.name == "my-transmission"),
             "Transmission should not be in discovered results"
+        );
+    }
+
+    /// A sync-eligible app with no `apiKeySecret` is reported as keyless, so a
+    /// sync that auto-removes stale registrations can keep them instead of
+    /// deleting the registration of an app it cannot sync.
+    #[tokio::test]
+    async fn discover_apps_reports_a_keyless_app() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": {},
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let discovery = discover_apps(&client, "test").await.unwrap();
+        assert!(discovery.apps.is_empty());
+        assert!(discovery.unreadable.is_empty());
+        assert_eq!(discovery.keyless.len(), 1);
+        assert_eq!(
+            discovery.keyless[0],
+            (AppType::Sonarr, "my-sonarr".to_string())
         );
     }
 
@@ -7796,6 +7318,471 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    /// A keyless Sonarr cannot be synced, so it must not look like a vanished
+    /// app. The stale registration stays, and the sync reports the failure.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_keeps_registrations_when_an_app_is_keyless() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // One Sonarr with no apiKeySecret: it is keyless, not vanished.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr still holds the registration.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 5,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [{ "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" }],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // No DELETE must fire: the registration is kept.
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        // The registration is kept, so the sync succeeds.
+        assert!(result.is_ok());
+    }
+
+    /// A rotated API key must reach Prowlarr. The update path compares the
+    /// registered key, not only the name, so a new key is PUT to the app.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_updates_when_the_api_key_rotates() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // One discovered Sonarr whose Secret holds the new key.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "cm90YXRlZC1rZXk=" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr still holds the old key for the same baseUrl.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "old-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // The rotated key must be PUT to the existing app.
+        Mock::given(method("PUT"))
+            .and(path_regex("/api/v1/applications/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "rotated-key" }
+                ],
+                "tags": []
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
+    /// A failed add must be reported, not swallowed. The sync returns the
+    /// failure message so the tenant sees which app failed.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_reports_an_add_failure() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr rejects the new application.
+        Mock::given(method("POST"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        let message = result
+            .expect_err("the sync must report the add failure")
+            .to_string();
+        assert!(message.contains("my-sonarr"), "{message}");
+    }
+
+    /// Radarr and Lidarr take the same add path as Sonarr, with their own
+    /// implementation and config contract names.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_adds_radarr_and_lidarr() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [
+                    {
+                        "apiVersion": "servarr.dev/v1alpha1",
+                        "kind": "ServarrApp",
+                        "metadata": {
+                            "name": "my-radarr",
+                            "namespace": "test",
+                            "uid": "radarr-uid",
+                            "resourceVersion": "1"
+                        },
+                        "spec": { "app": "Radarr", "apiKeySecret": "radarr-key" }
+                    },
+                    {
+                        "apiVersion": "servarr.dev/v1alpha1",
+                        "kind": "ServarrApp",
+                        "metadata": {
+                            "name": "my-lidarr",
+                            "namespace": "test",
+                            "uid": "lidarr-uid",
+                            "resourceVersion": "1"
+                        },
+                        "spec": { "app": "Lidarr", "apiKeySecret": "lidarr-key" }
+                    }
+                ]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        for name in ["radarr-key", "lidarr-key"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1", "kind": "Secret",
+                    "metadata": { "name": name, "namespace": "test" },
+                    "data": { "api-key": "c29uYXJyLWtleQ==" }
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 1,
+                "name": "my-radarr",
+                "syncLevel": "fullSync",
+                "implementation": "Radarr",
+                "configContract": "RadarrSettings",
+                "fields": [],
+                "tags": []
+            })))
+            .expect(2)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
+    /// A stale registration with no id has no delete endpoint. The sync must
+    /// report it instead of deleting id 0 or dropping it silently.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_reports_a_stale_app_without_an_id() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // No apps discovered in the namespace.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": []
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr holds a stale registration that carries no id.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "name": "old-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [{ "name": "baseUrl", "value": "http://old-sonarr.test.svc:8989" }],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // No DELETE may fire: there is no id to delete.
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        let message = result
+            .expect_err("the sync must report the id-less stale app")
+            .to_string();
+        assert!(message.contains("old-sonarr"), "{message}");
     }
 
     // ---- sync_bazarr_apps tests ----
@@ -8455,6 +8442,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_maintainerr_names_an_app_whose_key_cannot_be_read() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let m_server = MockServer::start().await;
+
+        let maintainerr = maintainerr_app_with_plex_sync(None);
+        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
+        // The secret of this Seerr app does not exist.
+        let seerr = json!([{
+            "apiVersion": "servarr.dev/v1alpha1",
+            "kind": "ServarrApp",
+            "metadata": { "name": "my-seerr", "namespace": "test" },
+            "spec": { "app": "Seerr", "apiKeySecret": "gone", "serviceName": "requests" }
+        }]);
+        mount_servarrapps_list(&mock_server, seerr).await;
+        mount_maintainerr_list_mocks(&m_server).await;
+
+        let message =
+            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri()))
+                .await
+                .expect_err("an unreadable app is a failed sync")
+                .to_string();
+
+        assert!(
+            message.contains("seerr my-seerr: cannot read the API key Secret"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
     async fn sync_maintainerr_plex_token_secret_api_error_counts_as_failure() {
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -8919,6 +8936,86 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// A Prowlarr application with no id must fail Transient, never delete by id 0.
+    /// A delete of id 0 that 404s would classify as Terminal and release the
+    /// finalizer, leaving the real registration in Prowlarr.
+    #[tokio::test]
+    async fn cleanup_prowlarr_registration_without_id_is_transient() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+
+        let sonarr = make_test_app("my-sonarr", "test", AppType::Sonarr);
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": { "name": "my-prowlarr", "namespace": "test",
+                                  "uid": "prowl-uid", "resourceVersion": "1" },
+                    "spec": {
+                        "app": "Prowlarr",
+                        "apiKeySecret": "my-prowlarr-api-key",
+                        "prowlarrSync": { "enabled": true }
+                    }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/my-prowlarr-api-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "my-prowlarr-api-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr has the Sonarr app registered, but with no id.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "name": "Sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "sonarr-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+        // No DELETE mock is mounted. If the code deletes by id 0, wiremock answers
+        // 404, which classifies as Terminal, and the assertion below fails.
+
+        let obj_ref = sonarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = cleanup_prowlarr_registration(
+            &client,
+            &sonarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
     // ---- cleanup_seerr_registration ----
 
     #[tokio::test]
@@ -9172,6 +9269,7 @@ mod tests {
             last_backup_time: Some("2099-01-01T00:00:00Z".into()),
             last_backup_result: Some("success".into()),
             backup_count: 2,
+            pending_command_id: None,
         };
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(existing_status.clone()),
@@ -9196,6 +9294,37 @@ mod tests {
         let returned = result.expect("should return Some when backup not due");
         assert_eq!(returned.last_backup_result.as_deref(), Some("success"));
         assert_eq!(returned.backup_count, 2);
+    }
+
+    async fn mount_backup_list_once(server: &wiremock::MockServer, backups: serde_json::Value) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(backups))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    /// The first list is empty, and the `Backup` command completes.
+    async fn mount_backup_command(server: &wiremock::MockServer) {
+        use wiremock::matchers::{method, path};
+        mount_backup_list_once(server, serde_json::json!([])).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({ "id": 9 })),
+            )
+            .mount(server)
+            .await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": 9, "status": "completed" })),
+            )
+            .mount(server)
+            .await;
     }
 
     #[tokio::test]
@@ -9225,18 +9354,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → returns new backup
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 1,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // GET /api/v3/system/backup → list (called twice: pruning + backup_count)
         // 1 backup ≤ retention of 5 → no pruning needed
@@ -9291,17 +9409,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // 3 backups > retention of 2 → exactly one must be pruned.
         Mock::given(method("GET"))
@@ -9363,17 +9471,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 3,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
+        let made = json!([{ "id": 3, "name": "new.zip", "path": "/b/new.zip" }]);
+        mount_backup_list_once(&mock_server, made).await;
 
         // No Mock mounted for GET /api/v3/system/backup, so list_backups() fails (wiremock
         // returns 404 for any unmatched request) — pruning must warn and count the failure,
@@ -9423,17 +9523,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 2,
-                "name": "sonarr_backup.zip",
-                "path": "/config/Backups/sonarr_backup.zip",
-                "size": 1048576,
-                "time": "2026-06-25T03:00:00Z"
-            })))
-            .mount(&mock_server)
-            .await;
+        mount_backup_command(&mock_server).await;
 
         // retention_count=0 → every existing backup must be pruned.
         Mock::given(method("GET"))
@@ -9491,9 +9581,10 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // POST /api/v3/system/backup → 500
+        // POST /api/v3/command → 500
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(ResponseTemplate::new(500).set_body_string("internal error"))
             .mount(&mock_server)
             .await;
@@ -9541,8 +9632,9 @@ mod tests {
 
         // Response body simulates upstream leaking internal detail that must
         // never reach a tenant-visible Event or status field (#398).
+        mount_backup_list_once(&mock_server, json!([])).await;
         Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
+            .and(path("/api/v3/command"))
             .respond_with(
                 ResponseTemplate::new(500)
                     .set_body_string("stack trace: /etc/sonarr/secrets.db line 42"),
@@ -9570,6 +9662,624 @@ mod tests {
     }
 
     // ---- seerr_sync_exists ----
+
+    /// Mounts a Seerr and one readable or unreadable *arr app, then runs the Seerr sync.
+    async fn run_seerr_sync(
+        mock_server: &MockServer,
+        app_type: AppType,
+        key_status: u16,
+    ) -> String {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+        let mut arr = make_test_app("my-arr", "test", app_type);
+        arr.spec.api_key_secret = Some("arr-key".to_string());
+
+        let secret = json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "seerr-key", "namespace": "test" },
+            "data": { "api-key": "c29uYXJyLWtleQ==" }
+        });
+        for (name, status) in [("seerr-key", 200), ("arr-key", key_status)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(secret.clone()))
+                .mount(mock_server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [arr]
+            })))
+            .mount(mock_server)
+            .await;
+
+        let obj_ref = seerr.object_ref(&());
+        let uri = mock_server.uri();
+        sync_seerr_servers(&client, &seerr, "test", &recorder, &obj_ref, Some(&uri))
+            .await
+            .expect_err("the sync must report the failure")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn sync_seerr_servers_keeps_servers_when_an_app_cannot_be_read() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/settings/radarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 1, "name": "my-arr", "hostname": "my-arr.test.svc", "port": 7878,
+                "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/movies", "is4k": false,
+                "minimumAvailability": "released", "isDefault": true
+            }])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let message = run_seerr_sync(&mock_server, AppType::Radarr, 403).await;
+        assert!(
+            message.contains("cannot read the API key Secret"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_seerr_servers_reports_a_server_that_cannot_be_added() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        for kind in ["sonarr", "radarr"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/settings/{kind}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&mock_server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&mock_server)
+            .await;
+
+        let message = run_seerr_sync(&mock_server, AppType::Sonarr, 200).await;
+        assert!(message.contains("add my-arr"), "{message}");
+    }
+
+    /// Mount the shared Seerr sync mocks and run one sync pass.
+    ///
+    /// The caller mounts the discovered apps' API key Secrets and any
+    /// add/update/remove response mocks before calling this helper.
+    async fn run_seerr_sync_pass(
+        mock_server: &MockServer,
+        seerr: &ServarrApp,
+        arr_items: serde_json::Value,
+        existing_sonarr: serde_json::Value,
+        existing_radarr: serde_json::Value,
+    ) -> Result<(), String> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/seerr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "seerr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": arr_items
+            })))
+            .mount(mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(existing_sonarr))
+            .mount(mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/settings/radarr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(existing_radarr))
+            .mount(mock_server)
+            .await;
+
+        let obj_ref = seerr.object_ref(&());
+        let uri = mock_server.uri();
+        match sync_seerr_servers(&client, seerr, "test", &recorder, &obj_ref, Some(&uri)).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// A discovered Sonarr and Radarr with no existing registration take the
+    /// add path in Seerr. Both must be created.
+    #[tokio::test]
+    async fn sync_seerr_servers_adds_sonarr_and_radarr() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+
+        for name in ["sonarr-key", "radarr-key"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1", "kind": "Secret",
+                    "metadata": { "name": name, "namespace": "test" },
+                    "data": { "api-key": "c29uYXJyLWtleQ==" }
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+
+        let arr_items = json!([
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-sonarr", "namespace": "test",
+                    "uid": "sonarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+            },
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-radarr", "namespace": "test",
+                    "uid": "radarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Radarr", "apiKeySecret": "radarr-key" }
+            }
+        ]);
+
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+                "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+                "enableSeasonFolders": true, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/settings/radarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 2, "name": "my-radarr", "hostname": "my-radarr.test.svc",
+                "port": 7878, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/movies", "is4k": false,
+                "minimumAvailability": "released", "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result =
+            run_seerr_sync_pass(&mock_server, &seerr, arr_items, json!([]), json!([])).await;
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    /// An existing registration that matches a discovered app by hostname and
+    /// port takes the update path, not the add path.
+    #[tokio::test]
+    async fn sync_seerr_servers_updates_existing_servers() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+
+        for name in ["sonarr-key", "radarr-key"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1", "kind": "Secret",
+                    "metadata": { "name": name, "namespace": "test" },
+                    "data": { "api-key": "c29uYXJyLWtleQ==" }
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+
+        let arr_items = json!([
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-sonarr", "namespace": "test",
+                    "uid": "sonarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+            },
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-radarr", "namespace": "test",
+                    "uid": "radarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Radarr", "apiKeySecret": "radarr-key" }
+            }
+        ]);
+
+        // Seerr already holds both servers, matching the discovered apps.
+        let existing_sonarr = json!([{
+            "id": 3, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+            "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+            "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+            "enableSeasonFolders": true, "isDefault": false
+        }]);
+        let existing_radarr = json!([{
+            "id": 4, "name": "my-radarr", "hostname": "my-radarr.test.svc",
+            "port": 7878, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+            "activeProfileName": "p", "activeDirectory": "/movies", "is4k": false,
+            "minimumAvailability": "released", "isDefault": false
+        }]);
+
+        Mock::given(method("PUT"))
+            .and(path_regex("/settings/sonarr/3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 3, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+                "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+                "enableSeasonFolders": true, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("PUT"))
+            .and(path_regex("/settings/radarr/4"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 4, "name": "my-radarr", "hostname": "my-radarr.test.svc",
+                "port": 7878, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/movies", "is4k": false,
+                "minimumAvailability": "released", "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        // No Seerr server add may fire: both servers already exist. The matcher
+        // stays on the Seerr settings path, because the success event is a
+        // separate POST that this test does not mock.
+        Mock::given(method("POST"))
+            .and(path_regex("/settings/(sonarr|radarr)"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let result = run_seerr_sync_pass(
+            &mock_server,
+            &seerr,
+            arr_items,
+            existing_sonarr,
+            existing_radarr,
+        )
+        .await;
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    /// A Seerr registration that no discovered app matches is stale and must be
+    /// removed when auto-remove is on.
+    #[tokio::test]
+    async fn sync_seerr_servers_removes_stale_servers() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let arr_items = json!([
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-sonarr", "namespace": "test",
+                    "uid": "sonarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+            }
+        ]);
+
+        // Seerr holds a stale Sonarr that no discovered app matches.
+        let existing_sonarr = json!([{
+            "id": 9, "name": "old-sonarr", "hostname": "old-sonarr.test.svc",
+            "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+            "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+            "enableSeasonFolders": true, "isDefault": false
+        }]);
+
+        // The discovered Sonarr is added.
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+                "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+                "enableSeasonFolders": true, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        // The stale Sonarr is removed.
+        Mock::given(method("DELETE"))
+            .and(path_regex("/settings/sonarr/9"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 9, "name": "old-sonarr", "hostname": "old-sonarr.test.svc",
+                "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+                "enableSeasonFolders": true, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result =
+            run_seerr_sync_pass(&mock_server, &seerr, arr_items, existing_sonarr, json!([])).await;
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    /// A 4K instance takes the four_k defaults branch for both Sonarr and
+    /// Radarr, not the plain defaults branch.
+    #[tokio::test]
+    async fn sync_seerr_servers_uses_four_k_defaults() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+
+        for name in ["sonarr-key", "radarr-key"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1", "kind": "Secret",
+                    "metadata": { "name": name, "namespace": "test" },
+                    "data": { "api-key": "c29uYXJyLWtleQ==" }
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+
+        // Both apps carry the "4k" instance label.
+        let arr_items = json!([
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-sonarr", "namespace": "test",
+                    "uid": "sonarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key", "instance": "4k" }
+            },
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-radarr", "namespace": "test",
+                    "uid": "radarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Radarr", "apiKeySecret": "radarr-key", "instance": "4k" }
+            }
+        ]);
+
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+                "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/tv", "is4k": true,
+                "enableSeasonFolders": true, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/settings/radarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 2, "name": "my-radarr", "hostname": "my-radarr.test.svc",
+                "port": 7878, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
+                "activeProfileName": "p", "activeDirectory": "/movies", "is4k": true,
+                "minimumAvailability": "released", "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result =
+            run_seerr_sync_pass(&mock_server, &seerr, arr_items, json!([]), json!([])).await;
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    /// A Seerr app_config supplies the default profile and directory settings
+    /// used when registering a discovered server.
+    #[tokio::test]
+    async fn sync_seerr_servers_applies_seerr_config_defaults() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+        seerr.spec.app_config = Some(AppConfig::Seerr(Box::new(servarr_crds::SeerrConfig {
+            sonarr: Some(servarr_crds::SeerrServerDefaults {
+                profile_id: 2.0,
+                profile_name: "HD-1080p".into(),
+                root_folder: "/tv".into(),
+                minimum_availability: None,
+                enable_season_folders: Some(false),
+                four_k: None,
+            }),
+            radarr: Some(servarr_crds::SeerrServerDefaults {
+                profile_id: 3.0,
+                profile_name: "Ultra-HD".into(),
+                root_folder: "/movies".into(),
+                minimum_availability: Some("announced".into()),
+                enable_season_folders: None,
+                four_k: None,
+            }),
+            migrate_config_ownership: false,
+        })));
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let arr_items = json!([
+            {
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "metadata": {
+                    "name": "my-sonarr", "namespace": "test",
+                    "uid": "sonarr-uid", "resourceVersion": "1"
+                },
+                "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+            }
+        ]);
+
+        Mock::given(method("POST"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
+                "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 2,
+                "activeProfileName": "HD-1080p", "activeDirectory": "/tv", "is4k": false,
+                "enableSeasonFolders": false, "isDefault": false
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result =
+            run_seerr_sync_pass(&mock_server, &seerr, arr_items, json!([]), json!([])).await;
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    /// A failure to list the existing Sonarr servers is reported, not swallowed.
+    #[tokio::test]
+    async fn sync_seerr_servers_reports_a_list_failure() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+
+        let mut seerr = make_test_app("my-seerr", "test", AppType::Seerr);
+        seerr.spec.api_key_secret = Some("seerr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/seerr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "seerr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": []
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Seerr rejects the list request.
+        Mock::given(method("GET"))
+            .and(path("/settings/sonarr"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&mock_server)
+            .await;
+
+        let obj_ref = seerr.object_ref(&());
+        let uri = mock_server.uri();
+        let result =
+            sync_seerr_servers(&client, &seerr, "test", &recorder, &obj_ref, Some(&uri)).await;
+        let message = result
+            .expect_err("the sync must report the list failure")
+            .to_string();
+        assert!(
+            message.contains("failed to list Seerr Sonarr servers"),
+            "{message}"
+        );
+    }
 
     #[tokio::test]
     async fn seerr_sync_exists_returns_true_when_seerr_with_sync() {
@@ -10110,7 +10820,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_admin_credentials_transmission_success() {
+    async fn sync_admin_credentials_transmission_fails_when_no_credentials_are_asked() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -10135,7 +10845,11 @@ mod tests {
             .and(path("/transmission/rpc"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "result": "success",
-                "arguments": {}
+                "arguments": {
+                    "version": "4.0.0", "rpc-version": 17,
+                    "rpc-version-minimum": 1, "download-dir": "/downloads",
+                    "config-dir": "/config"
+                }
             })))
             .mount(&mock_server)
             .await;
@@ -10144,7 +10858,8 @@ mod tests {
         let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
 
         let cond = result.expect("expected Some(Condition)");
-        assert_eq!(cond.status, "True", "expected True but got {}", cond.status);
+        assert_eq!(cond.status, "False", "{}", cond.message);
+        assert!(cond.message.contains("does not ask"), "{}", cond.message);
     }
 
     #[tokio::test]
@@ -10169,7 +10884,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        // Unauthenticated attempt (session-set) gets 401; must not also match the
+        // The request without credentials gets 401; must not also match the
         // authenticated retry below, since wiremock picks the first matching mock.
         Mock::given(method("POST"))
             .and(path("/transmission/rpc"))
@@ -10402,8 +11117,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let err = discover_namespace_apps(&client, "test")
+        let err = discover_apps(&client, "test")
             .await
+            .map(|d| d.apps)
             .expect_err("a 403 on the ServarrApp list must surface as an error")
             .to_string();
 
@@ -10443,8 +11159,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let err = discover_namespace_apps(&client, "test")
+        let err = discover_apps(&client, "test")
             .await
+            .map(|d| d.apps)
             .expect_err("a malformed list body must surface as an error")
             .to_string();
 

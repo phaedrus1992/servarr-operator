@@ -415,48 +415,7 @@ fn build_volume_mounts(persistence: &PersistenceSpec, app: &ServarrApp) -> Vec<V
         });
     }
 
-    // Transmission watch dir + scripts volume
-    if matches!(app.spec.app, AppType::Transmission) {
-        mounts.push(VolumeMount {
-            name: "watch".into(),
-            mount_path: "/watch".into(),
-            ..Default::default()
-        });
-        if app.spec.admin_credentials.is_some() {
-            // Admin credentials secret mounted so apply-settings.sh (init container)
-            // and 99-transmission-auth.sh (custom-cont-init.d) can read them.
-            mounts.push(VolumeMount {
-                name: "admin-credentials".into(),
-                mount_path: "/run/secrets/admin".into(),
-                read_only: Some(true),
-                ..Default::default()
-            });
-            // Mount the auth script into LSIO's custom-cont-init.d so it runs
-            // AFTER init-transmission-config (confirmed by s6-rc dependency chain:
-            // init-transmission-config → init-config-end → ... → init-custom-files).
-            mounts.push(VolumeMount {
-                name: "scripts".into(),
-                mount_path: "/custom-cont-init.d/99-transmission-auth.sh".into(),
-                sub_path: Some("99-transmission-auth.sh".into()),
-                read_only: Some(true),
-                ..Default::default()
-            });
-            // init-transmission-config has no s6-rc dependency on init-envfile, so the
-            // two run in parallel. It can then miss FILE__USER/FILE__PASS and write
-            // rpc-authentication-required=false, which the custom script fixes only
-            // after the daemon may have read the file. This marker makes the ordering
-            // explicit.
-            mounts.push(VolumeMount {
-                name: "scripts".into(),
-                mount_path:
-                    "/etc/s6-overlay/s6-rc.d/init-transmission-config/dependencies.d/init-envfile"
-                        .into(),
-                sub_path: Some("init-envfile-dep".into()),
-                read_only: Some(true),
-                ..Default::default()
-            });
-        }
-    }
+    mounts.extend(crate::transmission_pod::volume_mounts(app));
 
     // Prowlarr custom indexer definitions
     if app
@@ -558,6 +517,11 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
                     k8s_openapi::api::core::v1::KeyToPath {
                         key: "settings-override.json".into(),
                         path: "settings-override.json".into(),
+                        mode: None,
+                    },
+                    k8s_openapi::api::core::v1::KeyToPath {
+                        key: "settings-user.json".into(),
+                        path: "settings-user.json".into(),
                         mode: None,
                     },
                     k8s_openapi::api::core::v1::KeyToPath {

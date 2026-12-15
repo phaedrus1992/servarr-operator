@@ -368,17 +368,22 @@ check_transmission_auth() {
   local deadline=$(( $(date +%s) + 60 ))
   while true; do
     # Step 1: get the session ID with the admin credentials.
-    local challenge session_id
-    challenge=$(curl -si --max-time 10 \
+    local challenge session_id curl_rc=0
+    challenge=$(curl -sSi --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
       -u "${ADMIN_USER}:${ADMIN_PASS}" \
-      -d '{"method":"session-get"}' 2>/dev/null || true)
+      -d '{"method":"session-get"}' 2>&1) || curl_rc=$?
     session_id=$(printf '%s\n' "$challenge" | session_id_from)
 
     if [[ -z "$session_id" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
-        echo "  media-transmission: FAIL (could not obtain a session ID with correct credentials)"
+        if [[ $curl_rc -ne 0 ]]; then
+          # A transport fault says nothing about the credentials.
+          echo "  media-transmission: FAIL (no RPC connection, curl exit ${curl_rc}: ${challenge})"
+        else
+          echo "  media-transmission: FAIL (the RPC answer has no session ID)"
+        fi
         dump_transmission_pod
         return 1
       fi
@@ -387,21 +392,21 @@ check_transmission_auth() {
     fi
 
     # Step 2: with session ID but no credentials → 401
-    local status_no_auth
+    local status_no_auth no_auth_rc=0
     status_no_auth=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
       -H "X-Transmission-Session-Id: ${session_id}" \
-      -d '{"method":"session-get"}' 2>/dev/null || echo "000")
+      -d '{"method":"session-get"}' 2>/dev/null) || no_auth_rc=$?
 
     # Step 3: with session ID + correct credentials → 200
-    local status_with_auth
+    local status_with_auth with_auth_rc=0
     status_with_auth=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
       -X POST "http://localhost:${lport}/transmission/rpc" \
       -H 'Content-Type: application/json' \
       -H "X-Transmission-Session-Id: ${session_id}" \
       -u "${ADMIN_USER}:${ADMIN_PASS}" \
-      -d '{"method":"session-get"}' 2>/dev/null || echo "000")
+      -d '{"method":"session-get"}' 2>/dev/null) || with_auth_rc=$?
 
     if [[ "$status_no_auth" == "401" && "$status_with_auth" == "200" ]]; then
       echo "  media-transmission: OK (auth enforced: no-creds=401, correct-creds=200)"
@@ -410,7 +415,8 @@ check_transmission_auth() {
 
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
-           "got no-creds=${status_no_auth} and correct-creds=${status_with_auth})"
+           "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
+           "curl exits ${no_auth_rc} and ${with_auth_rc})"
       dump_transmission_pod
       return 1
     fi

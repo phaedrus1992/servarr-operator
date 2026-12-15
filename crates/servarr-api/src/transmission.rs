@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use crate::client::ApiError;
 use crate::health::HealthCheck;
 
 mod auth;
+mod session;
 use auth::basic_auth_header;
 
 const SESSION_HEADER: &str = "X-Transmission-Session-Id";
@@ -226,11 +228,6 @@ impl TransmissionClient {
         self.rpc_call("session-get", None).await
     }
 
-    /// Fetch transfer statistics via `session-stats`.
-    pub async fn session_stats(&self) -> Result<SessionStats, ApiError> {
-        self.rpc_call("session-stats", None).await
-    }
-
     /// Fetch torrents via `torrent-get`. `fields` selects which attributes Transmission
     /// returns; pass `hashes` to scope the request to specific torrents by their stable
     /// `hashString` (not the process-local numeric `id`, which is unstable across a
@@ -277,22 +274,6 @@ impl TransmissionClient {
         Ok(())
     }
 
-    /// Set authentication credentials via `session-set`.
-    ///
-    /// Enables RPC authentication and sets the username and password.
-    /// Note: the new credentials only take effect after a Transmission restart
-    /// or when the client reconnects. Create a new `TransmissionClient` with
-    /// the updated credentials for subsequent calls.
-    pub async fn session_set_auth(&self, username: &str, password: &str) -> Result<(), ApiError> {
-        let args = serde_json::json!({
-            "rpc-authentication-required": true,
-            "rpc-username": username,
-            "rpc-password": password,
-        });
-        let _: serde_json::Value = self.rpc_call("session-set", Some(args)).await?;
-        Ok(())
-    }
-
     /// Execute an RPC call, handling the session-ID handshake automatically.
     async fn rpc_call<T: serde::de::DeserializeOwned>(
         &self,
@@ -328,10 +309,10 @@ impl TransmissionClient {
     ) -> Result<T, ApiError> {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             return Err(ApiError::ApiResponse { status, body });
         }
-        let rpc_resp: RpcResponse<T> = resp.json().await.map_err(ApiError::Request)?;
+        let rpc_resp: RpcResponse<T> = resp.bounded_json().await?;
         if rpc_resp.result != "success" {
             return Err(ApiError::OperationFailed {
                 message: rpc_resp.result,
@@ -452,41 +433,6 @@ mod tests {
             matches!(result, Err(ApiError::ApiResponse { status: 500, .. })),
             "expected ApiResponse with status 500, got {result:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn session_set_auth_sends_correct_arguments() {
-        let server = MockServer::start().await;
-        // First request returns 409 with a session ID
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .respond_with(
-                ResponseTemplate::new(409).append_header("X-Transmission-Session-Id", "sess-abc"),
-            )
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        // Retry succeeds. The body constraint plus `expect_at_least(1)` prove the
-        // session-set RPC was actually sent with the intended arguments — a call that
-        // is dropped entirely, or that builds the wrong payload, leaves this mock
-        // unmatched and the test fails.
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(body_partial_json(serde_json::json!({
-                "method": "session-set",
-                "arguments": {
-                    "rpc-authentication-required": true,
-                    "rpc-username": "admin",
-                    "rpc-password": "secret",
-                },
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(rpc_ok(serde_json::json!({}))))
-            .expect(1..)
-            .mount(&server)
-            .await;
-
-        let client = TransmissionClient::new(&server.uri(), None).unwrap();
-        client.session_set_auth("admin", "secret").await.unwrap();
     }
 
     #[tokio::test]

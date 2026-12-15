@@ -24,7 +24,7 @@ kubectl logs deploy/servarr-operator --previous
 ```bash
 kubectl get clusterrole | grep servarr
 kubectl get clusterrolebinding | grep servarr
-kubectl get sa -n <operator-namespace>
+kubectl get servarrapp -n <operator-namespace>
 ```
 
 Look for errors like `is forbidden: User "system:serviceaccount:..." cannot` in the pod logs.
@@ -71,7 +71,7 @@ servarr-operator crd | kubectl apply -f -
 A `ServarrApp` resource shows `Ready: false` indefinitely. The managed Deployment exists but has 0 ready replicas.
 
 ```bash
-kubectl get sa
+kubectl get servarrapp
 # NAME      APP        READY
 # sonarr    Sonarr     false
 ```
@@ -89,7 +89,7 @@ kubectl describe pod <pod-name>
 **Check ServarrApp conditions:**
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.status.conditions}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions}' | jq .
 ```
 
 Look for `DeploymentReady: False` and `Degraded: True` conditions.
@@ -185,7 +185,7 @@ If you see managers other than `servarr-operator`, something else is editing the
 **Check operator events:**
 
 ```bash
-kubectl describe sa <name> | grep -A2 DriftDetected
+kubectl describe servarrapp <name> | grep -A2 DriftDetected
 ```
 
 ### Fix
@@ -289,7 +289,7 @@ If `namespace` is empty, the route assumes the Gateway is in the same namespace 
 The ServarrApp status shows backup errors, or backups never run despite being configured.
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.status.backupStatus}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.status.backupStatus}' | jq .
 ```
 
 Output shows `last_backup_result` containing an error message, or the field is absent entirely.
@@ -299,7 +299,7 @@ Output shows `last_backup_result` containing an error message, or the field is a
 **Check if backup is configured correctly:**
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.spec.backup}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.spec.backup}' | jq .
 ```
 
 Ensure `enabled: true` and `schedule` is a valid cron expression.
@@ -307,7 +307,7 @@ Ensure `enabled: true` and `schedule` is a valid cron expression.
 **Check if apiKeySecret is set:**
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.spec.apiKeySecret}'
+kubectl get servarrapp <name> -o jsonpath='{.spec.apiKeySecret}'
 ```
 
 **Verify the secret exists and contains the `api-key` field:**
@@ -371,7 +371,7 @@ kubectl describe netpol <name>
 **Check the NetworkPolicy config on the CR:**
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.spec.networkPolicyConfig}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.spec.networkPolicyConfig}' | jq .
 ```
 
 **Test DNS from the pod:**
@@ -433,7 +433,7 @@ Prowlarr has `prowlarrSync.enabled: true` but discovered apps do not appear in P
 **Check the Prowlarr sync config:**
 
 ```bash
-kubectl get sa <prowlarr-name> -o jsonpath='{.spec.prowlarrSync}' | jq .
+kubectl get servarrapp <prowlarr-name> -o jsonpath='{.spec.prowlarrSync}' | jq .
 ```
 
 **Check operator logs for sync details:**
@@ -447,13 +447,13 @@ Look for `skipping app: failed to read API key` messages.
 **List all ServarrApps in the target namespace:**
 
 ```bash
-kubectl get sa -n <target-namespace>
+kubectl get servarrapp -n <target-namespace>
 ```
 
 **Check which apps have apiKeySecret set:**
 
 ```bash
-kubectl get sa -n <target-namespace> -o custom-columns='NAME:.metadata.name,APP:.spec.app,API_KEY_SECRET:.spec.apiKeySecret'
+kubectl get servarrapp -n <target-namespace> -o custom-columns='NAME:.metadata.name,APP:.spec.app,API_KEY_SECRET:.spec.apiKeySecret'
 ```
 
 ### Fix
@@ -526,7 +526,7 @@ Look for `OOMKilled` (out of memory) or `Error` (exit code non-zero).
 
 ```bash
 kubectl top pod <pod-name>
-kubectl get sa <name> -o jsonpath='{.spec.resources}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.spec.resources}' | jq .
 ```
 
 **Check liveness probe timing:**
@@ -623,6 +623,50 @@ kubectl logs deploy/servarr-operator | grep -i orphan
 
 ---
 
+### A child app is refused
+
+The stack status shows a `ChildrenApplied: False` condition when the API server refuses a child `ServarrApp`.
+The condition message names each refused child.
+For a denial by the operator webhook, the message gives the cause.
+For an invalid object, the message names the field.
+The stack applies the other apps.
+A tier after the refused app waits, because the refused app is not ready.
+
+```bash
+kubectl get ms <name> -o jsonpath='{.status.conditions[?(@.type=="ChildrenApplied")]}' | jq .
+```
+
+Correct the cause in `spec.apps` or `spec.defaults` of the `MediaStack`.
+
+### Transmission accepts requests without credentials
+
+The `RpcAuthEnforced` condition is `False`, and a `RpcAuthNotEnforced` Warning Event is present.
+`adminCredentials` is set, but the daemon did not ask for them.
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="RpcAuthEnforced")]}' | jq .
+kubectl logs deploy/<name> | grep transmission-auth
+```
+
+The log of the start script names a failure to write `settings.json`.
+A host AppArmor profile can also stop the daemon from reading the file.
+The status `Unknown` means that the operator got another answer, or none.
+
+### Transmission runs with other settings than the ServarrApp
+
+The `TransmissionSettingsApplied` condition is `False`, and a `SettingsNotApplied` Warning Event is present.
+The condition names the keys of `appConfig.transmission.settings` that the daemon reports with another value.
+The start script of the pod failed to apply the settings again, and the daemon runs with the values of the image.
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="TransmissionSettingsApplied")]}' | jq .
+kubectl logs deploy/<name> | grep transmission-auth
+```
+
+The log line `Could not apply the settings from the ServarrApp` gives the cause.
+Delete the pod after you correct the cause.
+The status `Unknown` means that the operator could not read the settings from the daemon.
+
 ## 10. Stuck Download Queues
 
 ### Symptom
@@ -631,7 +675,7 @@ A Transmission torrent stays in an error state and reports `"No data found!"`, e
 A Servarr app (Sonarr, Radarr, or Lidarr) cannot import a finished download, because its files are missing.
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.status.conditions[?(@.type=="DownloadDataHealthy")]}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="DownloadDataHealthy")]}' | jq .
 ```
 
 ### Diagnosis
@@ -686,7 +730,7 @@ spec:
 **Check the health check settings:**
 
 ```bash
-kubectl get sa <name> -o jsonpath='{.spec.apiHealthCheck}' | jq .
+kubectl get servarrapp <name> -o jsonpath='{.spec.apiHealthCheck}' | jq .
 ```
 
 ### Fix
@@ -781,3 +825,33 @@ That event means that the migration is requested, but `uid`, `gid`, `security`, 
 
 Set `appConfig.seerr.migrateConfigOwnership: true`.
 See [Config file ownership](backup-restore.md#config-file-ownership) for the limits of this option.
+
+## 12. Transmission Init Container Fails on `settings.json`
+
+### Symptom
+
+The `apply-settings` init container of a `Transmission` app with `adminCredentials` fails.
+Its log says `the admin credentials are not in /config/settings.json`.
+
+### Diagnosis
+
+```bash
+kubectl logs <pod-name> -c apply-settings
+```
+
+The log names the cause: the file is not readable JSON, or the container cannot write it.
+
+### Fix
+
+The usual cause is file ownership on an adopted volume.
+Run `chown <uid>:<gid> settings.json` on the config volume, with the `uid` and `gid` of the app (default `65534`).
+As an alternative, remove the file. Then delete the pod.
+The operator stops the pod here because the daemon could start with RPC authentication off.
+
+### A host AppArmor profile has the same effect
+
+A node can load an AppArmor profile named `transmission-daemon` that also applies in the container.
+The daemon then cannot read `settings.json`, and it accepts RPC requests without credentials.
+The init container does not detect this.
+Check the node with `sudo aa-status | grep transmission`, and remove the profile on the host.
+

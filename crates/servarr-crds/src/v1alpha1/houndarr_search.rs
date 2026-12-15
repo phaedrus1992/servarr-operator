@@ -16,6 +16,25 @@ pub struct HoundarrSearchDefaults {
     /// Search for upgrades.
     #[serde(default = "enabled")]
     pub upgrade_enabled: bool,
+    /// Items per missing search. Unset keeps the Houndarr default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub batch_size: Option<u32>,
+    /// Missing searches per hour. Unset keeps the Houndarr default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hourly_cap: Option<u32>,
+    /// How Houndarr searches Sonarr for missing items. Unset keeps the Houndarr default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sonarr_search_mode: Option<HoundarrSonarrSearchMode>,
+}
+
+/// The missing-search strategy of a Sonarr instance, as Houndarr names it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+pub enum HoundarrSonarrSearchMode {
+    #[serde(rename = "episode")]
+    Episode,
+    #[serde(rename = "season_context")]
+    SeasonContext,
 }
 
 fn enabled() -> bool {

@@ -746,14 +746,34 @@ spec:
                           description: Search modes of newly registered instances. All modes are on when absent.
                           nullable: true
                           properties:
+                            batchSize:
+                              description: Items per missing search. Unset keeps the Houndarr default.
+                              format: uint32
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
                             cutoffEnabled:
                               default: true
                               description: Search for items below the quality cutoff.
                               type: boolean
+                            hourlyCap:
+                              description: Missing searches per hour. Unset keeps the Houndarr default.
+                              format: uint32
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
                             missingEnabled:
                               default: true
                               description: Search for missing items.
                               type: boolean
+                            sonarrSearchMode:
+                              description: How Houndarr searches Sonarr for missing items. Unset keeps the Houndarr default.
+                              enum:
+                              - episode
+                              - season_context
+                              - null
+                              nullable: true
+                              type: string
                             upgradeEnabled:
                               default: true
                               description: Search for upgrades.

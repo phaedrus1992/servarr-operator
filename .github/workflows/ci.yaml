@@ -93,6 +93,9 @@ jobs:
       - name: Test the CRD generation script
         run: bash scripts/generate-crds_test.sh
 
+      - name: Test the AppArmor unload script
+        run: bash scripts/unload-transmission-apparmor_test.sh
+
   image-defaults-sync:
     runs-on: ubuntu-latest
     steps:
@@ -102,7 +105,7 @@ jobs:
           persist-credentials: false
 
       - name: Check image defaults are in sync
-        run: bash scripts/sync-image-defaults.sh && git diff --exit-code charts/servarr-operator/values.yaml
+        run: bash scripts/sync-image-defaults.sh && git diff --exit-code charts/servarr-operator/values.yaml docs/installation.md
 
   # ── Stage 2: Analysis + Tests ──────────────────────────────────────────
   clippy:
@@ -209,12 +212,7 @@ jobs:
         # operator: it denies the container's daemon /config/settings.json, so the
         # daemon runs on built-in defaults and the credential check measures the
         # host. Remove it before the cluster starts.
-        run: |
-          if [ -f /etc/apparmor.d/transmission ]; then
-            sudo apparmor_parser -R /etc/apparmor.d/transmission
-          else
-            echo "no transmission AppArmor profile on this runner"
-          fi
+        run: bash scripts/unload-transmission-apparmor.sh
 
       - name: Set up kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2

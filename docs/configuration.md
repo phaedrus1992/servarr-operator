@@ -590,11 +590,27 @@ App-specific configuration. This is a tagged enum -- use the variant name matchi
 | `peerPort` | `PeerPortConfig` | -- |
 | `auth` | `TransmissionAuth` | -- |
 
-The LinuxServer image sets the RPC IP whitelist at each pod start, after the operator.
-It turns the whitelist off unless the `WHITELIST` environment variable is set, so `rpc-whitelist-enabled` and `rpc-whitelist` in `settings` have no lasting effect.
-An app with no `adminCredentials` therefore accepts RPC calls from any client that can reach it.
+The operator writes its default settings, and the keys in `settings` replace the defaults with the same name.
+A key that is in neither stays as Transmission last wrote it.
+
+The LinuxServer image writes some of these keys again at each pod start, such as `rpc-whitelist-enabled` and `rpc-host-whitelist-enabled`.
+After that, the operator applies your `settings` one more time, so your values have effect.
+A `rpc-whitelist` of yours must also hold the addresses of the operator and of the apps that call Transmission.
+The operator adds the loopback addresses `127.0.0.1` and `::1` for the health probe.
+With `rpc-host-whitelist-enabled`, the list must hold the Service name.
+If you set no whitelist keys, the image turns the IP whitelist off unless the `WHITELIST` environment variable is set.
+An app with no `adminCredentials` accepts RPC calls from any client that can reach it.
 Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
-To turn the whitelist on, set `WHITELIST` in `env`. A whitelisted client is exempt from the RPC credentials.
+
+When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
+The `RpcAuthEnforced` condition is `False` when Transmission accepts that request.
+
+The operator also reads the settings in use with `session-get` at each reconcile, when `apiHealthCheck` is on.
+The `TransmissionSettingsApplied` condition is `False` when a key of `settings` has another value in the daemon.
+The condition names the keys, and not their values.
+A `SettingsNotApplied` Warning Event is published.
+A key that the daemon does not report cannot be checked, such as `rpc-password`. The message of a `True` condition names these keys.
+The condition is `Unknown` when the operator cannot read the settings from the daemon.
 
 **PeerPortConfig fields:**
 
@@ -605,6 +621,12 @@ To turn the whitelist on, set `WHITELIST` in `env`. A whitelisted client is exem
 | `randomOnStart` | `bool` | `false` |
 | `randomLow` | `int32` | `49152` |
 | `randomHigh` | `int32` | `65535` |
+
+`randomOnStart` makes Transmission pick a new port at each start.
+The daemon then ignores the `port` value.
+The Service, the NetworkPolicy, and the host port keep the fixed `port` value.
+Peers cannot reach the daemon through them when `randomOnStart` is `true`.
+Set `randomOnStart` to `false` when other peers must connect to this app.
 
 **TransmissionAuth fields:**
 
@@ -868,7 +890,7 @@ Enables API-level health checking that hits the application's API endpoint (rath
 
 `intervalSeconds` limits how often a healthy app is re-polled: once a health condition is `True`, further probes are skipped until the interval elapses. Error, `Unknown`, and `False` conditions are re-polled immediately (not throttled), so a failure surfaces right away instead of waiting out the window. Set `intervalSeconds` to `0` to probe on every reconcile.
 
-**Scope: `intervalSeconds` does not bound the Transmission admin-credentials sync.** For a `Transmission`-type app with `adminCredentials` configured, the operator applies those credentials to Transmission's RPC endpoint (`session-set`) on every reconcile regardless of `intervalSeconds` -- this is deliberate, not an oversight. Transmission's LSIO-based container image resets RPC authentication to disabled on every container start; the admin-credentials sync is the only mechanism that re-enables it, and it must run on the very next reconcile after a restart to avoid leaving the RPC endpoint unauthenticated. A time-based throttle keyed on the last successful sync can't distinguish "nothing changed" from "the container just restarted and reset its auth state," so this RPC intentionally stays outside `intervalSeconds`'s scope.
+**Scope: `intervalSeconds` does not bound the Transmission credential check.** For a `Transmission` app with `adminCredentials`, the operator checks on every reconcile that the daemon asks for the credentials and accepts them. The pod writes the credentials at start. The operator cannot turn authentication on through RPC, because Transmission ignores those keys in `session-set`. When `AdminCredentialsConfigured` is `False`, read the `transmission-auth` lines of the pod log, then delete the pod.
 
 ```yaml
 spec:
@@ -1224,6 +1246,9 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 | `searchDefaults.missingEnabled` | `bool` | `true` |
 | `searchDefaults.cutoffEnabled` | `bool` | `true` |
 | `searchDefaults.upgradeEnabled` | `bool` | `true` |
+| `searchDefaults.batchSize` | `uint32`, 1 or more | Unset, so Houndarr uses its default |
+| `searchDefaults.hourlyCap` | `uint32` | Unset, so Houndarr uses its default |
+| `searchDefaults.sonarrSearchMode` | `episode` or `season_context` | Unset, so Houndarr uses its default |
 | `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
 
 ```yaml

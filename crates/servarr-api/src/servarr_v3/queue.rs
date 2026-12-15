@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
-use super::{AppKind, ServarrClient, map_sdk_err};
+use super::{AppKind, ServarrClient};
 use crate::client::ApiError;
 
 /// Records per page. The largest page that the arr apps serve without a long query.
@@ -75,7 +75,7 @@ fn label(
 
 macro_rules! page_from {
     ($response:expr) => {{
-        let response = $response.map_err(map_sdk_err)?;
+        let response = $response.map_err(ApiError::from)?;
         Page {
             total: response
                 .total_records

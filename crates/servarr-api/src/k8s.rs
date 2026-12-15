@@ -75,10 +75,25 @@ pub fn kube_err_summary(e: &kube::Error) -> String {
 /// generic string with no `Display` passthrough at all, since several non-`Api` variants can
 /// carry secrets or infra endpoint detail (see `kube_err_summary`'s docs).
 pub fn kube_err_public_summary(e: &kube::Error) -> String {
-    match e {
-        kube::Error::Api(_) => kube_err_summary(e),
-        _ => "Kubernetes client error".to_string(),
-    }
+    let class = match e {
+        kube::Error::Api(_) => return kube_err_summary(e),
+        kube::Error::Auth(_) => "Kubernetes client authentication error",
+        kube::Error::SerdeError(_) => "Kubernetes response decode error",
+        kube::Error::Service(source) if is_timeout(source.as_ref()) => {
+            "Kubernetes request timed out"
+        }
+        kube::Error::Service(_) | kube::Error::HyperError(_) => "Kubernetes connection error",
+        _ => "Kubernetes client error",
+    };
+    class.to_string()
+}
+
+/// True when a cause in the chain reports a timeout.
+fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| {
+        let text = e.to_string().to_ascii_lowercase();
+        text.contains("timed out") || text.contains("timeout") || text.contains("elapsed")
+    })
 }
 
 /// Returns `true` when `e` means the API server reports the object as not found.
