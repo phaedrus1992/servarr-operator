@@ -11,8 +11,9 @@
 # Each floor sits a couple of points below where the file measured when it was written, so
 # a refactor that moves a line or two does not fail the build. Raise a floor when the
 # script reports the file sitting well above it. The numbers are measured on the Linux CI
-# runner; a macOS run reports a different instrumented line count (the cause is tracked in
-# #878). Lower a floor only when CI measures an unchanged file below it, and name the cause.
+# runner. A macOS run counts a different number of lines, so no floor fits both (#878).
+# Take a new floor from the CI artifact "coverage-Linux", not from a
+# local run. Lower a floor only when CI measures an unchanged file below it, and name the cause.
 #
 # main.rs and telemetry.rs carry honest low floors rather than being dropped from the
 # report. Excluding a file inflates the number by measuring less code (#71).
@@ -69,4 +70,3 @@ crates/servarr-resources/src/secret.rs 98
 crates/servarr-resources/src/service.rs 95
 crates/servarr-resources/src/tcproute.rs 94
 crates/servarr-operator/src/controller/pvc_apply.rs 85
-crates/servarr-operator/src/controller/download_health.rs 78

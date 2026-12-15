@@ -56,7 +56,7 @@ repos:
 
       - id: cargo-test-coverage
         name: cargo test (with coverage)
-        entry: bash -c 'mkdir -p .tmp && cargo llvm-cov --workspace --json --output-path .tmp/coverage.json && bash scripts/check-coverage.sh .tmp/coverage.json'
+        entry: bash -c 'mkdir -p .tmp && cargo llvm-cov --workspace --json --output-path .tmp/coverage.json && bash scripts/check-coverage.sh .tmp/coverage.json && cargo llvm-cov report --lcov --output-path .tmp/lcov.info'
         language: system
         pass_filenames: false
         stages: [pre-push]
