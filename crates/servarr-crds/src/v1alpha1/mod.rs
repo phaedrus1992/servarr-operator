@@ -1,6 +1,7 @@
 mod app_config;
 mod cleanuparr_config;
 mod cleanuparr_downloads;
+mod cleanuparr_rules;
 mod defaults;
 mod download_loops;
 mod houndarr_search;
@@ -17,6 +18,11 @@ pub use cleanuparr_config::{
     CleanuparrOrphanedFiles,
 };
 pub use cleanuparr_downloads::CleanuparrDownloadClientsSpec;
+pub use cleanuparr_rules::{
+    CleanuparrArrStrikes, CleanuparrDeadTorrent, CleanuparrDownloadCleaner, CleanuparrFailedImport,
+    CleanuparrPatternMode, CleanuparrPrivacy, CleanuparrQueueCleaner, CleanuparrSeedingRule,
+    CleanuparrSlowRule, CleanuparrStallRule, CleanuparrUnlinked,
+};
 pub use defaults::*;
 pub use download_loops::DownloadLoopDetectionSpec;
 pub use houndarr_search::{HoundarrSearchDefaults, HoundarrSonarrSearchMode};

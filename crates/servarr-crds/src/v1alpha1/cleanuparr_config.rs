@@ -3,6 +3,8 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::{CleanuparrArrStrikes, CleanuparrDownloadCleaner, CleanuparrQueueCleaner};
+
 /// The strict Cleanuparr blocklist. It is the default of `blocklistUrl`.
 pub const CLEANUPARR_BLOCKLIST_STRICT: &str =
     "https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist";
@@ -39,6 +41,15 @@ pub struct CleanuparrConfig {
     /// The orphaned-files scan of each Transmission download client.
     #[serde(default)]
     pub orphaned_files: Vec<CleanuparrOrphanedFiles>,
+    /// What the queue cleaner removes: failed imports, stalled downloads, and slow downloads.
+    #[serde(default)]
+    pub queue_cleaner: CleanuparrQueueCleaner,
+    /// What the download cleaner removes: seeded, dead, and unlinked torrents.
+    #[serde(default)]
+    pub download_cleaner: CleanuparrDownloadCleaner,
+    /// The failed-import strikes of each Arr kind.
+    #[serde(default)]
+    pub arr_failed_import_max_strikes: CleanuparrArrStrikes,
 }
 
 impl Default for CleanuparrConfig {
@@ -50,6 +61,9 @@ impl Default for CleanuparrConfig {
             content_blocker_enabled: true,
             blocklist_url: default_blocklist_url(),
             orphaned_files: Vec::new(),
+            queue_cleaner: CleanuparrQueueCleaner::default(),
+            download_cleaner: CleanuparrDownloadCleaner::default(),
+            arr_failed_import_max_strikes: CleanuparrArrStrikes::default(),
         }
     }
 }
@@ -116,6 +130,16 @@ impl CleanuparrConfig {
             }
             errors.extend(entry.validate(&label));
         }
+        let root = "appConfig.cleanuparr";
+        errors.extend(self.queue_cleaner.validate(&format!("{root}.queueCleaner")));
+        errors.extend(
+            self.download_cleaner
+                .validate(&format!("{root}.downloadCleaner")),
+        );
+        errors.extend(
+            self.arr_failed_import_max_strikes
+                .validate(&format!("{root}.arrFailedImportMaxStrikes")),
+        );
         errors
     }
 }
