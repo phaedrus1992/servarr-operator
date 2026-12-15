@@ -593,7 +593,7 @@ A key that is in neither stays as Transmission last wrote it.
 The LinuxServer image writes some of these keys again at each pod start, such as `rpc-whitelist-enabled` and `rpc-host-whitelist-enabled`.
 After that, the operator applies your `settings` one more time, so your values have effect.
 A `rpc-whitelist` of yours must also hold the addresses of the operator and of the apps that call Transmission.
-The operator adds `127.0.0.1` for the health probe.
+The operator adds the loopback addresses `127.0.0.1` and `::1` for the health probe.
 With `rpc-host-whitelist-enabled`, the list must hold the Service name.
 If you set no whitelist keys, the image turns the IP whitelist off unless the `WHITELIST` environment variable is set.
 An app with no `adminCredentials` accepts RPC calls from any client that can reach it.
@@ -611,6 +611,12 @@ The `RpcAuthEnforced` condition is `False` when Transmission accepts that reques
 | `randomOnStart` | `bool` | `false` |
 | `randomLow` | `int32` | `49152` |
 | `randomHigh` | `int32` | `65535` |
+
+`randomOnStart` makes Transmission pick a new port at each start.
+The daemon then ignores the `port` value.
+The Service, the NetworkPolicy, and the host port keep the fixed `port` value.
+Peers cannot reach the daemon through them when `randomOnStart` is `true`.
+Set `randomOnStart` to `false` when other peers must connect to this app.
 
 **TransmissionAuth fields:**
 
