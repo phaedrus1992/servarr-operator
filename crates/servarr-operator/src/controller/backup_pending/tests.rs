@@ -135,6 +135,11 @@ async fn requests_to(server: &wiremock::MockServer, route: &str) -> usize {
     received.iter().filter(|r| r.url.path() == route).count()
 }
 
+/// The number of Events that the operator sent to the mock Kubernetes API.
+async fn events_sent(server: &wiremock::MockServer) -> usize {
+    requests_to(server, "/apis/events.k8s.io/v1/namespaces/test/events").await
+}
+
 #[tokio::test]
 async fn a_pending_backup_that_completed_is_reported_as_success() {
     let reply = wiremock::ResponseTemplate::new(200)
@@ -147,6 +152,7 @@ async fn a_pending_backup_that_completed_is_reported_as_success() {
     // The app lists no backup, and the status held 3 before the run.
     assert_eq!(status.backup_count, 0);
     assert_eq!(requests_to(&server, "/api/v3/command").await, 0);
+    assert_eq!(events_sent(&server).await, 1);
 }
 
 #[tokio::test]
@@ -176,7 +182,7 @@ async fn a_pending_backup_that_failed_is_reported_as_an_error() {
     let reply =
         wiremock::ResponseTemplate::new(200).set_body_json(json!({ "id": 9, "status": "failed" }));
 
-    let (status, _server) = run_with_pending_command(reply).await;
+    let (status, server) = run_with_pending_command(reply).await;
 
     assert!(
         status
@@ -185,11 +191,12 @@ async fn a_pending_backup_that_failed_is_reported_as_an_error() {
             .is_some_and(|r| r.starts_with("error:"))
     );
     assert_eq!(status.pending_command_id, None);
+    assert_eq!(events_sent(&server).await, 1);
 }
 
 #[tokio::test]
 async fn a_pending_backup_that_the_app_forgot_is_reported_as_unknown() {
-    let (status, _server) = run_with_pending_command(wiremock::ResponseTemplate::new(404)).await;
+    let (status, server) = run_with_pending_command(wiremock::ResponseTemplate::new(404)).await;
 
     assert!(
         status
@@ -198,6 +205,7 @@ async fn a_pending_backup_that_the_app_forgot_is_reported_as_unknown() {
             .is_some_and(|r| r.starts_with("unknown:"))
     );
     assert_eq!(status.pending_command_id, None);
+    assert_eq!(events_sent(&server).await, 1);
 }
 
 #[tokio::test]
@@ -374,6 +382,8 @@ async fn a_failed_list_after_a_new_backup_keeps_the_previous_count() {
 
     assert_eq!(status.last_backup_result.as_deref(), Some("success"));
     assert_eq!(status.backup_count, 4);
+    // BackupStarted and BackupCompleted.
+    assert_eq!(events_sent(&server).await, 2);
 }
 
 fn secret_ok_for(name: &str) -> wiremock::ResponseTemplate {

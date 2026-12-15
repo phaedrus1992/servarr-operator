@@ -224,6 +224,14 @@ mod tests {
     }
 
     #[test]
+    fn two_unsigned_integers_above_the_signed_range_compare_exactly() {
+        let top = json!(u64::MAX);
+
+        assert!(same_value(&top, &json!(u64::MAX)));
+        assert!(!same_value(&top, &json!(u64::MAX - 1)));
+    }
+
+    #[test]
     fn a_string_never_equals_a_number() {
         assert!(!same_value(&json!("2"), &json!(2)));
     }
