@@ -296,24 +296,45 @@ async fn create_account(
     let answer = boot
         .create_account(&account.username, &account.password)
         .await;
-    match answer {
-        Ok(CreateOutcome::Created) => complete_setup(boot).await,
-        Ok(CreateOutcome::Conflict) => resolve_unknown_account(app, boot).await,
-        // A 4xx answer means Cleanuparr refused the request, so no account exists.
-        Err(ApiError::ApiResponse {
-            status: 400..=499, ..
-        }) => Err(stop(
+    match classify_create(answer) {
+        CreateAnswer::Made => complete_setup(boot).await,
+        CreateAnswer::Exists => resolve_unknown_account(app, boot).await,
+        CreateAnswer::Refused => Err(stop(
             "BootstrapCreateRejected",
             "Cleanuparr refused to make the account; check the adminCredentials values",
             RETRY_LATER,
         )),
-        // No connection means that the request did not arrive, so no account exists.
-        Err(ApiError::Request(e)) if e.is_connect() => Err(unreachable_stop(&ApiError::Request(e))),
-        // A timeout or a 5xx leaves it unknown whether the account exists.
-        Err(e) => {
-            tracing::warn!(error = %e.log_summary(), "the answer to the account request is unknown");
+        CreateAnswer::NotSent(error) => Err(unreachable_stop(&error)),
+        CreateAnswer::Unknown(error) => {
+            tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
             resolve_unknown_account(app, boot).await
         }
+    }
+}
+
+/// What the answer to the create request says about the account.
+enum CreateAnswer {
+    /// Cleanuparr answered 201.
+    Made,
+    /// Cleanuparr answered 409: an account exists.
+    Exists,
+    /// A 4xx answer: Cleanuparr refused the request, so no account exists.
+    Refused,
+    /// No connection: the request did not arrive, so no account exists.
+    NotSent(ApiError),
+    /// A timeout or a 5xx: it is not known whether the account exists.
+    Unknown(ApiError),
+}
+
+fn classify_create(answer: Result<CreateOutcome, ApiError>) -> CreateAnswer {
+    match answer {
+        Ok(CreateOutcome::Created) => CreateAnswer::Made,
+        Ok(CreateOutcome::Conflict) => CreateAnswer::Exists,
+        Err(ApiError::ApiResponse {
+            status: 400..=499, ..
+        }) => CreateAnswer::Refused,
+        Err(ApiError::Request(e)) if e.is_connect() => CreateAnswer::NotSent(ApiError::Request(e)),
+        Err(e) => CreateAnswer::Unknown(e),
     }
 }
 

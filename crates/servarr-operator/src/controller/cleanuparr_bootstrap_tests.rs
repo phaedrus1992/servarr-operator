@@ -770,3 +770,44 @@ fn the_sync_waits_only_for_an_enabled_sync_of_a_cleanuparr_app_with_an_open_boot
         "another app"
     );
 }
+
+async fn connect_error() -> ApiError {
+    // Port 1 accepts no connection, so the request fails before it is sent.
+    let error = CleanuparrBootstrap::new("http://127.0.0.1:1")
+        .expect("client")
+        .create_account("operator", "hunter2hunter2")
+        .await
+        .expect_err("no listener");
+    assert!(matches!(&error, ApiError::Request(e) if e.is_connect()));
+    error
+}
+
+#[tokio::test]
+async fn each_answer_to_the_create_request_gets_its_own_class() {
+    assert!(matches!(
+        classify_create(Ok(CreateOutcome::Created)),
+        CreateAnswer::Made
+    ));
+    assert!(matches!(
+        classify_create(Ok(CreateOutcome::Conflict)),
+        CreateAnswer::Exists
+    ));
+    for status in [400, 403, 429, 499] {
+        let answer = classify_create(Err(ApiError::ApiResponse {
+            status,
+            body: String::new(),
+        }));
+        assert!(matches!(answer, CreateAnswer::Refused), "{status}");
+    }
+    for status in [500, 502, 503] {
+        let answer = classify_create(Err(ApiError::ApiResponse {
+            status,
+            body: String::new(),
+        }));
+        assert!(matches!(answer, CreateAnswer::Unknown(_)), "{status}");
+    }
+    assert!(matches!(
+        classify_create(Err(connect_error().await)),
+        CreateAnswer::NotSent(_)
+    ));
+}
