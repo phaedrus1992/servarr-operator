@@ -96,7 +96,8 @@ impl ServarrClient {
     /// still reported it as running when the limit passed.
     ///
     /// A failed read is tried again, because a busy app can miss one. A wait that ends on
-    /// failed reads is an error, because nothing shows that the backup runs.
+    /// failed reads is `false` too: the app accepted the command, so the caller keeps its id
+    /// and reads the result later.
     async fn wait_for_command(
         &self,
         base: &str,
@@ -105,16 +106,12 @@ impl ServarrClient {
     ) -> Result<bool, ApiError> {
         let deadline = Instant::now() + limit;
         let route = format!("{base}command/{id}");
-        let mut last: Result<(), ApiError> = Err(ApiError::IncompleteSnapshot(
-            "the backup command gave no state",
-        ));
         while let Ok(read) = timeout_at(deadline, self.http.get::<Command>(&route)).await {
             match read {
                 Ok(command) => {
                     if command_done(&command.status)? {
                         return Ok(true);
                     }
-                    last = Ok(());
                 }
                 // A lost command or a refused key does not heal within the wait.
                 Err(
@@ -125,14 +122,13 @@ impl ServarrClient {
                 ) => return Err(e),
                 Err(e) => {
                     warn!(error = %e.log_summary(), "cannot read the backup command");
-                    last = Err(e);
                 }
             }
             if timeout_at(deadline, sleep(POLL_INTERVAL)).await.is_err() {
                 break;
             }
         }
-        last.map(|()| false)
+        Ok(false)
     }
 
     /// Read the state of a backup command once. `true` means completed, and `false` means that
@@ -205,30 +201,45 @@ mod tests {
             })
     }
 
+    /// An app whose `command/9` answers `status`, and whose backup list is empty.
+    async fn app_with_command_status(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        get_once(&server, "/api/v3/system/backup", json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
     #[tokio::test]
-    async fn a_command_that_cannot_be_read_is_an_error_and_not_pending() {
-        for status in [404, 500] {
-            let server = app("v3", "started", json!([backup("old.zip")])).await;
-            server.reset().await;
-            get_once(&server, "/api/v3/system/backup", json!([])).await;
-            Mock::given(method("POST"))
-                .and(path("/api/v3/command"))
-                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 })))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/api/v3/command/9"))
-                .respond_with(ResponseTemplate::new(status))
-                .mount(&server)
-                .await;
-            let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+    async fn a_command_that_the_app_lost_is_an_error() {
+        let server = app_with_command_status(404).await;
+        let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
 
-            let made = client
-                .create_backup_within(Duration::from_millis(300))
-                .await;
+        let made = client
+            .create_backup_within(Duration::from_millis(300))
+            .await;
 
-            assert!(made.is_err(), "status {status}");
-        }
+        assert!(made.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_command_that_cannot_be_read_in_time_keeps_its_id() {
+        let server = app_with_command_status(500).await;
+        let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+
+        let made = client
+            .create_backup_within(Duration::from_millis(300))
+            .await;
+
+        assert!(matches!(made, Ok(BackupRun::Running(9))));
     }
 
     #[tokio::test]
