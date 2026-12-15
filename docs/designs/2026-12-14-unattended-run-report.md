@@ -2,7 +2,7 @@
 
 The run used the integration branch `unattended/local-main`, based on `release/1.x`, for milestone `v1.5.0`.
 All commits on the branch are signed.
-Nothing from this branch is pushed.
+The user gave the go-ahead to push the branch and open the PR.
 
 ## Rules of the run
 
@@ -65,7 +65,7 @@ Transmission:
 
 ## Review of the whole branch
 
-A strict review ran over the whole branch after the last sprint merge, and its fixes merged as `3115f33`.
+A strict review ran over the whole branch after the last sprint merge, and its fixes merged as `d1f9976`.
 Five analyzers ran, all with status ok: overengineering-reviewer, property-test-gap-finder, security-audit, semgrep-scanner, and variant-bug-hunter.
 silent-failure-hunter did not run.
 The variant-bug-hunter searched the "unread body treated as success" pattern across the crates, which covers the same concern.
@@ -74,9 +74,9 @@ It found the two cases that matter: sabnzbd.rs:109 and tautulli.rs:43.
 The merge produced 21 findings: 0 P0, 2 P1, and 19 P2.
 
 Fixed: 17 findings, one commit each.
-The P1 was the settings merge precedence in configmap/transmission.rs:52, now covered by a property test (6bbeb21) with its regression case saved (950fac7).
+The P1 was the settings merge precedence in configmap/transmission.rs:52, now covered by a property test (fedd8a8) with its regression case saved (acfc2e5).
 The other fixes cover missing ids that defaulted to 0, response bodies that were never read, a rotated API key that was never pushed, a panic in a function that returns a Result, a webhook denial matched by substring, and four property-test gaps.
-The sdk.rs error-mapping layer was removed as overengineering (4a311ec).
+The sdk.rs error-mapping layer was removed as overengineering (b6e58d1).
 
 Dismissed: 4 findings in 3 items.
 
@@ -85,7 +85,7 @@ Dismissed: 4 findings in 3 items.
 - cross_app.rs:101 — Houndarr searchDefaults apply only at registration. This is documented at docs/configuration.md:1252-1254 and tracked by open issue #924.
 
 Filed: #948 — randomOnStart makes Transmission pick a new port at each start, so the Service, NetworkPolicy, and host port keep a fixed port that peers cannot reach.
-The docs caveat landed in f1285f8; the webhook rejection is the issue's scope.
+The docs caveat landed in 34844b4; the webhook rejection is the issue's scope.
 
 The full gate passed on the final commit: fmt clean, clippy with no warnings, and the workspace tests all ok.
 
@@ -98,8 +98,7 @@ The full gate passed on the final commit: fmt clean, clippy with no warnings, an
 
 ## What the user must do
 
-1. Say whether to push `unattended/local-main` and open the PR to `release/1.x`.
-2. Forward-merge `release/1.x` to `main`. The automatic run failed on a conflict.
-3. After the forward-merge, reopen #897, because a commit message closes it.
-4. Check that #891 stays open.
-5. Answer the open questions on the blocked issues.
+1. Forward-merge `release/1.x` to `main`. The automatic run failed on a conflict.
+2. After the forward-merge, reopen #897, because a commit message closes it.
+3. Check that #891 stays open.
+4. Answer the open questions on the blocked issues.
