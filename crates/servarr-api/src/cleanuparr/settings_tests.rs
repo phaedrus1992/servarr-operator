@@ -1,0 +1,119 @@
+use super::*;
+use serde_json::json;
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn client(server: &MockServer) -> CleanuparrClient {
+    CleanuparrClient::new(&server.uri(), "k").expect("client")
+}
+
+#[tokio::test]
+async fn each_section_uses_its_own_route_and_the_api_key() {
+    let cases = [
+        (
+            ConfigSection::QueueCleaner,
+            "/api/configuration/queue_cleaner",
+        ),
+        (
+            ConfigSection::DownloadCleaner,
+            "/api/configuration/download_cleaner",
+        ),
+        (
+            ConfigSection::MalwareBlocker,
+            "/api/configuration/malware_blocker",
+        ),
+    ];
+    for (section, route) in cases {
+        let server = MockServer::start().await;
+        let doc = json!({"enabled": true, "unknownField": {"keep": [1, 2]}});
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(header("X-Api-Key", "k"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(doc.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(route))
+            .and(header("X-Api-Key", "k"))
+            .and(body_json(doc.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"message": "ok"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let read = api.read_section(section).await.expect("read");
+        assert_eq!(read, doc);
+        api.write_section(section, &read).await.expect("write");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_write_is_an_error_without_the_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/configuration/queue_cleaner"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad cron"))
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .write_section(ConfigSection::QueueCleaner, &json!({}))
+        .await
+        .expect_err("400");
+    assert!(matches!(err, ApiError::ApiResponse { status: 400, .. }));
+    assert!(!err.log_summary().contains("bad cron"));
+}
+
+#[tokio::test]
+async fn a_read_that_is_not_json_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/configuration/malware_blocker"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    assert!(
+        client(&server)
+            .read_section(ConfigSection::MalwareBlocker)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn orphaned_files_are_written_to_the_client_route() {
+    let server = MockServer::start().await;
+    let id = "0b5c1b0e-2f0a-4c1c-9a36-3f3b0a3f6a11";
+    let doc = json!({"enabled": true, "scanDirectories": ["/downloads"], "orphanedDirectory": "/q",
+        "excludePatterns": [], "minFileAgeHours": 24, "purgeAfterHours": null});
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/orphaned-files-config/{id}")))
+        .and(body_json(doc.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(doc.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(&server)
+        .write_orphaned_files(id, &doc)
+        .await
+        .expect("write");
+}
+
+#[tokio::test]
+async fn a_client_id_with_a_path_part_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    let api = client(&server);
+    for id in ["", "../x", "a/b", "a%2fb", "id with space", &"a".repeat(65)] {
+        assert!(
+            api.write_orphaned_files(id, &json!({})).await.is_err(),
+            "{id:?}"
+        );
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
+}

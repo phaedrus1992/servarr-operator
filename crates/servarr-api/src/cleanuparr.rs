@@ -16,12 +16,14 @@ use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 mod bootstrap;
 mod downloads;
 mod saved_client;
+mod settings;
 
 pub use bootstrap::{
     AuthStatus, CleanuparrBootstrap, CreateOutcome, LoginOutcome, SessionToken, validate_account,
 };
 pub use downloads::DownloadClientSettings;
 pub use saved_client::SavedDownloadClient;
+pub use settings::ConfigSection;
 
 /// *arr kinds Cleanuparr's `ArrConfigController` accepts as a path segment.
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr", "whisparr"];
