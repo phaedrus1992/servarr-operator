@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
+mod bootstrap;
 mod downloads;
 mod saved_client;
 
+pub use bootstrap::{
+    AuthStatus, CleanuparrBootstrap, CreateOutcome, LoginOutcome, SessionToken, validate_account,
+};
 pub use downloads::DownloadClientSettings;
 pub use saved_client::SavedDownloadClient;
 
