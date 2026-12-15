@@ -32,6 +32,18 @@ spec:
   #     - transmissionRef: transmission
   #       scanDirectories: [/downloads/complete]
   #       orphanedDirectory: /downloads/.orphaned
+  # The operator also makes default cleanup rules: failed-import strikes, one stall rule, and
+  # one slow rule. Add rules for a Transmission app like this:
+  #   queueCleaner:
+  #     failedImport: {maxStrikes: 12}
+  #     stallRules:
+  #       - {name: operator-stall, maxStrikes: 24}
+  #   downloadCleaner:
+  #     seedingRules:
+  #       - {transmissionRef: transmission, name: tv, categories: [tv-sonarr], maxRatio: 2.0}
+  #     deadTorrents:
+  #       - {transmissionRef: transmission, categories: [tv-sonarr]}
+  #   arrFailedImportMaxStrikes: {sonarr: 12, radarr: 12}
   appConfig:
     cleanuparr: {}
   cleanuparrSync:

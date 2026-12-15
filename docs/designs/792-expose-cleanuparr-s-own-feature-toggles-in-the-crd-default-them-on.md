@@ -52,4 +52,4 @@ A scan root must be under a volume or an NFS mount of Cleanuparr, other than the
 The first write of a scan keeps it off. The enable flag is a second write.
 A flag that is `false` in the spec turns off a scan that is on, even when a prerequisite is missing.
 
-The cleanup rules (`FailedImportConfig`, `StallRule`, `SlowRule`, `TransmissionSeedingRule`, `DeadTorrentConfig`, `UnlinkedConfig`, and the per-*arr maximum strikes) are not in this version. They are tracked in #971.
+The cleanup rules (`FailedImportConfig`, `StallRule`, `SlowRule`, `TransmissionSeedingRule`, `DeadTorrentConfig`, `UnlinkedConfig`, and the per-*arr maximum strikes) are not in this design. Issue 971 covers them, and `docs/designs/971-cleanuparr-cleanup-rules-in-the-crd-with-sane-defaults.md` holds that design.

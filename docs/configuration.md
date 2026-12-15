@@ -840,6 +840,9 @@ Write `cleanuparr: {}` to get the defaults.
 | `contentBlockerEnabled` | `bool` | `true` |
 | `blocklistUrl` | `string` | The strict Cleanuparr list |
 | `orphanedFiles` | `[]CleanuparrOrphanedFiles` | `[]` |
+| `queueCleaner` | `CleanuparrQueueCleaner` | Failed-import and metadata strikes, one stall rule, one slow rule |
+| `downloadCleaner` | `CleanuparrDownloadCleaner` | No rules |
+| `arrFailedImportMaxStrikes` | `CleanuparrArrStrikes` | Unset. Cleanuparr keeps its own value |
 
 `blocklistUrl` accepts only two values:
 
@@ -868,6 +871,45 @@ There is no safe path for all installs, so the operator never guesses one.
 When no path is set in the spec or in Cleanuparr, `CleanuparrConfigReady` is `False` with the reason `ConfigurationRequired`, and the scan stays off.
 A scan that is on does not delete files at once, because `purgeAfterHours` is unset by default.
 
+**Cleanup rules:**
+
+Cleanuparr removes a download after a number of strikes.
+Cleanuparr counts one strike for each run of the queue cleaner job.
+At the default schedule of 5 minutes, 12 strikes take about 1 hour and 24 strikes take about 2 hours.
+Cleanuparr accepts 0 (off) or at least 3 strikes for a rule.
+The queue cleaner rules work only while `queueCleanerEnabled` is `true`.
+The download cleaner rules work only while `downloadCleanerEnabled` is `true`.
+
+| Field | Default |
+|---|---|
+| `queueCleaner.failedImport.maxStrikes` | `12` |
+| `queueCleaner.failedImport.patternMode`, `patterns` | `Exclude`, `[]` |
+| `queueCleaner.failedImport.ignorePrivate`, `deletePrivate` | `true`, `false` |
+| `queueCleaner.failedImport.skipIfNotFoundInClient` | `true` |
+| `queueCleaner.downloadingMetadataMaxStrikes` | `12` |
+| `queueCleaner.stallRules` | One rule: `operator-stall`, 24 strikes |
+| `queueCleaner.slowRules` | One rule: `operator-slow`, 24 strikes, `maxTimeHours: 72` |
+| `downloadCleaner.seedingRules[]` | None. Each rule needs `transmissionRef`, `name`, and `categories` |
+| `downloadCleaner.seedingRules[].maxRatio`, `maxSeedTimeHours` | `2.0`, `168` |
+| `downloadCleaner.seedingRules[].deleteSourceFiles` | `true` |
+| `downloadCleaner.deadTorrents[]` | None. Each entry needs `transmissionRef` and `categories` |
+| `downloadCleaner.deadTorrents[].targetCategory`, `maxStrikes` | `cleanuparr-dead`, `24` |
+| `downloadCleaner.unlinked[]` | None. Each entry needs `transmissionRef` and `categories` |
+| `downloadCleaner.unlinked[].targetCategory` | `cleanuparr-unlinked` |
+| `arrFailedImportMaxStrikes.sonarr`, `radarr`, `lidarr` | Unset. Use `-1`, `0`, or at least `3` |
+
+A stall rule or a slow rule has `name`, `maxStrikes`, `privacyType`, `minCompletionPercentage`, `maxCompletionPercentage`, and `resetStrikesOnProgress`.
+A slow rule also has `minSpeed`, `maxTimeHours`, and `ignoreAboveSize`.
+A slow rule needs `minSpeed` or `maxTimeHours`.
+Set `stallRules: []` or `slowRules: []` to make no rule of that kind.
+
+The operator owns a rule by its name, and the match ignores case.
+The operator creates a rule that is missing and updates a rule that differs.
+The operator changes only the fields that this spec names, and keeps the other fields of the rule.
+The operator never deletes a rule, so a rule that you remove from the spec stays in Cleanuparr.
+A seeding rule, a dead-torrent entry, or an unlinked entry that names a Transmission app that Cleanuparr does not know gives `ConfigurationRequired`.
+The operator writes the rules after the prerequisites pass and before it turns a feature on.
+
 The operator reads each section, changes only the fields that it owns, and writes it back.
 It keeps every other field, such as retention, exclusions, and seeding rules.
 It writes the blocklist first and the enable flags last, then reads the sections again.
@@ -895,10 +937,10 @@ When it is `False`, the reason is one of these:
 | `PrerequisiteMissing` | No *arr app or no download client is available. |
 | `CompetingCleanupOwner` | Another cleanup is active. The message names it. |
 | `ConflictCheckFailed` | The operator cannot read the CronJobs or the apps. |
-| `ConfigurationRequired` | A scan directory is missing, or a client is not found. |
+| `ConfigurationRequired` | A scan directory is missing, or a client that a scan or a rule names is not found. |
 | `ReadFailed` | Cleanuparr gives no valid answer. |
 | `ApplyFailed` | A write failed. The message names the sections that were written and the sections that failed. |
-| `ReadbackMismatch` | Cleanuparr does not hold the settings after the write. |
+| `ReadbackMismatch` | Cleanuparr does not hold the settings or the rules after the write. The message names the rules. |
 
 The operator does not roll back after a partial failure.
 A later reconcile writes only what is still different.

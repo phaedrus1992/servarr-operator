@@ -867,3 +867,11 @@ The `reason` names the step that stopped. The table in [`appConfig` variant `Cle
 3. `ConfigurationRequired`: set `scanDirectories` and `orphanedDirectory` in the `orphanedFiles` entry. Each scan directory must be under the downloads volume of Cleanuparr.
 4. `ConflictCheckFailed`: upgrade the operator chart. The operator needs `get` and `list` on `cronjobs`.
 5. `ReadbackMismatch`: another writer changed the settings. Do not edit the managed sections in the Cleanuparr UI.
+
+A `ConfigurationRequired` message can also name a `transmissionRef` of a cleanup rule.
+Check that each `transmissionRef` of `seedingRules`, `deadTorrents`, and `unlinked` names a Transmission app that Cleanuparr has as a download client.
+A `ReadbackMismatch` message names each rule that Cleanuparr does not hold, such as `stallRule/operator-stall`.
+The operator never deletes a cleanup rule.
+A rule that you remove from the spec stays in Cleanuparr until you delete it in the UI.
+The operator matches a rule by its name, and the match ignores case.
+Cleanuparr accepts 0 or at least 3 strikes for a rule, and the webhook rejects other values.
