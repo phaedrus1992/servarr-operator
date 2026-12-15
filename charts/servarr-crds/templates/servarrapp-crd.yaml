@@ -127,7 +127,79 @@ spec:
                   - lidarr
                 - required:
                   - unpackerr
+                - required:
+                  - cleanuparr
                 properties:
+                  cleanuparr:
+                    description: |-
+                      Feature settings that the operator manages inside Cleanuparr (#792).
+
+                      When `appConfig.cleanuparr` is absent, the operator does not write any Cleanuparr setting.
+                      An object that is present, even an empty one, turns on all four features. A field that
+                      is set to `false` always wins.
+                    properties:
+                      blocklistUrl:
+                        default: https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist
+                        description: The blocklist of the content blocker. Only the two Cleanuparr lists are allowed.
+                        type: string
+                      contentBlockerEnabled:
+                        default: true
+                        description: Block downloads that hold malware, with the list in `blocklistUrl`.
+                        type: boolean
+                      downloadCleanerEnabled:
+                        default: true
+                        description: Remove finished downloads that the seeding rules release.
+                        type: boolean
+                      orphanedFiles:
+                        default: []
+                        description: The orphaned-files scan of each Transmission download client.
+                        items:
+                          description: The orphaned-files scan of one Transmission download client.
+                          properties:
+                            excludePatterns:
+                              default: []
+                              description: Glob patterns of files that the scan skips.
+                              items:
+                                type: string
+                              type: array
+                            minFileAgeHours:
+                              default: 24
+                              description: A file younger than this many hours is not an orphan.
+                              format: uint32
+                              minimum: 0.0
+                              type: integer
+                            orphanedDirectory:
+                              default: ''
+                              description: Absolute directory that receives the orphaned files. It must not hold a scan directory.
+                              type: string
+                            purgeAfterHours:
+                              description: Delete quarantined files after this many hours. Unset keeps them until you remove them.
+                              format: uint32
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
+                            scanDirectories:
+                              default: []
+                              description: Absolute directories to scan, under a shared downloads mount.
+                              items:
+                                type: string
+                              type: array
+                            transmissionRef:
+                              description: Name of a Transmission ServarrApp in the namespace of Cleanuparr.
+                              type: string
+                          required:
+                          - transmissionRef
+                          type: object
+                        type: array
+                      orphanedFilesEnabled:
+                        default: true
+                        description: Move files that no download claims to a quarantine directory. It needs `orphanedFiles`.
+                        type: boolean
+                      queueCleanerEnabled:
+                        default: true
+                        description: Remove failed, stalled, and slow downloads from the *arr queues.
+                        type: boolean
+                    type: object
                   lidarr:
                     description: Configuration for the Lidarr application.
                     type: object

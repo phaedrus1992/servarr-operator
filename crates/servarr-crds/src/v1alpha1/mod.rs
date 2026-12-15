@@ -1,4 +1,5 @@
 mod app_config;
+mod cleanuparr_config;
 mod cleanuparr_downloads;
 mod defaults;
 mod download_loops;
@@ -11,6 +12,10 @@ mod status;
 mod types;
 
 pub use app_config::*;
+pub use cleanuparr_config::{
+    CLEANUPARR_BLOCKLIST_PERMISSIVE, CLEANUPARR_BLOCKLIST_STRICT, CleanuparrConfig,
+    CleanuparrOrphanedFiles,
+};
 pub use cleanuparr_downloads::CleanuparrDownloadClientsSpec;
 pub use defaults::*;
 pub use download_loops::DownloadLoopDetectionSpec;
