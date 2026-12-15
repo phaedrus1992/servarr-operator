@@ -2442,10 +2442,8 @@ async fn maybe_run_backup(
             warn!(error = %e.log_summary(), "backup: failed to read API key");
             // status.backupStatus.lastBackupResult is tenant-visible, so it must go through
             // the stricter public_summary(), not the plain Display.
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("secret read error: {}", e.public_summary())),
-                ..Default::default()
-            });
+            let result = format!("secret read error: {}", e.public_summary());
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2458,10 +2456,10 @@ async fn maybe_run_backup(
     }
 
     // A backup that the app still ran at the end of the last reconcile has no result yet.
-    if let Some((previous, id)) = backup_pending::pending_command(app)
-        && let Some(api) = backup_pending::client(app, &api_key, base_url_override)
+    if let Some(status) =
+        backup_pending::resume(app, &api_key, base_url_override, recorder, obj_ref).await
     {
-        return Some(backup_pending::settle(&api, app, previous, id, recorder, obj_ref).await);
+        return Some(status);
     }
 
     // Check if backup is due based on cron schedule.
@@ -2491,12 +2489,9 @@ async fn maybe_run_backup(
                 },
             )
             .await;
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!(
-                    "invalid schedule: '{schedule_display}' is not a valid cron expression"
-                )),
-                ..Default::default()
-            });
+            let result =
+                format!("invalid schedule: '{schedule_display}' is not a valid cron expression");
+            return Some(backup_pending::status_with_result(app, result));
         }
     };
 
@@ -2539,10 +2534,10 @@ async fn maybe_run_backup(
     let api_client = match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
         Ok(c) => c,
         Err(e) => {
-            return Some(servarr_crds::BackupStatus {
-                last_backup_result: Some(format!("client error: {e}")),
-                ..Default::default()
-            });
+            return Some(backup_pending::status_with_result(
+                app,
+                format!("client error: {e}"),
+            ));
         }
     };
 
@@ -2619,13 +2614,12 @@ async fn maybe_run_backup(
             Some(servarr_crds::BackupStatus {
                 last_backup_time: Some(chrono_now()),
                 last_backup_result: Some(result.into()),
-                backup_count: retention.min(
-                    api_client
-                        .list_backups()
-                        .await
-                        .map(|b| b.len() as u32)
-                        .unwrap_or(0),
-                ),
+                backup_count: backup_pending::stored_count(
+                    &api_client,
+                    retention,
+                    backup_pending::previous_count(app),
+                )
+                .await,
                 pending_command_id,
             })
         }

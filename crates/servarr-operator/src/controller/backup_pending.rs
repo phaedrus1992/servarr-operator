@@ -44,6 +44,64 @@ pub(super) fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> 
     Some((status, status.pending_command_id?))
 }
 
+/// The status that keeps a pending command while `result` reports a problem of this reconcile.
+/// A status with no pending command holds only the result.
+pub(super) fn status_with_result(app: &ServarrApp, result: String) -> BackupStatus {
+    match pending_command(app) {
+        Some((previous, id)) => BackupStatus {
+            last_backup_result: Some(result),
+            pending_command_id: Some(id),
+            ..previous.clone()
+        },
+        None => BackupStatus {
+            last_backup_result: Some(result),
+            ..Default::default()
+        },
+    }
+}
+
+/// The number of backups in the last status.
+pub(super) fn previous_count(app: &ServarrApp) -> u32 {
+    app.status
+        .as_ref()
+        .and_then(|s| s.backup_status.as_ref())
+        .map_or(0, |b| b.backup_count)
+}
+
+/// The number of stored backups, capped at `retention`. A failed list keeps `fallback`.
+pub(super) async fn stored_count(api: &ServarrClient, retention: u32, fallback: u32) -> u32 {
+    match api.list_backups().await {
+        Ok(backups) => retention.min(u32::try_from(backups.len()).unwrap_or(u32::MAX)),
+        Err(e) => {
+            warn!(error = %e.log_summary(), "cannot list the backups for the status count");
+            fallback
+        }
+    }
+}
+
+/// Settle the pending command of `app`. `None` when no command is pending.
+///
+/// With no client, the status stays as it is and says so. A scheduled backup then cannot
+/// start a second backup beside the pending one.
+pub(super) async fn resume(
+    app: &ServarrApp,
+    api_key: &str,
+    base_url_override: Option<&str>,
+    recorder: &Recorder,
+    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
+) -> Option<BackupStatus> {
+    let (previous, id) = pending_command(app)?;
+    let Some(api) = client(app, api_key, base_url_override) else {
+        warn!(app = %servarr_resources::common::service_name(app), command_id = id,
+            "cannot build a client to read the pending backup command");
+        return Some(status_with_result(
+            app,
+            "pending: cannot build a client to read the backup command".into(),
+        ));
+    };
+    Some(settle(&api, app, previous, id, recorder, obj_ref).await)
+}
+
 /// The base URL of the app service, or `None` when the app type has no defaults.
 pub(super) fn base_url(app: &ServarrApp, base_url_override: Option<&str>) -> Option<String> {
     let app_name = servarr_resources::common::service_name(app);
@@ -64,7 +122,7 @@ pub(super) fn base_url(app: &ServarrApp, base_url_override: Option<&str>) -> Opt
 }
 
 /// A client for the app of `app`, or `None` when the app has no backup API or no URL.
-pub(super) fn client(
+fn client(
     app: &ServarrApp,
     api_key: &str,
     base_url_override: Option<&str>,
@@ -78,7 +136,7 @@ pub(super) fn client(
 ///
 /// A command that still runs keeps the status as it is, so no second backup starts.
 /// A finished command is counted, reported with an Event, and followed by pruning.
-pub(super) async fn settle(
+async fn settle(
     api: &ServarrClient,
     app: &ServarrApp,
     previous: &BackupStatus,
@@ -110,10 +168,9 @@ pub(super) async fn settle(
                 app_type,
             )
             .await;
-            let count = api.list_backups().await.map_or(0, |b| b.len());
             BackupStatus {
                 last_backup_result: Some("success".into()),
-                backup_count: retention.min(u32::try_from(count).unwrap_or(u32::MAX)),
+                backup_count: stored_count(api, retention, previous.backup_count).await,
                 pending_command_id: None,
                 ..previous.clone()
             }
@@ -195,13 +252,40 @@ mod tests {
     async fn run_with_pending_command(
         command_reply: wiremock::ResponseTemplate,
     ) -> (servarr_crds::BackupStatus, wiremock::MockServer) {
+        let replies = Replies {
+            secret: wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })),
+            command: command_reply,
+            list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+        };
+        run_pending(replies, AppType::Sonarr, 3).await
+    }
+
+    /// The answers of the mock cluster and the mock app in one reconcile.
+    struct Replies {
+        secret: wiremock::ResponseTemplate,
+        command: wiremock::ResponseTemplate,
+        list: wiremock::ResponseTemplate,
+    }
+
+    /// Like `run_with_pending_command`, with the answers of the secret and the list too.
+    /// The status before the run holds `count` backups. A test that makes the list fail uses
+    /// its own app type, because the prune error counter is global and another test counts it.
+    async fn run_pending(
+        replies: Replies,
+        app_type: AppType,
+        count: u32,
+    ) -> (servarr_crds::BackupStatus, wiremock::MockServer) {
         use servarr_crds::BackupSpec;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
-        let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        let mut app = make_test_app("my-sonarr", "test", app_type);
         app.spec.backup = Some(BackupSpec {
             enabled: true,
             schedule: "0 3 * * *".into(),
@@ -210,30 +294,26 @@ mod tests {
         app.spec.api_key_secret = Some("sonarr-key".into());
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(CrdBackupStatus {
-                last_backup_time: Some("2000-01-01T00:00:00Z".into()),
+                last_backup_time: Some(chrono::Utc::now().to_rfc3339()),
                 last_backup_result: Some("pending: the app still runs the backup".into()),
-                backup_count: 0,
+                backup_count: count,
                 pending_command_id: Some(9),
             }),
             ..Default::default()
         });
         Mock::given(method("GET"))
             .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "v1", "kind": "Secret",
-                "metadata": { "name": "sonarr-key", "namespace": "test" },
-                "data": { "api-key": "c29uYXJyLWtleQ==" }
-            })))
+            .respond_with(replies.secret)
             .mount(&mock_server)
             .await;
         Mock::given(method("GET"))
             .and(path("/api/v3/command/9"))
-            .respond_with(command_reply)
+            .respond_with(replies.command)
             .mount(&mock_server)
             .await;
         Mock::given(method("GET"))
             .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .respond_with(replies.list)
             .mount(&mock_server)
             .await;
         let recorder = make_recorder(&client);
@@ -312,5 +392,50 @@ mod tests {
                 .is_some_and(|r| r.starts_with("error:"))
         );
         assert_eq!(status.pending_command_id, None);
+    }
+
+    fn secret_ok() -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "sonarr-key", "namespace": "test" },
+            "data": { "api-key": "c29uYXJyLWtleQ==" }
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_failed_secret_read_keeps_the_pending_command() {
+        let replies = Replies {
+            secret: wiremock::ResponseTemplate::new(500),
+            command: wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": 9, "status": "started" })),
+            list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+        };
+
+        let (status, server) = run_pending(replies, AppType::Sonarr, 3).await;
+
+        assert_eq!(status.pending_command_id, Some(9));
+        assert_eq!(status.backup_count, 3);
+        assert!(
+            status
+                .last_backup_result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("secret read error"))
+        );
+        assert_eq!(requests_to(&server, "/api/v3/command").await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_list_after_a_completed_backup_keeps_the_count() {
+        let replies = Replies {
+            secret: secret_ok(),
+            command: wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": 9, "status": "completed" })),
+            list: wiremock::ResponseTemplate::new(500),
+        };
+
+        let (status, _server) = run_pending(replies, AppType::Radarr, 3).await;
+
+        assert_eq!(status.last_backup_result.as_deref(), Some("success"));
+        assert_eq!(status.backup_count, 3);
     }
 }
