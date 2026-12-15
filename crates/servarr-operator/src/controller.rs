@@ -41,6 +41,7 @@ mod backup_run;
 mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
 mod backup_prune;
+mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
 mod cross_app;
 mod download_loops;
@@ -943,7 +944,12 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     // Build and apply HTTPRoute or TCPRoute (if gateway enabled)
     // Gateway API types use DynamicObject since they're not in k8s-openapi
-    if let Some(route) = servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)? {
+    if cleanuparr_bootstrap::holds_route(&app) {
+        // The first-run routes of Cleanuparr need no login (#785).
+        tracing::debug!(%name, "holding the route until the Cleanuparr bootstrap is ready");
+    } else if let Some(route) =
+        servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)?
+    {
         // TCPRoute takes precedence when route_type is Tcp or TLS is enabled
         let api_resource = kube::discovery::ApiResource {
             group: "gateway.networking.k8s.io".into(),
@@ -1225,8 +1231,22 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         None
     };
 
+    // Cleanuparr account bootstrap (#785). Sync and settings writes wait for a working key.
+    let cleanuparr_bootstrap =
+        cleanuparr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
+
     // Cleanuparr cross-app sync (only for Cleanuparr-type apps with sync enabled)
     let cleanuparr_sync_condition = if app.spec.app == AppType::Cleanuparr
+        && app.spec.cleanuparr_sync.as_ref().is_some_and(|s| s.enabled)
+        && cleanuparr_bootstrap.blocks_sync()
+    {
+        Some(Condition::fail(
+            condition_types::CLEANUPARR_SYNC_READY,
+            "WaitingForBootstrap",
+            TenantSafeMessage::new("The Cleanuparr account bootstrap is not finished"),
+            &chrono_now(),
+        ))
+    } else if app.spec.app == AppType::Cleanuparr
         && let Some(ref sync_spec) = app.spec.cleanuparr_sync
         && sync_spec.enabled
     {
@@ -1325,6 +1345,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             seerr_sync: seerr_sync_condition,
             maintainerr_sync: maintainerr_sync_condition,
             cleanuparr_sync: cleanuparr_sync_condition,
+            cleanuparr_bootstrap: cleanuparr_bootstrap.condition,
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             rpc_auth: rpc_auth_condition,
@@ -1359,7 +1380,13 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // Use a short requeue interval when admin credential sync is still pending so
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
-    Ok(Action::requeue(Duration::from_secs(requeue_secs)))
+    let requeue = Duration::from_secs(requeue_secs);
+    // An unfinished Cleanuparr bootstrap sets its own wait.
+    Ok(Action::requeue(
+        cleanuparr_bootstrap
+            .retry
+            .map_or(requeue, |r| r.min(requeue)),
+    ))
 }
 
 /// Refresh the `servarr_operator_managed_apps` gauge from a fresh list of ServarrApps.
@@ -1406,6 +1433,11 @@ async fn update_managed_apps_gauge(gauge_api: &Api<ServarrApp>) {
 async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
+    // Cleanuparr generates its own key, so a random key made here never works. The key Secret of
+    // Cleanuparr is written only after Cleanuparr returns its key (#785).
+    if matches!(app.spec.app, AppType::Cleanuparr) {
+        return Ok(());
+    }
     // For Bazarr, the operator always manages the API key secret using a
     // deterministic name (<app-name>-api-key), regardless of apiKeySecret spec.
     let (secret_name, is_bazarr) = if matches!(app.spec.app, AppType::Bazarr) {
@@ -2171,6 +2203,8 @@ struct StatusConditions {
     maintainerr_sync: Option<Condition>,
     /// Cleanuparr cross-app sync result (only set for Cleanuparr apps with sync enabled).
     cleanuparr_sync: Option<Condition>,
+    /// Cleanuparr account bootstrap result (only set when `adminCredentials` is set, #785).
+    cleanuparr_bootstrap: Option<Condition>,
     /// Houndarr cross-app sync result (only set for Houndarr apps with sync enabled).
     houndarr_sync: Option<Condition>,
     /// Backup restore result (only set when a restore was attempted this reconcile).
@@ -2246,6 +2280,7 @@ async fn update_status(
         seerr_sync: seerr_sync_condition,
         maintainerr_sync: maintainerr_sync_condition,
         cleanuparr_sync: cleanuparr_sync_condition,
+        cleanuparr_bootstrap: cleanuparr_bootstrap_condition,
         houndarr_sync: houndarr_sync_condition,
         restore: restore_condition,
         download_data: download_data_condition,
@@ -2361,6 +2396,7 @@ async fn update_status(
         seerr_sync_condition,
         maintainerr_sync_condition,
         cleanuparr_sync_condition,
+        cleanuparr_bootstrap_condition,
         houndarr_sync_condition,
         restore_condition,
         download_data_condition,
@@ -6489,6 +6525,7 @@ mod tests {
                 seerr_sync: None,
                 maintainerr_sync: None,
                 cleanuparr_sync: None,
+                cleanuparr_bootstrap: None,
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
@@ -6577,6 +6614,7 @@ mod tests {
                 seerr_sync: None,
                 maintainerr_sync: None,
                 cleanuparr_sync: None,
+                cleanuparr_bootstrap: None,
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,

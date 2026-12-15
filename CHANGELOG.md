@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
 - Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Stop making a random API key Secret for a Cleanuparr app. Cleanuparr rejects such a key. A Secret that exists keeps its key. A new Cleanuparr app needs `adminCredentials`, or a Secret that you make with the key of Cleanuparr (#785).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).

@@ -1,14 +1,29 @@
 # Cleanuparr — removes stalled/blocked/malicious downloads and triggers
 # re-searches. With cleanuparrSync enabled, the operator discovers Sonarr,
-# Radarr, and Lidarr in the namespace and registers them via Cleanuparr's JSON API. Unlike
-# Bazarr, the operator does not manage Cleanuparr's API key — create the
-# apiKeySecret yourself with the key Cleanuparr generated on first boot.
+# Radarr, and Lidarr in the namespace and registers them via Cleanuparr's JSON API.
+#
+# adminCredentials makes the operator set up the Cleanuparr account on first run.
+# The operator reads the API key from Cleanuparr and writes it to apiKeySecret.
+# Without adminCredentials, make the apiKeySecret Secret yourself with the key
+# that Cleanuparr generated on first boot.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cleanuparr-admin
+type: Opaque
+stringData:
+  username: operator # 3 to 50 characters
+  password: change-me-please # 8 to 128 characters
+---
 apiVersion: servarr.dev/v1alpha1
 kind: ServarrApp
 metadata:
   name: cleanuparr
 spec:
   app: Cleanuparr
+  adminCredentials:
+    secretName: cleanuparr-admin
   apiKeySecret: cleanuparr-api-key
   cleanuparrSync:
     enabled: true

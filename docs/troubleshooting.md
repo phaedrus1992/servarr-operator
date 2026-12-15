@@ -820,3 +820,27 @@ The daemon then cannot read `settings.json`, and it accepts RPC requests without
 The init container does not detect this.
 Check the node with `sudo aa-status | grep transmission`, and remove the profile on the host.
 
+
+## 13. Cleanuparr Bootstrap Does Not Finish
+
+### Symptom
+
+The `BootstrapReady` condition of a `Cleanuparr` app with `adminCredentials` is `False`.
+The sync condition says `WaitingForBootstrap`.
+The Gateway route is not made.
+
+### Diagnosis
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="BootstrapReady")]}'
+```
+
+The `reason` names the step that stopped.
+The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-setup) lists each reason.
+
+### Fix
+
+1. `ApiKeyMismatch`: put the key of Cleanuparr in the `api-key` field of the Secret, or delete the Secret. The operator then makes it again.
+2. `BootstrapRecoveryRequired`: open the Cleanuparr UI and finish the setup. The operator does not claim an account that it did not make.
+3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
+4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.

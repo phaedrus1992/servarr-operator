@@ -871,6 +871,50 @@ spec:
     secretName: media-admin
 ```
 
+#### Cleanuparr first-run setup
+
+A `Cleanuparr` app with `adminCredentials` and `apiKeySecret` gets its account and its API key from the operator.
+The operator never edits the `adminCredentials` Secret.
+The `username` must have 3 to 50 characters, and the `password` must have 8 to 128 characters.
+
+The operator takes these steps on each reconcile:
+
+1. It reads the `api-key` of the `apiKeySecret` Secret. A key that Cleanuparr accepts ends the process.
+2. It reads the setup state of Cleanuparr. When no account exists, it makes one and closes the setup.
+3. It logs in with the credentials and reads the API key of the account.
+4. It writes the key to the `apiKeySecret` Secret, with the app as owner. The operator does not make a random key for Cleanuparr.
+5. It calls the Cleanuparr API with the new key. The `BootstrapReady` condition becomes `True` after this call works.
+
+A `Secret` that you made yourself is read only.
+When its key is wrong, `BootstrapReady` is `False` with the reason `ApiKeyMismatch`.
+Fix the key, or delete the Secret.
+A `Secret` that the operator made is changed to the key that Cleanuparr gives.
+
+Sync and settings writes wait until `BootstrapReady` is `True`.
+The Gateway route of the app is not made until `BootstrapReady` is `True`.
+An existing route stays in place.
+The first-run setup routes of Cleanuparr need no login.
+The operator does not set a NetworkPolicy for them, so run a fresh install only in a network that you trust.
+
+The reasons of `BootstrapReady` when it is `False`:
+
+| Reason | Meaning |
+|---|---|
+| `BootstrapInProgress` | The operator is making the account. |
+| `ApiKeySecretMissing` | `apiKeySecret` is not set. |
+| `ApiKeyMismatch` | A Secret that the operator does not own holds a rejected key. |
+| `AdminCredentialsUnreadable` | The `username` or `password` of `adminCredentials` cannot be read. |
+| `BootstrapCredentialsInvalid` | The user name or password is outside the Cleanuparr limits. |
+| `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
+| `BootstrapMfaRequired` | The account has a second factor. |
+| `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
+| `BootstrapRateLimited` | Cleanuparr limits the login rate. The operator waits. |
+| `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
+| `BootstrapCompleteFailed` | The account exists but the setup is open. |
+| `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
+| `ApiKeySecretConflict` | Another writer changed the Secret. The operator tries again. |
+| `CleanuparrUnreachable` | Cleanuparr gives no answer. |
+
 ---
 
 ### `apiHealthCheck`
@@ -1144,7 +1188,7 @@ spec:
 
 **Type:** `CleanuparrSyncSpec` -- **Optional**
 
-Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key -- unlike Bazarr, the operator does not manage this key automatically. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
+Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key. The operator never makes a random key for Cleanuparr. Set `adminCredentials` and the operator gets the key from Cleanuparr (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)). Without `adminCredentials`, make the Secret yourself. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
 
 | Sub-field | Type | Default |
 |---|---|---|
