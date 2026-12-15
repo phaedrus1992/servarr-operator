@@ -451,8 +451,11 @@ async fn verify(
     targets: &[Target<'_>],
 ) -> Result<String, Failure> {
     let snap = read_snapshot(api).await?;
-    let effective_blocker =
-        plan::is_enabled(&snap.malware) && plan::has_blocklist(&snap.malware, &cfg.blocklist_url);
+    // A blocker that is on counts as on, whatever list it holds. A blocker that the spec turns
+    // on must also hold the list of the spec.
+    let blocker_on = plan::is_enabled(&snap.malware);
+    let effective_blocker = blocker_on
+        && (!cfg.content_blocker_enabled || plan::has_blocklist(&snap.malware, &cfg.blocklist_url));
     let mut rows = vec![
         row(
             "queueCleaner",
@@ -480,7 +483,12 @@ async fn verify(
                     .is_some_and(plan::is_enabled)
             })
             .count();
-        let effective = on == targets.len();
+        // One scan that is on is enough to count as on when the spec turns the scans off.
+        let effective = if cfg.orphaned_files_enabled {
+            on == targets.len()
+        } else {
+            on > 0
+        };
         rows.push(row("orphanedFiles", cfg.orphaned_files_enabled, effective));
     }
     let drift: Vec<&str> = rows.iter().filter(|r| !r.matches).map(|r| r.name).collect();

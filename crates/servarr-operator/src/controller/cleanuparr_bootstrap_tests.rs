@@ -78,7 +78,14 @@ async fn mount_common(server: &MockServer, admin: &[(&str, &str)]) {
         secret_json("cleanuparr-admin", admin, false),
     )
     .await;
-    mount(server, "PATCH", STATUS, 200, json!({"apiVersion":"servarr.dev/v1alpha1","kind":"ServarrApp","metadata":{"name":"cleanuparr"}})).await;
+    mount(
+        server,
+        "PATCH",
+        STATUS,
+        200,
+        serde_json::to_value(app()).expect("app json"),
+    )
+    .await;
 }
 
 const ADMIN: [(&str, &str); 2] = [("username", "operator"), ("password", "hunter2hunter2")];
@@ -560,4 +567,147 @@ fn the_route_is_never_held_without_admin_credentials_or_for_another_app() {
     let mut other = app();
     other.spec.app = AppType::Sonarr;
     assert!(!holds_route(&other));
+}
+
+#[tokio::test]
+async fn a_refused_create_is_reported_as_such_and_does_not_ask_for_recovery() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 400, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapCreateRejected");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
+    assert_eq!(
+        count(&server, "GET", "/api/auth/status").await,
+        1,
+        "no second read"
+    );
+}
+
+async fn run_app(server: &MockServer, app: &ServarrApp) -> Outcome {
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    run(&client, app, Some(&server.uri())).await
+}
+
+#[tokio::test]
+async fn an_account_that_this_operator_made_and_did_not_close_is_closed_on_the_next_pass() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 409, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 200, json!({})).await;
+    mount_login_and_key(&server).await;
+    mount(
+        &server,
+        "POST",
+        SECRETS,
+        201,
+        secret_json("cleanuparr-key", &[("api-key", GOOD_KEY)], true),
+    )
+    .await;
+    let mut previous = app();
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(Condition::fail(
+        condition_types::BOOTSTRAP_READY,
+        "BootstrapCompleteFailed",
+        TenantSafeMessage::new("x"),
+        "now",
+    ));
+    previous.status = Some(status);
+
+    let outcome = run_app(&server, &previous).await;
+
+    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
+}
+
+#[tokio::test]
+async fn the_account_is_not_made_when_the_step_cannot_be_recorded() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    let forbidden = json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403});
+    server.reset().await;
+    mount(
+        &server,
+        "GET",
+        &format!("{SECRETS}/cleanuparr-admin"),
+        200,
+        secret_json("cleanuparr-admin", &ADMIN, false),
+    )
+    .await;
+    mount(&server, "PATCH", STATUS, 403, forbidden).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapStatusWriteFailed");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_used_is_not_called_unreachable() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount(&server, "GET", "/api/auth/status", 404, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "CleanuparrUnexpectedResponse");
+}
+
+#[tokio::test]
+async fn a_stored_key_with_bad_bytes_is_a_rejected_key_not_a_missing_one() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    let key_path = format!("{SECRETS}/cleanuparr-key");
+    mount(
+        &server,
+        "GET",
+        &key_path,
+        200,
+        secret_json("cleanuparr-key", &[("api-key", "bad\nkey")], false),
+    )
+    .await;
+    mount_key_check(&server).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "ApiKeyMismatch");
+}
+
+#[tokio::test]
+async fn a_failed_bootstrap_says_that_the_route_waits_when_the_gateway_is_on() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    let key_path = format!("{SECRETS}/cleanuparr-key");
+    mount(
+        &server,
+        "GET",
+        &key_path,
+        200,
+        secret_json("cleanuparr-key", &[("api-key", "stale")], false),
+    )
+    .await;
+    mount_key_check(&server).await;
+    let mut gated = app();
+    gated.spec.gateway = Some(servarr_crds::GatewaySpec {
+        enabled: Some(true),
+        ..Default::default()
+    });
+
+    let outcome = run_app(&server, &gated).await;
+
+    let message = outcome.condition.expect("condition").message;
+    assert!(message.contains("Gateway route"), "{message}");
 }

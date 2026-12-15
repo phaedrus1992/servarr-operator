@@ -143,7 +143,18 @@ pub(super) async fn run(
             key_ready: true,
             retry: None,
         },
-        Err(stopped) => {
+        Err(mut stopped) => {
+            if app
+                .spec
+                .gateway
+                .as_ref()
+                .is_some_and(|g| g.enabled == Some(true))
+            {
+                stopped.message = TenantSafeMessage::new(format!(
+                    "{} The Gateway route is not made until this passes.",
+                    stopped.message
+                ));
+            }
             tracing::warn!(app = %app.name_any(), reason = stopped.reason,
                 message = %stopped.message, "Cleanuparr bootstrap did not finish");
             Outcome {
@@ -183,7 +194,7 @@ async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), 
         ));
     }
     let account = read_account(client, app).await?;
-    let boot = CleanuparrBootstrap::new(base_url).map_err(|e| unreachable_stop(&e))?;
+    let boot = CleanuparrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
     let key = obtain_key(client, app, &boot, &account).await?;
     store_key(client, app, key_secret, &stored, &key).await?;
     if key_authenticates(base_url, &key).await? {
@@ -194,6 +205,25 @@ async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), 
             "Cleanuparr rejects the key that it just returned",
             RETRY_SOON,
         ))
+    }
+}
+
+/// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
+fn api_stop(error: &ApiError) -> Stop {
+    match error {
+        ApiError::Request(_)
+        | ApiError::Transport { .. }
+        | ApiError::ApiResponse {
+            status: 500..=599, ..
+        } => unreachable_stop(error),
+        _ => Stop {
+            reason: "CleanuparrUnexpectedResponse",
+            message: TenantSafeMessage::new(format!(
+                "Cleanuparr gave an answer that the operator cannot use: {}",
+                error.log_summary()
+            )),
+            retry: RETRY_SOON,
+        },
     }
 }
 
@@ -210,15 +240,18 @@ fn unreachable_stop(error: &ApiError) -> Stop {
 
 /// `Ok(false)` when Cleanuparr rejects the key, and an error when it gives no answer.
 async fn key_authenticates(base_url: &str, key: &str) -> Result<bool, Stop> {
-    let Ok(api) = CleanuparrClient::new(base_url, key) else {
-        return Ok(false);
+    let api = match CleanuparrClient::new(base_url, key) {
+        Ok(api) => api,
+        // A key with characters that no header can hold cannot be a working key.
+        Err(ApiError::InvalidApiKey) => return Ok(false),
+        Err(e) => return Err(api_stop(&e)),
     };
     match api.list_registered(KEY_CHECK_KIND).await {
         Ok(_) => Ok(true),
         Err(ApiError::ApiResponse {
             status: 401 | 403, ..
         }) => Ok(false),
-        Err(e) => Err(unreachable_stop(&e)),
+        Err(e) => Err(api_stop(&e)),
     }
 }
 
@@ -228,7 +261,7 @@ async fn obtain_key(
     boot: &CleanuparrBootstrap,
     account: &Account,
 ) -> Result<String, Stop> {
-    let status = boot.status().await.map_err(|e| unreachable_stop(&e))?;
+    let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if !status.setup_completed {
         create_account(client, app, boot, account).await?;
     } else if status.oidc_exclusive_mode {
@@ -251,14 +284,28 @@ async fn create_account(
 ) -> Result<(), Stop> {
     validate_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
-    persist_in_progress(client, app).await;
-    match boot
+    persist_in_progress(client, app).await?;
+    let answer = boot
         .create_account(&account.username, &account.password)
-        .await
-    {
+        .await;
+    match answer {
         Ok(CreateOutcome::Created) => complete_setup(boot).await,
-        // A conflict, a timeout, or a bad status leaves it unknown who owns the account.
-        Ok(CreateOutcome::Conflict) | Err(_) => resolve_unknown_account(boot).await,
+        Ok(CreateOutcome::Conflict) => resolve_unknown_account(app, boot).await,
+        // A 4xx answer means Cleanuparr refused the request, so no account exists.
+        Err(ApiError::ApiResponse {
+            status: 400..=499, ..
+        }) => Err(stop(
+            "BootstrapCreateRejected",
+            "Cleanuparr refused to make the account; check the adminCredentials values",
+            RETRY_LATER,
+        )),
+        // No connection means that the request did not arrive, so no account exists.
+        Err(ApiError::Request(e)) if e.is_connect() => Err(unreachable_stop(&ApiError::Request(e))),
+        // A timeout or a 5xx leaves it unknown whether the account exists.
+        Err(e) => {
+            tracing::warn!(error = %e.log_summary(), "the answer to the account request is unknown");
+            resolve_unknown_account(app, boot).await
+        }
     }
 }
 
@@ -280,11 +327,16 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     })
 }
 
-/// The operator never completes the setup of an account that it did not make.
-async fn resolve_unknown_account(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
-    let status = boot.status().await.map_err(|e| unreachable_stop(&e))?;
+/// The operator never completes the setup of an account that it did not make. The one
+/// exception is an account that an earlier pass made with a definite 201 answer and then
+/// failed to close; the condition `BootstrapCompleteFailed` records that pass.
+async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -> Result<(), Stop> {
+    let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status.setup_completed {
         return Ok(());
+    }
+    if previous_reason(app).as_deref() == Some("BootstrapCompleteFailed") {
+        return complete_setup(boot).await;
     }
     Err(stop(
         "BootstrapRecoveryRequired",
@@ -298,7 +350,7 @@ async fn login_for_key(boot: &CleanuparrBootstrap, account: &Account) -> Result<
     let outcome = boot
         .login(&account.username, &account.password)
         .await
-        .map_err(|e| unreachable_stop(&e))?;
+        .map_err(|e| api_stop(&e))?;
     match outcome {
         LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| Stop {
             reason: "BootstrapKeyUnavailable",
@@ -395,7 +447,8 @@ fn stored_from(app: &ServarrApp, secret: &Secret) -> Stored {
         .data
         .as_ref()
         .and_then(|data| data.get(API_KEY_FIELD))
-        .and_then(|bytes| String::from_utf8(bytes.0.clone()).ok())
+        // A key that is not UTF-8 is a rejected key, not a missing one.
+        .map(|bytes| String::from_utf8_lossy(&bytes.0).into_owned())
         .filter(|key| !key.trim().is_empty());
     Stored {
         exists: true,
@@ -425,7 +478,11 @@ async fn store_key(
             .map(drop)
     } else {
         let Some(secret) = servarr_resources::secret::build_api_key(app, key) else {
-            return Ok(());
+            return Err(stop(
+                "ApiKeySecretWriteFailed",
+                "Cannot build the apiKeySecret Secret; the account is intact",
+                RETRY_LATER,
+            ));
         };
         api.create(&PostParams::default(), &secret).await.map(drop)
     };
@@ -451,7 +508,7 @@ fn is_conflict(error: &kube::Error) -> bool {
 }
 
 /// Record the step before the account is made, so a crash leaves a trace in the status.
-async fn persist_in_progress(client: &Client, app: &ServarrApp) {
+async fn persist_in_progress(client: &Client, app: &ServarrApp) -> Result<(), Stop> {
     let mut status = app.status.clone().unwrap_or_default();
     status.set_condition(Condition::fail(
         condition_types::BOOTSTRAP_READY,
@@ -472,10 +529,27 @@ async fn persist_in_progress(client: &Client, app: &ServarrApp) {
             &Patch::Apply(body),
         )
         .await;
-    if let Err(e) = result {
-        tracing::warn!(app = %app.name_any(), error = %kube_err_public_summary(&e),
-            "cannot record the bootstrap step");
-    }
+    // The account is not made when the step cannot be recorded, so a crash leaves a trace.
+    result.map(drop).map_err(|e| {
+        stop(
+            "BootstrapStatusWriteFailed",
+            &format!(
+                "Cannot record the bootstrap step: {}",
+                kube_err_public_summary(&e)
+            ),
+            RETRY_SOON,
+        )
+    })
+}
+
+/// The reason of the `BootstrapReady` condition from the previous reconcile.
+fn previous_reason(app: &ServarrApp) -> Option<String> {
+    app.status
+        .as_ref()?
+        .conditions
+        .iter()
+        .find(|c| c.condition_type == condition_types::BOOTSTRAP_READY)
+        .map(|c| c.reason.clone())
 }
 
 #[cfg(test)]

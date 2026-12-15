@@ -36,7 +36,7 @@ impl Respond for Put {
     }
 }
 
-struct OrphanedPut(Shared);
+struct OrphanedPut(Shared, bool);
 impl Respond for OrphanedPut {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let id = request
@@ -48,6 +48,9 @@ impl Respond for OrphanedPut {
             .to_owned();
         let body: Value = serde_json::from_slice(&request.body).expect("json body");
         let mut state = self.0.lock().expect("lock");
+        if !self.1 {
+            return ResponseTemplate::new(200).set_body_json(body);
+        }
         if let Some(clients) = state["clients"].as_array_mut() {
             for c in clients.iter_mut().filter(|c| c["downloadClientId"] == id) {
                 c["orphanedFilesConfig"] = body.clone();
@@ -123,7 +126,7 @@ impl Fake {
         }
         Mock::given(method("PUT"))
             .and(path_regex("^/api/orphaned-files-config/.+$"))
-            .respond_with(OrphanedPut(self.download.clone()))
+            .respond_with(OrphanedPut(self.download.clone(), !self.ignore_puts))
             .mount(server)
             .await;
         let saved = ResponseTemplate::new(200).set_body_json(self.clients.clone());
@@ -655,4 +658,58 @@ async fn invalid_config_is_refused_without_a_request() {
             .expect("requests")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_blocker_that_stays_on_after_a_disable_fails_the_readback() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.ignore_puts = true;
+    *fake.malware.lock().expect("lock") = json!({"enabled": true});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        queue_cleaner_enabled: false,
+        download_cleaner_enabled: false,
+        orphaned_files_enabled: false,
+        content_blocker_enabled: false,
+        ..Default::default()
+    };
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ReadbackMismatch");
+}
+
+#[tokio::test]
+async fn one_scan_that_stays_on_after_a_disable_fails_the_readback() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.ignore_puts = true;
+    *fake.download.lock().expect("lock") = json!({"enabled": false, "clients": [
+        {"downloadClientId": CLIENT_ID, "orphanedFilesConfig": {
+            "enabled": true, "scanDirectories": ["/downloads/c"], "orphanedDirectory": "/downloads/.q"}}
+    ]});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        queue_cleaner_enabled: false,
+        download_cleaner_enabled: false,
+        orphaned_files_enabled: false,
+        content_blocker_enabled: false,
+        orphaned_files: vec![
+            orphaned(&["/downloads/c"], "/downloads/.q"),
+            orphaned(&["/downloads/d"], "/downloads/.r"),
+        ],
+        ..Default::default()
+    };
+    // The second entry has the same ref, so the webhook would refuse it; use one entry only.
+    let cfg = CleanuparrConfig {
+        orphaned_files: vec![cfg.orphaned_files[0].clone()],
+        ..cfg
+    };
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ReadbackMismatch");
 }

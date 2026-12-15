@@ -1444,9 +1444,9 @@ async fn update_managed_apps_gauge(gauge_api: &Api<ServarrApp>) {
 async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
-    // Cleanuparr generates its own key, so a random key made here never works. The key Secret of
-    // Cleanuparr is written only after Cleanuparr returns its key (#785).
-    if matches!(app.spec.app, AppType::Cleanuparr) {
+    // Cleanuparr generates its own key, so a random key made here never works. With
+    // adminCredentials, the bootstrap writes the key Secret after Cleanuparr returns its key (#785).
+    if matches!(app.spec.app, AppType::Cleanuparr) && app.spec.admin_credentials.is_some() {
         return Ok(());
     }
     // For Bazarr, the operator always manages the API key secret using a
