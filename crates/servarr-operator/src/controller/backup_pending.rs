@@ -68,9 +68,8 @@ pub(super) fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> 
 /// A status with no pending command holds only the result.
 pub(super) fn status_with_result(app: &ServarrApp, result: String) -> BackupStatus {
     match pending_command(app) {
-        Some((previous, id)) => BackupStatus {
+        Some((previous, _)) => BackupStatus {
             last_backup_result: Some(result),
-            pending_command_id: Some(id),
             ..previous.clone()
         },
         None => BackupStatus {
@@ -567,5 +566,82 @@ mod tests {
                 .as_deref()
                 .is_some_and(|r| r.starts_with("error:") && r.contains("6 hours"))
         );
+    }
+
+    /// A new backup is made, and every list after the two that the request needs fails.
+    #[tokio::test]
+    async fn a_failed_list_after_a_new_backup_keeps_the_previous_count() {
+        use servarr_crds::BackupSpec;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let client = build_mock_client(&server.uri()).await;
+        let mut app = make_test_app("my-radarr", "test", AppType::Radarr);
+        app.spec.backup = Some(BackupSpec {
+            enabled: true,
+            schedule: "0 3 * * *".into(),
+            retention_count: 9,
+        });
+        app.spec.api_key_secret = Some("radarr-key".into());
+        app.status = Some(servarr_crds::ServarrAppStatus {
+            backup_status: Some(CrdBackupStatus {
+                last_backup_time: Some("2000-01-01T00:00:00Z".into()),
+                last_backup_result: Some("success".into()),
+                backup_count: 4,
+                pending_command_id: None,
+            }),
+            ..Default::default()
+        });
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/radarr-key"))
+            .respond_with(secret_ok_for("radarr-key"))
+            .mount(&server)
+            .await;
+        let entry =
+            |name: &str| json!({ "id": 1, "name": name, "path": format!("/b/{name}"), "size": 5 });
+        for body in [json!([]), json!([entry("new.zip")])] {
+            Mock::given(method("GET"))
+                .and(path("/api/v3/system/backup"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "id": 9, "status": "completed" })),
+            )
+            .mount(&server)
+            .await;
+        let recorder = make_recorder(&client);
+        let obj_ref = app.object_ref(&());
+        let uri = server.uri();
+
+        let status = maybe_run_backup(&client, &app, &recorder, &obj_ref, Some(&uri))
+            .await
+            .expect("a backup status");
+
+        assert_eq!(status.last_backup_result.as_deref(), Some("success"));
+        assert_eq!(status.backup_count, 4);
+    }
+
+    fn secret_ok_for(name: &str) -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": name, "namespace": "test" },
+            "data": { "api-key": "c29uYXJyLWtleQ==" }
+        }))
     }
 }
