@@ -67,6 +67,16 @@ cargo llvm-cov --workspace --json --output-path .tmp/coverage.json
 scripts/check-coverage.sh .tmp/coverage.json
 ```
 
+The same run also writes an lcov report. `cargo llvm-cov` cannot write JSON and lcov in one
+command, so CI and the pre-push hook export `.tmp/lcov.info` from the profile data of the JSON run:
+
+```bash
+cargo llvm-cov report --lcov --output-path .tmp/lcov.info
+```
+
+CI uploads both files as the `coverage-<os>` artifact. Tools that read lcov, such as Codecov,
+`diff-cover`, and the `crap-score` skill, use `.tmp/lcov.info` and need no second coverage run.
+
 On macOS, `cargo llvm-cov` finds Homebrew's `llvm-profdata`, which is newer than the Rust
 profiler. It then fails with `raw profile version mismatch`. Point it at the toolchain's own
 copy instead:
