@@ -105,4 +105,20 @@ mod tests {
             .expect_err("nothing listens on port 1");
         assert_eq!(transport_kind(&error), "connection failed");
     }
+
+    #[tokio::test]
+    async fn a_transport_error_converts_to_api_error() {
+        let error = sdk_client()
+            .get("http://127.0.0.1:1")
+            .send()
+            .await
+            .expect_err("nothing listens on port 1");
+        match ApiError::from(error) {
+            ApiError::Transport { kind, detail } => {
+                assert_eq!(kind, "connection failed");
+                assert!(!detail.is_empty());
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+    }
 }
