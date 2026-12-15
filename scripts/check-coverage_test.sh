@@ -172,6 +172,10 @@ expect "a non-numeric floor is rejected" 1 \
   "$(make_fixture 10 $'* 50\na.rs abc' "a.rs:99")" \
   'non-numeric floor'
 
+expect "a path listed twice in the floors file is rejected" 1 \
+  "$(make_fixture 10 $'* 50\na.rs 60\na.rs 70' "a.rs:99")" \
+  "'a\\.rs' is listed twice"
+
 expect "a non-numeric threshold is rejected" 1 \
   "$(make_fixture "not-a-number" $'* 50' "a.rs:99")" \
   'is not a number'

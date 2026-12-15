@@ -95,6 +95,10 @@ The variable names are `LLVM_COV` and `LLVM_PROFDATA`. Setting `PATH` does not w
 - Each floor sits a couple of points below where the file measured when it was written, so a
   refactor that moves a line or two does not fail the build.
 - The script reports files that sit well above their floor. Raise those floors deliberately.
+- The floors come from the Linux CI runner. A macOS run counts a different number of lines in
+  many files, so a local percent can differ from CI by a few points. Take a new floor from the
+  `coverage-Linux` artifact of a CI run, not from a local run.
+- A path listed twice in `.coverage-floors` fails the gate.
 - **Never lower a floor to make CI pass.** Add the missing tests instead.
 - `main.rs` and `telemetry.rs` carry honest low floors. They are process wiring and are hard
   to unit-test. They stay in the report rather than being excluded, because dropping a file
