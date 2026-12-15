@@ -135,10 +135,12 @@ pub(super) async fn read_rule_state(
             .read_queue_rules(servarr_api::RuleKind::Stall)
             .await
             .map_err(|e| read_err("the stall rules", e))?;
+        require_array("the stall rules", &state.stall)?;
         state.slow = api
             .read_queue_rules(servarr_api::RuleKind::Slow)
             .await
             .map_err(|e| read_err("the slow rules", e))?;
+        require_array("the slow rules", &state.slow)?;
         let strikes = &cfg.arr_failed_import_max_strikes;
         for (kind, set) in [
             ("sonarr", strikes.sonarr),
@@ -166,11 +168,25 @@ pub(super) async fn read_rule_state(
                 .read_seeding_rules(id)
                 .await
                 .map_err(|e| read_err("the seeding rules", e))?;
+            require_array("the seeding rules", &list)?;
             state.seeding.insert(id.clone(), list);
         }
     }
     debug_assert!(state.arr.keys().all(|k| ARR_KINDS.contains(&k.as_str())));
     Ok(state)
+}
+
+/// A rule list that is not an array would hide every rule, so the operator would make a copy of
+/// each rule on each run.
+fn require_array(what: &str, list: &serde_json::Value) -> Result<(), Failure> {
+    if list.is_array() {
+        Ok(())
+    } else {
+        Err(failure(
+            "ReadFailed",
+            format!("read {what}: Cleanuparr did not answer with a list"),
+        ))
+    }
 }
 
 /// Send one rule write to Cleanuparr.
@@ -197,6 +213,9 @@ pub(super) async fn send(api: &CleanuparrClient, op: &RuleOp) -> Result<(), serv
         RuleOp::DeadTorrent { client_id, body } => api.write_dead_torrent(client_id, body).await,
         RuleOp::Unlinked { client_id, body } => api.write_unlinked(client_id, body).await,
         RuleOp::Arr { kind, body } => api.write_arr_config(kind, body).await,
+        RuleOp::Unwritable { reason } => Err(servarr_api::ApiError::OperationFailed {
+            message: reason.clone(),
+        }),
     }
 }
 

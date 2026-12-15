@@ -260,3 +260,77 @@ proptest! {
         prop_assert_eq!(problems(&q).is_empty(), ok);
     }
 }
+
+#[test]
+fn an_empty_target_category_of_a_dead_or_unlinked_entry_is_refused() {
+    let d = download(json!({
+        "deadTorrents": [{"transmissionRef": "t", "categories": ["a"], "targetCategory": ""}],
+        "unlinked": [{"transmissionRef": "t", "categories": ["a"], "targetCategory": " "}]
+    }));
+    let errors = d.validate("d");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("deadTorrents[0].targetCategory")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("unlinked[0].targetCategory")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_seeding_rule_with_a_minimum_above_its_maximum_is_refused() {
+    let d = download(json!({"seedingRules": [{
+        "transmissionRef": "t", "name": "n", "categories": ["a"],
+        "minSeedTimeHours": 10, "maxSeedTimeHours": 5}]}));
+    assert!(
+        d.validate("d")
+            .iter()
+            .any(|e| e.contains("minSeedTimeHours"))
+    );
+}
+
+#[test]
+fn control_characters_in_names_and_categories_are_refused() {
+    let d = download(json!({
+        "seedingRules": [{"transmissionRef": "t", "name": "a\nb", "categories": ["c\u{1b}"]}],
+        "unlinked": [{"transmissionRef": "t\n", "categories": ["a"], "ignoredRootDirs": ["/a\nb"]}]
+    }));
+    let errors = d.validate("d");
+    assert!(
+        errors.iter().any(|e| e.contains("seedingRules[0].name")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("seedingRules[0].categories")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("unlinked[0].transmissionRef")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("ignoredRootDirs")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn too_many_ignored_root_dirs_are_refused() {
+    let dirs: Vec<String> = (0..200).map(|i| format!("/d{i}")).collect();
+    let d = download(json!({"unlinked": [{
+        "transmissionRef": "t", "categories": ["a"], "ignoredRootDirs": dirs}]}));
+    assert!(
+        d.validate("d")
+            .iter()
+            .any(|e| e.contains("ignoredRootDirs holds at most"))
+    );
+}

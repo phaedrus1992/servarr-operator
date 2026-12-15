@@ -50,10 +50,12 @@ pub struct CleanuparrQueueCleaner {
     /// Strikes for a download that waits for its metadata. 0 turns it off; else at least 3.
     #[serde(default = "default_queue_strikes")]
     pub downloading_metadata_max_strikes: u16,
-    /// Stall rules. Unset gives the rule `operator-stall`. An empty list gives none.
+    /// Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
+    /// The operator never deletes or turns off a rule that it made before.
     #[serde(default)]
     pub stall_rules: Option<Vec<CleanuparrStallRule>>,
-    /// Slow rules. Unset gives the rule `operator-slow`. An empty list gives none.
+    /// Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
+    /// The operator never deletes or turns off a rule that it made before.
     #[serde(default)]
     pub slow_rules: Option<Vec<CleanuparrSlowRule>>,
 }
@@ -74,6 +76,8 @@ impl Default for CleanuparrQueueCleaner {
 #[serde(rename_all = "camelCase")]
 pub struct CleanuparrFailedImport {
     /// Strikes before removal. 0 turns it off; else at least 3.
+    /// At the default, a failed import of a public torrent is removed after about 1 hour,
+    /// unless a pattern protects it (mode `Exclude`).
     #[serde(default = "default_queue_strikes")]
     pub max_strikes: u16,
     #[serde(default)]
@@ -421,7 +425,7 @@ impl CleanuparrDownloadCleaner {
                 &at,
                 &dead.transmission_ref,
                 &dead.categories,
-                &dead.target_category,
+                Some(&dead.target_category),
             ));
             if let Some(why) = strikes_problem(dead.max_strikes, false) {
                 errors.push(format!("{at}.maxStrikes {why}"));
@@ -433,10 +437,19 @@ impl CleanuparrDownloadCleaner {
                 &at,
                 &unlinked.transmission_ref,
                 &unlinked.categories,
-                &unlinked.target_category,
+                Some(&unlinked.target_category),
             ));
+            if unlinked.ignored_root_dirs.len() > MAX_ENTRIES {
+                errors.push(format!(
+                    "{at}.ignoredRootDirs holds at most {MAX_ENTRIES} entries"
+                ));
+            }
             for dir in &unlinked.ignored_root_dirs {
-                if !dir.starts_with('/') || dir.split('/').any(|p| p == "..") || dir.len() > 4096 {
+                if !dir.starts_with('/')
+                    || dir.split('/').any(|p| p == "..")
+                    || dir.len() > 4096
+                    || has_control(dir)
+                {
                     errors.push(format!(
                         "{at}.ignoredRootDirs '{dir}': the path must be absolute and hold no '..'"
                     ));
@@ -449,9 +462,11 @@ impl CleanuparrDownloadCleaner {
 
 impl CleanuparrSeedingRule {
     fn validate(&self, at: &str) -> Vec<String> {
-        let mut errors = category_problems(at, &self.transmission_ref, &self.categories, "");
-        if self.name.trim().is_empty() || self.name.len() > MAX_TEXT {
-            errors.push(format!("{at}.name must hold 1 to {MAX_TEXT} characters"));
+        let mut errors = category_problems(at, &self.transmission_ref, &self.categories, None);
+        if self.name.trim().is_empty() || self.name.len() > MAX_TEXT || has_control(&self.name) {
+            errors.push(format!(
+                "{at}.name must hold 1 to {MAX_TEXT} characters, with no control character"
+            ));
         }
         let ok = |v: f64| v.is_finite() && v >= -1.0;
         if !ok(self.max_ratio)
@@ -462,6 +477,12 @@ impl CleanuparrSeedingRule {
             errors.push(format!("{at}: maxRatio and maxSeedTimeHours are -1 or more, and minSeedTimeHours is 0 or more"));
         } else if self.max_ratio < 0.0 && self.max_seed_time_hours < 0.0 {
             errors.push(format!("{at} needs maxRatio or maxSeedTimeHours"));
+        } else if self.max_seed_time_hours >= 0.0
+            && self.min_seed_time_hours > self.max_seed_time_hours
+        {
+            errors.push(format!(
+                "{at}.minSeedTimeHours must not exceed maxSeedTimeHours"
+            ));
         }
         errors
     }
@@ -504,7 +525,7 @@ fn rule_common(
     names: &mut BTreeSet<String>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    if name.trim().is_empty() || name.len() > MAX_TEXT {
+    if name.trim().is_empty() || name.len() > MAX_TEXT || has_control(name) {
         errors.push(format!("{at}.name must hold 1 to {MAX_TEXT} characters"));
     } else if !names.insert(name.to_lowercase()) {
         errors.push(format!("{at}.name '{name}' appears twice"));
@@ -531,14 +552,18 @@ fn unique_refs<'a>(label: &str, list: &str, refs: impl Iterator<Item = &'a str>)
         .collect()
 }
 
+fn has_control(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
 fn category_problems(
     at: &str,
     reference: &str,
     categories: &[String],
-    target: &str,
+    target: Option<&str>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    if reference.trim().is_empty() {
+    if reference.trim().is_empty() || has_control(reference) {
         errors.push(format!("{at}.transmissionRef must not be empty"));
     }
     if categories.is_empty() || categories.len() > MAX_ENTRIES {
@@ -546,12 +571,12 @@ fn category_problems(
     }
     if categories
         .iter()
-        .any(|c| c.trim().is_empty() || c.len() > MAX_TEXT)
+        .any(|c| c.trim().is_empty() || c.len() > MAX_TEXT || has_control(c))
     {
         errors.push(format!("{at}.categories: a category is empty or too long"));
     }
-    if !target.is_empty() {
-        if target.trim().is_empty() || target.len() > MAX_TEXT {
+    if let Some(target) = target {
+        if target.trim().is_empty() || target.len() > MAX_TEXT || has_control(target) {
             errors.push(format!(
                 "{at}.targetCategory must hold 1 to {MAX_TEXT} characters"
             ));

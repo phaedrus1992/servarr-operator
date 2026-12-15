@@ -41,6 +41,10 @@ pub(super) enum RuleOp {
         client_id: String,
         body: Value,
     },
+    /// A rule that differs, but Cleanuparr gave it no usable id. The write fails with `reason`.
+    Unwritable {
+        reason: String,
+    },
     Unlinked {
         client_id: String,
         body: Value,
@@ -58,6 +62,9 @@ fn enum_like(existing: Option<&Value>, names: &[&str], name: &str) -> Value {
         _ => json!(name),
     }
 }
+
+/// Cleanuparr may keep a privacy type as a number, as it may for a pattern mode.
+const PRIVACY_NAMES: [&str; 3] = ["Public", "Private", "Both"];
 
 fn privacy_name(privacy: CleanuparrPrivacy) -> &'static str {
     match privacy {
@@ -106,6 +113,7 @@ fn same(existing: Option<&Value>, want: &Value) -> bool {
     let empty = |v: Option<&Value>| match v {
         None | Some(Value::Null) => true,
         Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(items)) => items.is_empty(),
         Some(_) => false,
     };
     if empty(Some(want)) {
@@ -130,11 +138,16 @@ fn find_by_name<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
 ///
 /// A rule that exists keeps the fields that the spec does not name. A null field is left out,
 /// because Cleanuparr refuses a null for a field that is not nullable.
-fn plan_rule(list: &Value, owned: Map<String, Value>) -> Option<(Option<String>, Value)> {
-    let name = owned.get("name")?.as_str()?;
-    let Some(existing) = find_by_name(list, name) else {
-        return Some((None, Value::Object(owned)));
+fn plan_rule(list: &Value, mut owned: Map<String, Value>) -> Option<Step> {
+    let name = owned.get("name")?.as_str()?.to_owned();
+    let Some(existing) = find_by_name(list, &name) else {
+        owned.retain(|_, value| !value.is_null());
+        return Some(Step::Write(None, Value::Object(owned)));
     };
+    if let Some(privacy) = owned.get("privacyType").and_then(Value::as_str) {
+        let value = enum_like(existing.get("privacyType"), &PRIVACY_NAMES, privacy);
+        owned.insert("privacyType".into(), value);
+    }
     // The rule was found by name, so the name does not count as a difference.
     let holds = owned
         .iter()
@@ -143,12 +156,25 @@ fn plan_rule(list: &Value, owned: Map<String, Value>) -> Option<(Option<String>,
     if holds {
         return None;
     }
-    let id = existing.get("id")?.as_str()?.to_owned();
-    let mut body = existing.as_object()?.clone();
+    let (Some(id), Some(fields)) = (
+        existing.get("id").and_then(Value::as_str),
+        existing.as_object(),
+    ) else {
+        return Some(Step::Broken(format!(
+            "Cleanuparr returned the rule '{name}' with no usable id, so the operator cannot update it"
+        )));
+    };
+    let mut body = fields.clone();
     body.remove("id");
     body.extend(owned);
     body.retain(|_, value| !value.is_null());
-    Some((Some(id), Value::Object(body)))
+    Some(Step::Write(Some(id.to_owned()), Value::Object(body)))
+}
+
+/// What one rule needs.
+enum Step {
+    Write(Option<String>, Value),
+    Broken(String),
 }
 
 fn object(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
@@ -211,7 +237,7 @@ fn push_queue(
     owned: Map<String, Value>,
     writes: &mut Vec<RuleWrite>,
 ) {
-    if let Some((id, body)) = plan_rule(list, owned) {
+    if let Some(step) = plan_rule(list, owned) {
         let label = if kind == RuleKind::Stall {
             "stallRule"
         } else {
@@ -219,7 +245,10 @@ fn push_queue(
         };
         writes.push(RuleWrite {
             name: format!("{label}/{name}"),
-            op: RuleOp::Queue { kind, id, body },
+            op: match step {
+                Step::Write(id, body) => RuleOp::Queue { kind, id, body },
+                Step::Broken(reason) => RuleOp::Unwritable { reason },
+            },
         });
     }
 }
@@ -247,13 +276,16 @@ fn download_writes(
             ("deleteSourceFiles", json!(rule.delete_source_files)),
         ]);
         let list = state.seeding.get(client_id).unwrap_or(&empty);
-        if let Some((id, body)) = plan_rule(list, owned) {
+        if let Some(step) = plan_rule(list, owned) {
             writes.push(RuleWrite {
                 name: format!("seedingRule/{}/{}", rule.transmission_ref, rule.name),
-                op: RuleOp::Seeding {
-                    client_id: client_id.clone(),
-                    id,
-                    body,
+                op: match step {
+                    Step::Write(id, body) => RuleOp::Seeding {
+                        client_id: client_id.clone(),
+                        id,
+                        body,
+                    },
+                    Step::Broken(reason) => RuleOp::Unwritable { reason },
                 },
             });
         }

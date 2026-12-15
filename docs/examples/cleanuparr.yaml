@@ -26,7 +26,9 @@ spec:
     secretName: cleanuparr-admin
   apiKeySecret: cleanuparr-api-key
   # An empty object turns on the queue cleaner, the download cleaner, the orphaned-files scan,
-  # and the content blocker. Remove the object to leave the Cleanuparr settings to you.
+  # and the content blocker. It also removes each failed import of a public torrent after about
+  # 1 hour (12 strikes), and each stalled or slow download after about 2 hours (24 strikes).
+  # Remove the object to leave the Cleanuparr settings to you.
   # The orphaned-files scan needs a path for each Transmission app:
   #   orphanedFiles:
   #     - transmissionRef: transmission
@@ -40,7 +42,8 @@ spec:
   #       - {name: operator-stall, maxStrikes: 24}
   #   downloadCleaner:
   #     seedingRules:
-  #       - {transmissionRef: transmission, name: tv, categories: [tv-sonarr], maxRatio: 2.0}
+  #       - {transmissionRef: transmission, name: tv, categories: [tv-sonarr], maxRatio: 2.0,
+  #          deleteSourceFiles: false}
   #     deadTorrents:
   #       - {transmissionRef: transmission, categories: [tv-sonarr]}
   #   arrFailedImportMaxStrikes: {sonarr: 12, radarr: 12}

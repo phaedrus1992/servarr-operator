@@ -378,7 +378,10 @@ spec:
                                 type: boolean
                               maxStrikes:
                                 default: 12
-                                description: Strikes before removal. 0 turns it off; else at least 3.
+                                description: |-
+                                  Strikes before removal. 0 turns it off; else at least 3.
+                                  At the default, a failed import of a public torrent is removed after about 1 hour,
+                                  unless a pattern protects it (mode `Exclude`).
                                 format: uint16
                                 maximum: 65535.0
                                 minimum: 0.0
@@ -402,7 +405,9 @@ spec:
                                 type: boolean
                             type: object
                           slowRules:
-                            description: Slow rules. Unset gives the rule `operator-slow`. An empty list gives none.
+                            description: |-
+                              Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
+                              The operator never deletes or turns off a rule that it made before.
                             items:
                               description: A rule for a download that is too slow.
                               properties:
@@ -456,7 +461,9 @@ spec:
                             nullable: true
                             type: array
                           stallRules:
-                            description: Stall rules. Unset gives the rule `operator-stall`. An empty list gives none.
+                            description: |-
+                              Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
+                              The operator never deletes or turns off a rule that it made before.
                             items:
                               description: A rule for a download that makes no progress.
                               properties:

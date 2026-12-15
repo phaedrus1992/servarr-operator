@@ -336,7 +336,7 @@ fn apply(state: &mut RuleState, write: &RuleWrite) {
         RuleOp::Arr { kind, body } => {
             state.arr.insert(kind.clone(), body.clone());
         }
-        RuleOp::DeadTorrent { .. } | RuleOp::Unlinked { .. } => {}
+        RuleOp::DeadTorrent { .. } | RuleOp::Unlinked { .. } | RuleOp::Unwritable { .. } => {}
     }
 }
 
@@ -357,4 +357,72 @@ fn a_second_plan_after_the_writes_is_empty() {
     // Dead and unlinked are held in the download document, not in the lists.
     let second = plan(&spec, &ids(), &state, &json!({}));
     assert!(second.is_empty(), "{:?}", names(&second));
+}
+
+fn only_stall(list: Value) -> RuleState {
+    RuleState {
+        stall: list,
+        ..empty_state()
+    }
+}
+
+#[test]
+fn a_rule_that_differs_but_has_no_usable_id_is_an_unwritable_write() {
+    for existing in [
+        json!({"name": "operator-stall", "maxStrikes": 5}),
+        json!({"id": 7, "name": "operator-stall", "maxStrikes": 5}),
+    ] {
+        let state = only_stall(json!([existing]));
+        let writes = plan(&cfg(json!({})), &ids(), &state, &json!({}));
+        let stall = writes
+            .iter()
+            .find(|w| w.name == "stallRule/operator-stall")
+            .expect("stall write");
+        assert!(
+            matches!(&stall.op, RuleOp::Unwritable { reason } if reason.contains("operator-stall")),
+            "a rule without a string id must fail loudly"
+        );
+    }
+}
+
+#[test]
+fn a_numeric_privacy_type_is_kept_numeric_and_does_not_loop() {
+    let spec = json!({"queueCleaner": {"stallRules": [
+        {"name": "s", "privacyType": "Private"}]}});
+    let state = only_stall(json!([{
+        "id": "00000000-0000-0000-0000-000000000001", "name": "s", "enabled": true,
+        "maxStrikes": 24, "privacyType": 1, "minCompletionPercentage": 0,
+        "maxCompletionPercentage": 100, "resetStrikesOnProgress": true
+    }]));
+    let writes = plan(&cfg(spec), &ids(), &state, &json!({}));
+    assert!(
+        names(&writes).iter().all(|n| *n != "stallRule/s"),
+        "a stored 1 is Private"
+    );
+}
+
+#[test]
+fn a_new_rule_is_sent_without_null_fields() {
+    let writes = plan(&cfg(json!({})), &ids(), &empty_state(), &json!({}));
+    for write in &writes {
+        if let RuleOp::Queue { body, .. } = &write.op {
+            assert!(
+                body.as_object()
+                    .expect("object")
+                    .values()
+                    .all(|v| !v.is_null()),
+                "{} holds a null",
+                write.name
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_list_equals_a_missing_or_null_field() {
+    assert!(same(None, &json!([])));
+    assert!(same(Some(&Value::Null), &json!([])));
+    assert!(same(Some(&json!([])), &json!([])));
+    assert!(!same(Some(&json!(["a"])), &json!([])));
+    assert!(!same(None, &json!(["a"])));
 }

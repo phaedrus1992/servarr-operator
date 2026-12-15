@@ -903,7 +903,11 @@ A slow rule also has `minSpeed`, `maxTimeHours`, and `ignoreAboveSize`.
 A slow rule needs `minSpeed` or `maxTimeHours`.
 Set `stallRules: []` or `slowRules: []` to make no rule of that kind.
 
+An empty object removes each failed import of a public torrent after about 1 hour.
+In the default mode `Exclude`, a pattern protects a download from removal.
 The operator owns a rule by its name, and the match ignores case.
+A rule in Cleanuparr that has the same name as a rule of the spec is taken over, and the operator replaces its fields.
+`deleteSourceFiles` is `true` by default, so a seeding rule that you copy removes the files of a torrent. Set it to `false` to keep them.
 The operator creates a rule that is missing and updates a rule that differs.
 The operator changes only the fields that this spec names, and keeps the other fields of the rule.
 The operator never deletes a rule, so a rule that you remove from the spec stays in Cleanuparr.
