@@ -81,6 +81,10 @@ while read -r path floor _rest || [[ -n "$path" ]]; do
     exit 1
   fi
   if [[ "$path" == "*" ]]; then
+    if [[ -n "$default_floor" ]]; then
+      echo "error: $FLOORS_FILE: '*' is listed twice. Keep one entry." >&2
+      exit 1
+    fi
     default_floor="$floor"
   else
     # A second entry would silently replace the first, so the floor in force is a guess.
