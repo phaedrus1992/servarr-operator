@@ -97,7 +97,7 @@ fn test_configmap_transmission_auth_script_keeps_secrets_out_of_argv() {
     assert!(!script.contains("CRED_PASS=$(cat"));
     assert!(script.contains("umask 077"));
     assert!(script.contains("trap cleanup EXIT"));
-    assert!(script.contains("> \"$TMP\" 2>/dev/null"));
+    assert!(script.contains(">\"$TMP\" 2>/dev/null"));
     assert!(script.contains("is mounted but password is not"));
     assert!(script.contains("is mounted but username is not"));
 }
@@ -150,4 +150,88 @@ fn test_configmap_transmission_custom_settings() {
     let settings = &data["settings-override.json"];
     assert!(settings.contains("/custom/downloads"));
     assert!(settings.contains("speed-limit-up"));
+}
+
+fn with_settings(settings: serde_json::Value) -> ServarrApp {
+    let mut app = make_transmission_app();
+    app.spec.app_config = Some(AppConfig::Transmission(TransmissionConfig {
+        settings,
+        ..Default::default()
+    }));
+    app
+}
+
+fn override_of(app: &ServarrApp) -> serde_json::Value {
+    serde_json::from_str(&script_key_of(app, "settings-override.json")).expect("JSON")
+}
+
+#[test]
+fn test_configmap_transmission_user_settings_go_on_top_of_the_defaults() {
+    // #888: a block with no `settings` must not drop the operator defaults.
+    let empty = override_of(&with_settings(serde_json::json!({})));
+    assert_eq!(empty["rpc-whitelist-enabled"], false);
+    assert_eq!(empty["download-dir"], "/downloads/complete");
+
+    let user = override_of(&with_settings(serde_json::json!({ "download-dir": "/x" })));
+    assert_eq!(user["download-dir"], "/x");
+    assert_eq!(user["rpc-whitelist-enabled"], false);
+}
+
+#[test]
+fn test_configmap_transmission_start_script_gets_only_the_user_settings() {
+    // #917: the script applies these again after the image writes its own values.
+    let app = with_settings(serde_json::json!({ "rpc-whitelist-enabled": true }));
+    let user: serde_json::Value =
+        serde_json::from_str(&script_key_of(&app, "settings-user.json")).expect("JSON");
+    assert_eq!(user, serde_json::json!({ "rpc-whitelist-enabled": true }));
+    assert_eq!(
+        script_key_of(&make_transmission_app(), "settings-user.json"),
+        "{}"
+    );
+}
+
+fn mount_paths(app: &ServarrApp) -> Vec<String> {
+    let deployment =
+        servarr_resources::deployment::build(app, &Default::default()).expect("deployment");
+    let pod = deployment.spec.expect("spec").template.spec.expect("pod");
+    let main = pod.containers.first().expect("main container").clone();
+    main.volume_mounts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mount| mount.mount_path)
+        .collect()
+}
+
+#[test]
+fn test_deployment_transmission_mounts_the_start_script_for_user_settings() {
+    let script = "/custom-cont-init.d/99-transmission-auth.sh".to_string();
+    let app = with_settings(serde_json::json!({ "peer-port": 1 }));
+    let paths = mount_paths(&app);
+    assert!(paths.contains(&script), "{paths:?}");
+    assert!(paths.contains(&"/run/servarr/settings-user.json".to_string()));
+    assert!(!mount_paths(&make_transmission_app()).contains(&script));
+}
+
+#[test]
+fn test_configmap_transmission_keeps_loopback_in_a_user_whitelist() {
+    let app = with_settings(serde_json::json!({ "rpc-whitelist": "10.*" }));
+    assert_eq!(override_of(&app)["rpc-whitelist"], "127.0.0.1,::1,10.*");
+    let user: serde_json::Value =
+        serde_json::from_str(&script_key_of(&app, "settings-user.json")).expect("JSON");
+    assert_eq!(user["rpc-whitelist"], "127.0.0.1,::1,10.*");
+}
+
+#[test]
+fn test_configmap_transmission_peer_port_reaches_the_daemon() {
+    let mut app = make_transmission_app();
+    app.spec.app_config = Some(AppConfig::Transmission(TransmissionConfig {
+        peer_port: Some(servarr_crds::PeerPortConfig {
+            port: 40000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let settings = override_of(&app);
+    assert_eq!(settings["peer-port"], 40000);
+    assert_eq!(settings["peer-port-random-on-start"], false);
 }

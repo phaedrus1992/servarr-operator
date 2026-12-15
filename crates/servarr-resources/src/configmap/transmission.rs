@@ -2,22 +2,21 @@
 
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use servarr_crds::{AppConfig, AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp};
+use servarr_crds::{AppType, DEFAULT_GID, DEFAULT_UID, ServarrApp};
 use std::collections::BTreeMap;
 use tracing::warn;
 
 use crate::common;
 
+/// Runs after the image writes its own settings (#917).
+const START_SCRIPT: &str = include_str!("transmission-start.sh");
+
 /// Default Transmission settings written by the init container.
 ///
 /// The image's init script sets `rpc-whitelist-enabled` after this file applies. It turns
 /// the whitelist off unless the `WHITELIST` environment variable is set (#891).
-fn default_transmission_settings() -> String {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "serde_json::json! literal is always serializable"
-    )]
-    serde_json::to_string_pretty(&serde_json::json!({
+fn default_transmission_settings() -> serde_json::Value {
+    serde_json::json!({
         "download-dir": "/downloads/complete",
         "incomplete-dir": "/downloads/incomplete",
         "incomplete-dir-enabled": true,
@@ -39,8 +38,14 @@ fn default_transmission_settings() -> String {
         "umask": "002",
         "rename-partial-files": true,
         "start-added-torrents": true,
-    }))
-    .unwrap()
+    })
+}
+
+fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|e| {
+        warn!(error = %e, "failed to serialize Transmission settings; the file will be empty");
+        String::new()
+    })
 }
 
 /// Build the init script that merges settings and credentials into `settings.json` (#834, #848).
@@ -68,7 +73,7 @@ fi
 
 # If settings.json doesn't exist, create a minimal one.
 # /config may be world-writable on first boot (before linuxserver /init runs).
-if [ ! -f "$SETTINGS_FILE" ]; then
+if [ ! -s "$SETTINGS_FILE" ]; then
   echo "Creating initial settings.json..."
   echo '{{}}' > "$SETTINGS_FILE"
 fi
@@ -115,17 +120,22 @@ elif ! jq empty "$SETTINGS_FILE" >/dev/null 2>&1; then
 fi
 DEST_TMP="$(dirname "$SETTINGS_FILE")/.settings.json.$$"
 if [ -z "$cause" ] && jq -s '.[0] * .[1] * .[2]' "$SETTINGS_FILE" "$OVERRIDE_FILE" "$AUTH_FILE" > "$TMP" 2>/dev/null; then
-    if cp "$TMP" "$DEST_TMP" 2>/dev/null &&
-        chown {uid}:{gid} "$DEST_TMP" 2>/dev/null &&
-        chmod 0644 "$DEST_TMP" 2>/dev/null &&
-        mv -f "$DEST_TMP" "$SETTINGS_FILE" 2>/dev/null; then
+    # chown and chmod are best effort here: the ownership step below repeats both on the
+    # final file, and a pod that is not root cannot chown at all.
+    if write_err=$(cp "$TMP" "$DEST_TMP" 2>&1) && {{
+        chown {uid}:{gid} "$DEST_TMP" 2>/dev/null || :
+        chmod 0644 "$DEST_TMP" 2>/dev/null || :
+        write_err=$(mv -f "$DEST_TMP" "$SETTINGS_FILE" 2>&1)
+    }}; then
         echo "settings.json replaced atomically"
     else
         rm -f "$DEST_TMP"
-        echo "Warning: could not write settings.json (check file ownership on adopted PVC)"
+        cause="could not write settings.json: $write_err"
+        echo "Warning: $cause"
     fi
 else
-    echo "Warning: settings merge failed: ${{cause:-a settings file is not a JSON object}}" >&2
+    cause="${{cause:-a settings file is not a JSON object}}"
+    echo "Warning: settings merge failed: $cause" >&2
 fi
 rm -f "$TMP" "$AUTH_FILE"
 
@@ -143,7 +153,15 @@ if ! chmod_err=$(chmod 644 "$SETTINGS_FILE" 2>&1); then
     echo "Warning: could not chmod settings.json to 644 (continuing): $chmod_err"
 fi
 
-echo "Settings applied; see any warnings above."
+if [ -z "$cause" ]; then
+    echo "Settings applied; see any warnings above."
+elif [ -f /run/secrets/admin/username ]; then
+    # Without the merge, the daemon can start with RPC authentication off.
+    echo "Error: the admin credentials are not in $SETTINGS_FILE: $cause. Give the file to {uid}:{gid} with chown, or remove it, then delete the pod." >&2
+    exit 1
+else
+    echo "Settings NOT applied: $cause"
+fi
 "#
     )
 }
@@ -157,85 +175,24 @@ pub(super) fn build(app: &ServarrApp) -> Option<ConfigMap> {
     let uid = app.spec.uid.unwrap_or(DEFAULT_UID);
     let gid = app.spec.gid.unwrap_or(DEFAULT_GID);
 
-    let settings_json = if let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config {
-        if tc.settings.is_null() {
-            default_transmission_settings()
-        } else {
-            serde_json::to_string_pretty(&tc.settings).unwrap_or_else(|e| {
-                warn!(error = %e, "failed to serialize Transmission settings; ConfigMap will have empty settings");
-                String::new()
-            })
-        }
-    } else {
-        default_transmission_settings()
-    };
+    let user = crate::transmission_pod::effective_user_settings(app);
+    let mut settings = default_transmission_settings();
+    if let Some(base) = settings.as_object_mut() {
+        base.extend(user.clone());
+        base.extend(crate::transmission_pod::peer_port_settings(app));
+    }
+    let settings_json = pretty(&settings);
 
     let apply_script = apply_settings_script(uid, gid);
-
-    // Custom cont-init.d script that runs AFTER init-transmission-config.
-    // Dependency chain: init-transmission-config → init-config-end → init-mods
-    //   → init-mods-package-install → init-mods-end → init-custom-files
-    // So this script is guaranteed to execute after init-transmission-config has
-    // already written rpc-authentication-required (which may be false if USER/PASS
-    // were not yet in the s6 container env due to the init-envfile race).
-    //
-    // This script re-applies auth settings from the mounted secret, winning the race.
-    let auth_script = r#"#!/bin/sh
-set -e
-# The temp file holds the settings with the rpc-password hash, so it is owner-only and
-# removed on every exit path (#848).
-umask 077
-SETTINGS_FILE="/config/settings.json"
-TMP=""
-cleanup() {
-  rm -f "$TMP"
-}
-trap cleanup EXIT
-
-# A partial credential mount is a broken projection, not a reason to stay silent.
-if [ -f /run/secrets/admin/username ] && [ ! -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] Error: username is mounted but password is not. Mount both files, or neither." >&2
-  exit 1
-fi
-if [ ! -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] Error: password is mounted but username is not. Mount both files, or neither." >&2
-  exit 1
-fi
-if [ ! -f /run/secrets/admin/username ] || [ ! -f /run/secrets/admin/password ]; then
-  echo "[transmission-auth] No admin credentials mounted, skipping"
-  exit 0
-fi
-
-if [ ! -f "$SETTINGS_FILE" ]; then
-  echo "[transmission-auth] settings.json not found, skipping"
-  exit 0
-fi
-
-echo "[transmission-auth] $(date -u +%FT%TZ) Setting admin credentials..."
-TMP=$(mktemp)
-# --rawfile keeps the values out of the argument list. The password file holds the
-# operator-derived salted hash, not the plaintext (#848). jq can quote the operands in
-# its error, and this file holds the hash, so its message is not shown: the else branch
-# names the failure instead.
-if jq \
-  --rawfile user /run/secrets/admin/username \
-  --rawfile pass /run/secrets/admin/password \
-  '.["rpc-authentication-required"] = true | .["rpc-username"] = ($user | rtrimstr("\n")) | .["rpc-password"] = ($pass | rtrimstr("\n"))' \
-  "$SETTINGS_FILE" > "$TMP" 2>/dev/null; then
-  cp "$TMP" "$SETTINGS_FILE"
-  echo "[transmission-auth] $(date -u +%FT%TZ) Admin credentials set successfully."
-else
-  echo "[transmission-auth] Could not apply the admin credentials to settings.json" >&2
-  exit 1
-fi
-"#;
 
     let mut data = BTreeMap::new();
     data.insert("settings-override.json".into(), settings_json);
     data.insert("apply-settings.sh".into(), apply_script);
-    data.insert("99-transmission-auth.sh".into(), auth_script.to_string());
+    let user_json = pretty(&user.into());
+    data.insert("settings-user.json".into(), user_json);
+    data.insert("99-transmission-auth.sh".into(), START_SCRIPT.to_string());
     // Empty marker that makes init-transmission-config depend on init-envfile.
-    // See the mount in build_volume_mounts for the reason.
+    // See the mount in transmission_pod::volume_mounts for the reason.
     data.insert("init-envfile-dep".into(), String::new());
 
     Some(ConfigMap {

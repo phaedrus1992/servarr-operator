@@ -1,4 +1,5 @@
 pub mod bazarr;
+mod bounded_body;
 pub mod cleanuparr;
 mod client;
 pub mod cross_app_sync;
@@ -10,6 +11,7 @@ pub mod maintainerr;
 pub mod plex;
 pub mod prowlarr;
 pub mod sabnzbd;
+mod sdk;
 pub mod seerr;
 pub mod servarr_v3;
 pub mod tautulli;
@@ -32,8 +34,8 @@ pub use prowlarr::ProwlarrClient;
 pub use sabnzbd::SabnzbdClient;
 pub use seerr::SeerrClient;
 pub use servarr_v3::{
-    AppKind, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES, QueueCounts,
-    ServarrClient,
+    AppKind, BackupRun, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES,
+    QueueCounts, ServarrClient,
 };
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;

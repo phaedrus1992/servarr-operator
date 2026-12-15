@@ -587,30 +587,6 @@ mod servarr_client {
     }
 
     #[tokio::test]
-    async fn create_backup_returns_backup() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/api/v3/system/backup"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": 1,
-                "name": "sonarr_backup_2024.zip",
-                "path": "/backups/sonarr_backup_2024.zip",
-                "size": 1048576,
-                "time": "2024-01-15T10:30:00Z"
-            })))
-            .mount(&server)
-            .await;
-
-        let client = ServarrClient::new(&server.uri(), "test-key", AppKind::Sonarr).unwrap();
-        let backup = client.create_backup().await.unwrap();
-        assert_eq!(backup.id, 1);
-        assert_eq!(backup.name, "sonarr_backup_2024.zip");
-        assert_eq!(backup.path, "/backups/sonarr_backup_2024.zip");
-        assert_eq!(backup.size, 1_048_576);
-    }
-
-    #[tokio::test]
     async fn list_backups_returns_array() {
         let server = MockServer::start().await;
 
@@ -1579,10 +1555,10 @@ mod prowlarr_client {
         let client = ProwlarrClient::new(&server.uri(), "test-key").unwrap();
         let apps = client.list_applications().await.unwrap();
         assert_eq!(apps.len(), 2);
-        assert_eq!(apps[0].id, 1);
+        assert_eq!(apps[0].id, Some(1));
         assert_eq!(apps[0].name, "Sonarr");
         assert_eq!(apps[0].sync_level, "fullSync");
-        assert_eq!(apps[1].id, 2);
+        assert_eq!(apps[1].id, Some(2));
     }
 
     #[tokio::test]
@@ -1597,7 +1573,7 @@ mod prowlarr_client {
 
         let client = ProwlarrClient::new(&server.uri(), "test-key").unwrap();
         let app = servarr_api::prowlarr::ProwlarrApp {
-            id: 0,
+            id: None,
             name: "Sonarr".to_string(),
             sync_level: "fullSync".to_string(),
             implementation: "Sonarr".to_string(),
@@ -1609,7 +1585,7 @@ mod prowlarr_client {
             tags: vec![1, 2],
         };
         let result = client.add_application(&app).await.unwrap();
-        assert_eq!(result.id, 10);
+        assert_eq!(result.id, Some(10));
         assert_eq!(result.name, "Sonarr");
     }
 
@@ -1625,7 +1601,7 @@ mod prowlarr_client {
 
         let client = ProwlarrClient::new(&server.uri(), "test-key").unwrap();
         let app = servarr_api::prowlarr::ProwlarrApp {
-            id: 5,
+            id: Some(5),
             name: "Sonarr".to_string(),
             sync_level: "fullSync".to_string(),
             implementation: "Sonarr".to_string(),
@@ -1634,7 +1610,7 @@ mod prowlarr_client {
             tags: vec![],
         };
         let result = client.update_application(5, &app).await.unwrap();
-        assert_eq!(result.id, 5);
+        assert_eq!(result.id, Some(5));
     }
 
     #[tokio::test]

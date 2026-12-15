@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
 
@@ -39,13 +40,30 @@ impl TautulliClient {
             .await
             .map_err(ApiError::Request)?;
 
-        if resp.status().is_success() {
-            Ok(())
-        } else {
+        if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
-            Err(ApiError::ApiResponse { status, body })
+            let body = resp.bounded_text().await.unwrap_or_default();
+            return Err(ApiError::ApiResponse { status, body });
         }
+        // Tautulli reports an API-level failure with HTTP 200 and
+        // {"response": {"result": "error", "message": ...}}. An unparseable body
+        // stays success, so an unexpected body never turns a working call into
+        // an error.
+        let body: serde_json::Value = resp.bounded_json().await.unwrap_or_default();
+        let result = body
+            .get("response")
+            .and_then(|r| r.get("result"))
+            .and_then(|r| r.as_str());
+        if result == Some("error") {
+            let message = body
+                .get("response")
+                .and_then(|r| r.get("message"))
+                .and_then(|m| m.as_str())
+                .unwrap_or("Tautulli reported failure")
+                .to_string();
+            return Err(ApiError::OperationFailed { message });
+        }
+        Ok(())
     }
 }
 
@@ -67,7 +85,7 @@ impl HealthCheck for TautulliClient {
         if !resp.status().is_success() {
             return Ok(false);
         }
-        let body: serde_json::Value = resp.json().await.map_err(ApiError::Request)?;
+        let body: serde_json::Value = resp.bounded_json().await?;
         // Tautulli returns {"response": {"result": "success", ...}}
         Ok(body
             .get("response")
@@ -109,6 +127,28 @@ mod tests {
             .set_credentials("admin", "s3cr3t")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_credentials_returns_error_on_error_result() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "response": {"result": "error", "message": "credentials already set"}
+            })))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .set_credentials("admin", "s3cr3t")
+            .await
+            .unwrap_err();
+        match err {
+            ApiError::OperationFailed { message } => {
+                assert!(message.contains("credentials already set"), "{message}");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     #[tokio::test]

@@ -26,10 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
 - Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
 - Add `houndarrSync.searchDefaults` for the search modes of new Houndarr instances (#794).
+- Add `batchSize`, `hourlyCap`, and `sonarrSearchMode` to `houndarrSync.searchDefaults`. An unset field keeps the Houndarr default. Upgrade the `servarr-crds` chart to use them (#921).
 - Register Lidarr instances in Cleanuparr. Cleanuparr could not see failed Lidarr imports, because the operator registered only Sonarr and Radarr (#789).
 - Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
@@ -56,6 +58,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
 - Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
 - Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
+- Keys in `appConfig.transmission.settings` now replace only the operator default with the same name. Before, a `transmission` block dropped all the defaults. An app with its own `settings` now also gets the other defaults at each start (#888).
+- The values in `appConfig.transmission.settings` now have effect. The Transmission image replaced some of them at each pod start. Check your `rpc-whitelist` and `rpc-host-whitelist-enabled` values before you upgrade, because they can now refuse the operator and your other apps (#917).
+- `appConfig.transmission.peerPort` now sets the peer port of the daemon. Before, it changed only the Kubernetes ports.
+- `AdminCredentialsConfigured` no longer reports success when Transmission does not ask for credentials (#942).
+- Read the result of a backup that takes more than 60 seconds. The status keeps the command id in `backupStatus.pendingCommandId`, and a later reconcile counts the result, publishes the Event, and prunes. Before, such a backup was never read, and a backup that always failed looked only slow. Upgrade the CRD chart with the operator (#945).
+- Report a Transmission settings re-apply that failed. The new `TransmissionSettingsApplied` condition names the keys of `appConfig.transmission.settings` that the daemon reports with another value, and a `SettingsNotApplied` Event is published (#947).
+- A child app that the API server refuses no longer stops the whole `MediaStack`. The stack applies the other apps and names the refused ones in the new `ChildrenApplied` condition (#931).
+- Prowlarr and Seerr sync no longer removes a registration when the operator cannot read one of the apps. The sync now names each app that fails (#926).
+- Calls to Sonarr, Radarr, Lidarr, Prowlarr, and Seerr now have a timeout. An error now states a timeout, a failed connection, or a bad response, not `status: 0` (#928).
+- Remove the metric series of an app that was deleted while the watch was down (#928).
+- Refuse a response body of more than 32 MiB from an app that the operator calls with its own client (#936).
+- Correct the default image table in the installation guide. The sync script now generates it, and CI checks it (#881).
+- Say in `AppHealthy` that the Transmission probe ran without the admin credentials, and why (#855).
+- Name a timeout, a connection fault, an authentication fault, or a decode fault in the Kubernetes errors of conditions and Events (#854).
+- Refuse to reconcile a `ServarrApp` with no name. The operator made objects named `unknown-*` (#875).
+- Name the failed instance and the cause in the `MaintainerrSyncReady`, `CleanuparrSyncReady`, and `HoundarrSyncReady` conditions (#777).
+- Stop the Transmission pod at init when `adminCredentials` is set and `settings.json` cannot be updated. The pod started before, possibly with RPC authentication off. An adopted volume with wrong file ownership now needs a `chown`, see the troubleshooting guide (#918).
+- Create app backups with the `Backup` command. Backup creation failed with 405 for Sonarr, Radarr, Lidarr, and Prowlarr (#934).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).

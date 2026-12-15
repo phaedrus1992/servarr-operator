@@ -103,6 +103,20 @@ fn kube_err_public_summary_collapses_non_api_variants_with_no_display_passthroug
 }
 
 #[test]
+fn a_service_error_says_timeout_or_connection_and_no_detail() {
+    let timed_out = kube::Error::Service("request to https://10.0.0.1 timed out".into());
+    let refused = kube::Error::Service("connect to https://10.0.0.1 refused".into());
+    assert_eq!(
+        kube_err_public_summary(&timed_out),
+        "Kubernetes request timed out"
+    );
+    assert_eq!(
+        kube_err_public_summary(&refused),
+        "Kubernetes connection error"
+    );
+}
+
+#[test]
 fn public_summary_kube_variant_drops_message_keeps_status_code() {
     let status = kube::core::Status {
         code: 403,
@@ -334,9 +348,14 @@ fn kube_err_public_summary_collapses_non_api_variants() {
             }),
         }),
     ];
-    for err in errs {
+    let classes = [
+        "Kubernetes response decode error",
+        "Kubernetes client error",
+        "Kubernetes client authentication error",
+    ];
+    for (err, class) in errs.into_iter().zip(classes) {
         let summary = kube_err_public_summary(&err);
-        assert_eq!(summary, "Kubernetes client error");
+        assert_eq!(summary, class);
         assert!(!summary.contains(seed));
         assert!(is_tenant_safe_charset(&summary));
     }

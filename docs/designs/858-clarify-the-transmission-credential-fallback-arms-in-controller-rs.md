@@ -12,7 +12,7 @@ Make the existing Transmission fallback decisions explicit without weakening aut
 
 ## Selection contract
 
-The verification helper is called after admin username/password have been read successfully and an anonymous `session_set_auth` receives 401. Its supplied username/password are therefore usable even if the earlier shared resolution failed.
+The verification helper is called after admin username/password have been read successfully and an anonymous request receives 401. Its supplied username/password are therefore usable even if the earlier shared resolution failed.
 
 | Shared resolution | Verification client |
 | --- | --- |

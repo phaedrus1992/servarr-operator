@@ -1,3 +1,4 @@
+use crate::bounded_body::BoundedBody;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -23,6 +24,9 @@ pub enum ApiError {
     /// The pages of a list did not add up. The text is written by the operator.
     #[error("incomplete snapshot: {0}")]
     IncompleteSnapshot(&'static str),
+    /// The request got no usable answer, so there is no HTTP status.
+    #[error("{kind}: {detail}")]
+    Transport { kind: &'static str, detail: String },
 }
 
 impl ApiError {
@@ -60,6 +64,7 @@ impl ApiError {
             Self::InvalidUrl(_) => "invalid base URL".to_string(),
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
+            Self::Transport { kind, .. } => (*kind).to_string(),
         }
     }
 }
@@ -125,7 +130,7 @@ impl HttpClient {
         let resp = self.inner.delete(url).send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             return Err(ApiError::ApiResponse { status, body });
         }
         Ok(())
@@ -156,10 +161,10 @@ impl HttpClient {
     async fn handle_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, ApiError> {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.bounded_text().await.unwrap_or_default();
             return Err(ApiError::ApiResponse { status, body });
         }
-        Ok(resp.json().await?)
+        resp.bounded_json().await
     }
 }
 

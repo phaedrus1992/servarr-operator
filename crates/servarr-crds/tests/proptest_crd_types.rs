@@ -952,6 +952,10 @@ proptest::proptest! {
         admin_credentials_secret in "[a-z][a-z0-9-]{0,30}",
         search_defaults in proptest::option::of(proptest::array::uniform3(proptest::bool::ANY)
             .prop_map(|[missing_enabled, cutoff_enabled, upgrade_enabled]| HoundarrSearchDefaults {
+                batch_size: missing_enabled.then_some(3),
+                hourly_cap: cutoff_enabled.then_some(0),
+                sonarr_search_mode: upgrade_enabled
+                    .then_some(servarr_crds::HoundarrSonarrSearchMode::SeasonContext),
                 missing_enabled,
                 cutoff_enabled,
                 upgrade_enabled,
