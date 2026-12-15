@@ -121,7 +121,9 @@ impl CleanuparrConfig {
 }
 
 impl CleanuparrOrphanedFiles {
-    fn validate(&self, label: &str) -> Vec<String> {
+    /// Check one entry. `label` prefixes each message, such as `orphanedFiles[0]`.
+    #[must_use]
+    pub fn validate(&self, label: &str) -> Vec<String> {
         let mut errors = Vec::new();
         if self.transmission_ref.trim().is_empty() {
             errors.push(format!("{label}.transmissionRef must not be empty"));

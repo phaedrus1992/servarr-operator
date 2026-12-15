@@ -277,7 +277,7 @@ fn warn_stale(cleanuparr: &ServarrApp, ids: &BTreeMap<String, String>, targets: 
     }
 }
 
-async fn read_ids(
+pub(super) async fn read_ids(
     client: &Client,
     cleanuparr: &ServarrApp,
     name: &str,

@@ -43,6 +43,7 @@ pub(crate) use backup_schedule::normalize_backup_schedule;
 mod backup_prune;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
+mod cleanuparr_settings;
 mod cross_app;
 mod download_loops;
 mod health_throttle;
@@ -1275,6 +1276,15 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         None
     };
 
+    // Cleanuparr feature settings (#792). They run after the sync, which registers the *arr apps.
+    let cleanuparr_config_condition = cleanuparr_settings::check(
+        client,
+        &app,
+        &cleanuparr_bootstrap,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
+
     // Houndarr cross-app sync (only for Houndarr-type apps with sync enabled)
     let houndarr_sync_condition = if app.spec.app == AppType::Houndarr
         && let Some(ref sync_spec) = app.spec.houndarr_sync
@@ -1346,6 +1356,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             maintainerr_sync: maintainerr_sync_condition,
             cleanuparr_sync: cleanuparr_sync_condition,
             cleanuparr_bootstrap: cleanuparr_bootstrap.condition,
+            cleanuparr_config: cleanuparr_config_condition,
             houndarr_sync: houndarr_sync_condition,
             restore: restore_condition,
             rpc_auth: rpc_auth_condition,
@@ -2205,6 +2216,8 @@ struct StatusConditions {
     cleanuparr_sync: Option<Condition>,
     /// Cleanuparr account bootstrap result (only set when `adminCredentials` is set, #785).
     cleanuparr_bootstrap: Option<Condition>,
+    /// Cleanuparr feature settings result (only set with `appConfig.cleanuparr`, #792).
+    cleanuparr_config: Option<Condition>,
     /// Houndarr cross-app sync result (only set for Houndarr apps with sync enabled).
     houndarr_sync: Option<Condition>,
     /// Backup restore result (only set when a restore was attempted this reconcile).
@@ -2281,6 +2294,7 @@ async fn update_status(
         maintainerr_sync: maintainerr_sync_condition,
         cleanuparr_sync: cleanuparr_sync_condition,
         cleanuparr_bootstrap: cleanuparr_bootstrap_condition,
+        cleanuparr_config: cleanuparr_config_condition,
         houndarr_sync: houndarr_sync_condition,
         restore: restore_condition,
         download_data: download_data_condition,
@@ -2397,6 +2411,7 @@ async fn update_status(
         maintainerr_sync_condition,
         cleanuparr_sync_condition,
         cleanuparr_bootstrap_condition,
+        cleanuparr_config_condition,
         houndarr_sync_condition,
         restore_condition,
         download_data_condition,
@@ -6526,6 +6541,7 @@ mod tests {
                 maintainerr_sync: None,
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
+                cleanuparr_config: None,
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,
@@ -6615,6 +6631,7 @@ mod tests {
                 maintainerr_sync: None,
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
+                cleanuparr_config: None,
                 houndarr_sync: None,
                 restore: None,
                 download_data: None,

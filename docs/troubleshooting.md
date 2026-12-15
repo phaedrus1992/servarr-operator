@@ -844,3 +844,26 @@ The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-
 2. `BootstrapRecoveryRequired`: open the Cleanuparr UI and finish the setup. The operator does not claim an account that it did not make.
 3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
 4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
+
+## 14. Cleanuparr Settings Are Not Applied
+
+### Symptom
+
+The `CleanuparrConfigReady` condition of a `Cleanuparr` app with `appConfig.cleanuparr` is `False`.
+A feature is off in the Cleanuparr UI.
+
+### Diagnosis
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="CleanuparrConfigReady")]}'
+```
+
+The `reason` names the step that stopped. The table in [`appConfig` variant `Cleanuparr`](configuration.md#variant-cleanuparr) lists each reason.
+
+### Fix
+
+1. `CompetingCleanupOwner`: suspend the CronJob `download-cleanup`, or turn off `apiHealthCheck.autoRemoveOrphanedTorrents` of the Transmission app. The operator then enables the features.
+2. `PrerequisiteMissing`: register an *arr app and a download client in Cleanuparr. With `cleanuparrSync` on, the operator does this.
+3. `ConfigurationRequired`: set `scanDirectories` and `orphanedDirectory` in the `orphanedFiles` entry. Each scan directory must be under the downloads volume of Cleanuparr.
+4. `ConflictCheckFailed`: upgrade the operator chart. The operator needs `get` and `list` on `cronjobs`.
+5. `ReadbackMismatch`: another writer changed the settings. Do not edit the managed sections in the Cleanuparr UI.

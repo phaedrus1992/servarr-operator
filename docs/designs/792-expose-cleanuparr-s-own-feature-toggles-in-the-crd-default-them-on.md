@@ -35,3 +35,21 @@ Test absent legacy object, explicit empty new object, every false override, miss
 ## Verified upstream source
 
 [Download cleaner controller](https://github.com/Cleanuparr/Cleanuparr/blob/v2.10.11/code/backend/Cleanuparr.Api/Features/DownloadCleaner/Controllers/DownloadCleanerConfigController.cs), [orphaned-files controller](https://github.com/Cleanuparr/Cleanuparr/blob/v2.10.11/code/backend/Cleanuparr.Api/Features/DownloadCleaner/Controllers/OrphanedFilesConfigController.cs), and the v2.10.11 QueueCleaner/MalwareBlocker controllers were checked for route and replacement-write behavior.
+
+## Implementation notes
+
+The pinned image in `image-defaults.toml` is v2.11.3, not v2.10.11.
+The routes and the fields in this document are verified against v2.11.3.
+
+The competing owners that the operator detects are the CronJob `download-cleanup` that is not suspended, and a Transmission app with `apiHealthCheck.autoRemoveOrphanedTorrents`.
+#420 and #489 are not built, so they have nothing to detect.
+A check that cannot read the CronJobs or the apps stops the enabling writes with the reason `ConflictCheckFailed`.
+
+Cleanuparr v2.11.3 has no revision check on these routes.
+The operator writes each section as one document, reads it again, and reports `ReadbackMismatch` when the settings are not there.
+
+A scan root must be under a volume or an NFS mount of Cleanuparr, other than the `config` volume.
+The first write of a scan keeps it off. The enable flag is a second write.
+A flag that is `false` in the spec turns off a scan that is on, even when a prerequisite is missing.
+
+The cleanup rules (`FailedImportConfig`, `StallRule`, `SlowRule`, `TransmissionSeedingRule`, `DeadTorrentConfig`, `UnlinkedConfig`, and the per-*arr maximum strikes) are not in this version. They are tracked in #971.

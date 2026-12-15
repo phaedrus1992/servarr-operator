@@ -25,6 +25,15 @@ spec:
   adminCredentials:
     secretName: cleanuparr-admin
   apiKeySecret: cleanuparr-api-key
+  # An empty object turns on the queue cleaner, the download cleaner, the orphaned-files scan,
+  # and the content blocker. Remove the object to leave the Cleanuparr settings to you.
+  # The orphaned-files scan needs a path for each Transmission app:
+  #   orphanedFiles:
+  #     - transmissionRef: transmission
+  #       scanDirectories: [/downloads/complete]
+  #       orphanedDirectory: /downloads/.orphaned
+  appConfig:
+    cleanuparr: {}
   cleanuparrSync:
     enabled: true
     # Gives Cleanuparr the Transmission RPC credentials, and so the power to remove

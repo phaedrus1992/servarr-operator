@@ -825,6 +825,96 @@ spec:
         apiKeySecret: radarr-api-key
 ```
 
+#### Variant: `Cleanuparr`
+
+The operator sets the feature settings of Cleanuparr from this config.
+When `appConfig.cleanuparr` is absent, the operator writes no Cleanuparr setting.
+An object that is present turns on all four features, and a field that you set to `false` always wins.
+Write `cleanuparr: {}` to get the defaults.
+
+| Sub-field | Type | Default |
+|---|---|---|
+| `queueCleanerEnabled` | `bool` | `true` |
+| `downloadCleanerEnabled` | `bool` | `true` |
+| `orphanedFilesEnabled` | `bool` | `true` |
+| `contentBlockerEnabled` | `bool` | `true` |
+| `blocklistUrl` | `string` | The strict Cleanuparr list |
+| `orphanedFiles` | `[]CleanuparrOrphanedFiles` | `[]` |
+
+`blocklistUrl` accepts only two values:
+
+- `https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist` (strict, the default).
+- `https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist_permissive`.
+
+The admission webhook rejects any other value.
+Cleanuparr fetches this URL from inside the cluster, so a free value would give a tenant a server-side request.
+The upstream lists change over time. They are not a fixed safety guarantee.
+The operator sets the list for Sonarr and Radarr, and does not change Lidarr.
+
+**CleanuparrOrphanedFiles fields:**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `transmissionRef` | `string` | -- | Name of a Transmission app in the namespace of Cleanuparr |
+| `scanDirectories` | `[]string` | -- | Absolute directories to scan. Each must be under a downloads mount of Cleanuparr |
+| `orphanedDirectory` | `string` | -- | Absolute quarantine directory. It must not equal, hold, or sit inside a scan directory |
+| `excludePatterns` | `[]string` | `[]` | Glob patterns that the scan skips |
+| `minFileAgeHours` | `uint32` | `24` | A younger file is not an orphan |
+| `purgeAfterHours` | `uint32` | unset | Delete quarantined files after this time. Unset keeps them |
+
+Cleanuparr keeps the orphaned-files scan for each download client.
+The operator finds the client from `transmissionRef`, with the ids that `cleanuparrSync.downloadClients` saved, or with the name of the client.
+There is no safe path for all installs, so the operator never guesses one.
+When no path is set in the spec or in Cleanuparr, `CleanuparrConfigReady` is `False` with the reason `ConfigurationRequired`, and the scan stays off.
+A scan that is on does not delete files at once, because `purgeAfterHours` is unset by default.
+
+The operator reads each section, changes only the fields that it owns, and writes it back.
+It keeps every other field, such as retention, exclusions, and seeding rules.
+It writes the blocklist first and the enable flags last, then reads the sections again.
+Cleanuparr has no revision check, so a change that you make in the UI in the same moment can be lost.
+The sections are managed by the operator.
+
+The operator writes no enable flag until all of these are true:
+
+1. Cleanuparr accepts the API key (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)).
+2. An *arr app is registered in Cleanuparr, for the queue cleaner and the content blocker.
+3. Cleanuparr has an enabled download client.
+4. No other cleanup is active in the namespace: the CronJob `download-cleanup` is suspended or absent, and no Transmission app sets `apiHealthCheck.autoRemoveOrphanedTorrents`.
+
+A flag that you set to `false` is written even when one of these is not true.
+The operator needs `get` and `list` on `cronjobs` for the check, so upgrade the chart with the operator.
+
+The `CleanuparrConfigReady` condition reports the result.
+When it is `True`, the message gives the configured and the effective state of each feature.
+When it is `False`, the reason is one of these:
+
+| Reason | Meaning |
+|---|---|
+| `WaitingForBootstrap` | The Cleanuparr API key does not work yet. |
+| `InvalidConfiguration` | The config breaks a rule of the webhook. |
+| `PrerequisiteMissing` | No *arr app or no download client is available. |
+| `CompetingCleanupOwner` | Another cleanup is active. The message names it. |
+| `ConflictCheckFailed` | The operator cannot read the CronJobs or the apps. |
+| `ConfigurationRequired` | A scan directory is missing, or a client is not found. |
+| `ReadFailed` | Cleanuparr gives no valid answer. |
+| `ApplyFailed` | A write failed. The message names the sections that were written and the sections that failed. |
+| `ReadbackMismatch` | Cleanuparr does not hold the settings after the write. |
+
+The operator does not roll back after a partial failure.
+A later reconcile writes only what is still different.
+
+```yaml
+spec:
+  app: Cleanuparr
+  appConfig:
+    cleanuparr:
+      contentBlockerEnabled: true
+      orphanedFiles:
+        - transmissionRef: transmission
+          scanDirectories: [/downloads/complete]
+          orphanedDirectory: /downloads/.orphaned
+```
+
 ---
 
 ### `apiKeySecret`
