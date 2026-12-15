@@ -281,7 +281,7 @@ mod tests {
     ) -> (servarr_crds::BackupStatus, wiremock::MockServer) {
         use servarr_crds::BackupSpec;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, MockServer};
 
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
