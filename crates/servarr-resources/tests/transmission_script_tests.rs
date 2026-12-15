@@ -84,6 +84,64 @@ fn a_failed_merge_without_credentials_only_warns() {
     assert!(text.contains("Settings NOT applied"), "{text}");
 }
 
+/// Run `apply-settings.sh` with a chosen existing settings file and override file, and no
+/// credentials. The auth overlay stays empty, so the result is the two-way merge.
+fn run_merge(settings: &str, override_json: &str) -> (bool, serde_json::Value) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    // script_in writes override.json from the built config map, so the chosen override
+    // goes in after it.
+    let script = script_in(root);
+    fs::write(root.join("settings.json"), settings).expect("settings");
+    fs::write(root.join("override.json"), override_json).expect("override");
+    fs::write(root.join("apply.sh"), &script).expect("script");
+    let out = Command::new("sh")
+        .arg(root.join("apply.sh"))
+        .output()
+        .expect("sh");
+    let merged = fs::read_to_string(root.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    (out.status.success(), merged.unwrap_or_default())
+}
+
+fn json_object(pairs: &[(String, serde_json::Value)]) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = pairs.iter().cloned().collect();
+    serde_json::to_string(&serde_json::Value::Object(map)).expect("JSON")
+}
+
+proptest::proptest! {
+    // Each case starts a shell and jq.
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+
+    #[test]
+    fn the_override_wins_and_the_existing_keys_survive(
+        base_keys in proptest::collection::btree_map("[a-z]{1,8}", 0u32..1000, 0..5),
+        over_keys in proptest::collection::btree_map("[a-z]{1,8}", 0u32..1000, 0..5),
+    ) {
+        let base: Vec<(String, serde_json::Value)> = base_keys
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::json!(v)))
+            .collect();
+        let over: Vec<(String, serde_json::Value)> = over_keys
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::json!(v)))
+            .collect();
+        let (ok, merged) = run_merge(&json_object(&base), &json_object(&over));
+        proptest::prop_assert!(ok);
+        // A key in both files takes the override value.
+        for (key, value) in &over {
+            proptest::prop_assert_eq!(&merged[key], value);
+        }
+        // A key only in the existing file keeps its value.
+        for (key, value) in &base {
+            if !over.iter().any(|(k, _)| k == key) {
+                proptest::prop_assert_eq!(&merged[key], value);
+            }
+        }
+    }
+}
+
 /// Run the start script on a `settings.json`, with a user file and optional credentials.
 fn start(user_file: &str, with_credentials: bool) -> (bool, serde_json::Value) {
     let dir = tempfile::tempdir().expect("temp dir");
