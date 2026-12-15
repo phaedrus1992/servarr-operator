@@ -171,3 +171,81 @@ fn a_reference_may_appear_once_and_may_not_be_empty() {
     blank.transmission_ref = " ".into();
     assert_eq!(with_entry(blank).validate().len(), 1);
 }
+
+mod properties {
+    use super::*;
+
+    /// A path made of short segments that may be empty, `.`, or `..`.
+    fn path_text() -> impl Strategy<Value = String> {
+        (
+            any::<bool>(),
+            prop::collection::vec(
+                prop::sample::select(vec!["", ".", "..", "a", "bc", "d.e"]),
+                0..5,
+            ),
+            any::<bool>(),
+        )
+            .prop_map(|(absolute, parts, trailing)| {
+                let body = parts.join("/");
+                format!(
+                    "{}{body}{}",
+                    if absolute { "/" } else { "" },
+                    if trailing { "/" } else { "" }
+                )
+            })
+    }
+
+    fn reference_accepts(text: &str) -> bool {
+        let Some(rest) = text.strip_prefix('/') else {
+            return false;
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        !rest.is_empty() && rest.split('/').all(|p| !matches!(p, "" | "." | ".."))
+    }
+
+    proptest! {
+        #[test]
+        fn a_directory_is_valid_exactly_when_it_is_absolute_and_clean(text in path_text()) {
+            prop_assert_eq!(check_directory(&text).is_ok(), reference_accepts(&text), "{:?}", text);
+        }
+
+        #[test]
+        fn a_quarantine_in_or_at_a_scan_root_is_one_error_and_a_sibling_is_none(
+            root in prop::collection::vec("[a-d]{1,3}", 1..4),
+            suffix in prop::collection::vec("[a-d]{1,3}", 0..3),
+        ) {
+            let scan = format!("/{}", root.join("/"));
+            let inside = if suffix.is_empty() {
+                scan.clone()
+            } else {
+                format!("{scan}/{}", suffix.join("/"))
+            };
+            let sibling = format!("{scan}-sibling");
+            prop_assert_eq!(with_entry(entry(&[&scan], &inside)).validate().len(), 1);
+            prop_assert!(with_entry(entry(&[&scan], &sibling)).validate().is_empty());
+            // A quarantine above the scan root holds it, which is an error too.
+            if root.len() > 1 {
+                let parent = format!("/{}", root[..root.len() - 1].join("/"));
+                prop_assert_eq!(with_entry(entry(&[&scan], &parent)).validate().len(), 1);
+            }
+        }
+
+        #[test]
+        fn the_duplicate_reports_match_the_repeated_references(
+            refs in prop::collection::vec("[a-c]", 0..8),
+        ) {
+            let entries = refs
+                .iter()
+                .map(|name| CleanuparrOrphanedFiles {
+                    transmission_ref: name.clone(),
+                    ..entry(&["/data/scan"], "/data/quarantine")
+                })
+                .collect();
+            let cfg = CleanuparrConfig { orphaned_files: entries, ..Default::default() };
+            let distinct: std::collections::BTreeSet<_> = refs.iter().collect();
+            let repeats = refs.len() - distinct.len();
+            let reported = cfg.validate().iter().filter(|m| m.contains("appears twice")).count();
+            prop_assert_eq!(reported, repeats);
+        }
+    }
+}

@@ -3641,6 +3641,9 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 }
 
 #[cfg(test)]
+mod api_key_secret_tests;
+
+#[cfg(test)]
 mod tests {
     use super::cleanup::{
         SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,

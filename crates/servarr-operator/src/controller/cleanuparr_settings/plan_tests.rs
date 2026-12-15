@@ -170,3 +170,78 @@ fn an_adopted_path_that_breaks_a_rule_is_invalid() {
         other => panic!("expected Invalid, got {other:?}"),
     }
 }
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn object() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            any::<bool>().prop_map(Value::Bool),
+            any::<i32>().prop_map(|n| json!(n)),
+            "[a-z]{0,4}".prop_map(Value::String),
+        ];
+        prop::collection::btree_map("[a-z]{1,5}", leaf, 0..6)
+            .prop_map(|map| Value::Object(map.into_iter().collect()))
+    }
+
+    proptest! {
+        #[test]
+        fn with_enabled_sets_the_flag_once_and_keeps_every_other_key(doc in object(), on in any::<bool>()) {
+            let out = with_enabled(&doc, on).unwrap_or_else(|| doc.clone());
+            prop_assert_eq!(is_enabled(&out), on);
+            prop_assert!(with_enabled(&out, on).is_none());
+            for (key, value) in doc.as_object().expect("object") {
+                if key != "enabled" {
+                    prop_assert_eq!(&out[key], value);
+                }
+            }
+        }
+
+        #[test]
+        fn with_blocklist_is_idempotent_and_leaves_other_keys_alone(doc in object()) {
+            let out = with_blocklist(&doc, URL).unwrap_or_else(|| doc.clone());
+            prop_assert!(has_blocklist(&out, URL));
+            prop_assert!(with_blocklist(&out, URL).is_none());
+            for (key, value) in doc.as_object().expect("object") {
+                if key != "sonarr" && key != "radarr" {
+                    prop_assert_eq!(&out[key], value);
+                }
+            }
+        }
+
+        #[test]
+        fn an_ok_orphaned_doc_passes_the_spec_rules_and_keeps_spec_paths(
+            scan in prop::collection::vec("/[a-c]{1,3}/[a-c]{1,3}", 0..3),
+            quarantine in "(/[a-c]{1,3}/[a-c]{1,3})?",
+            old_scan in prop::collection::vec("/[a-c]{1,3}/[a-c]{1,3}", 0..3),
+            old_quarantine in "/[a-c]{1,3}/[a-c]{1,3}",
+            enabled in any::<bool>(),
+        ) {
+            let spec = CleanuparrOrphanedFiles {
+                transmission_ref: "tx".into(),
+                scan_directories: scan.clone(),
+                orphaned_directory: quarantine.clone(),
+                exclude_patterns: vec![],
+                min_file_age_hours: 24,
+                purge_after_hours: None,
+            };
+            let existing = json!({"scanDirectories": old_scan, "orphanedDirectory": old_quarantine});
+            if let Ok(doc) = orphaned_doc(Some(&existing), &spec, enabled) {
+                let merged = CleanuparrOrphanedFiles {
+                    scan_directories: string_list(doc.get("scanDirectories")),
+                    orphaned_directory: doc["orphanedDirectory"].as_str().unwrap_or_default().into(),
+                    ..spec.clone()
+                };
+                prop_assert!(merged.validate("x").is_empty(), "{:?}", merged);
+                prop_assert_eq!(doc["enabled"].as_bool(), Some(enabled));
+                if !scan.is_empty() {
+                    prop_assert_eq!(merged.scan_directories, scan);
+                }
+                if !quarantine.is_empty() {
+                    prop_assert_eq!(merged.orphaned_directory, quarantine);
+                }
+            }
+        }
+    }
+}

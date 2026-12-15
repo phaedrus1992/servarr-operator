@@ -249,14 +249,17 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let secs: u64 = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
+    let parsed = value.to_str().ok().and_then(parse_retry_after);
+    if parsed.is_none() {
+        tracing::debug!("the Retry-After header of Cleanuparr is not a usable number of seconds");
+    }
+    parsed
+}
+
+/// Read the seconds form of `Retry-After`. The date form is not supported.
+fn parse_retry_after(text: &str) -> Option<Duration> {
+    let secs: u64 = text.trim().parse().ok()?;
     (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
 }
 

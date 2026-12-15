@@ -320,3 +320,47 @@ async fn redirects_are_not_followed() {
         .await;
     assert!(client(&server).await.login("u", "p").await.is_err());
 }
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn retry_after_never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
+            if let Some(d) = parse_retry_after(&text) {
+                prop_assert!(d.as_secs() <= MAX_RETRY_AFTER_SECS);
+            }
+        }
+
+        #[test]
+        fn retry_after_reads_every_number_within_the_cap(
+            n in 0u64..=MAX_RETRY_AFTER_SECS,
+            lead in "[ \t]{0,3}",
+            trail in "[ \t]{0,3}",
+        ) {
+            let parsed = parse_retry_after(&format!("{lead}{n}{trail}"));
+            prop_assert_eq!(parsed, Some(Duration::from_secs(n)));
+        }
+
+        #[test]
+        fn retry_after_refuses_every_number_above_the_cap(n in (MAX_RETRY_AFTER_SECS + 1)..=u64::MAX) {
+            prop_assert_eq!(parse_retry_after(&n.to_string()), None);
+        }
+
+        #[test]
+        fn account_limits_count_characters_not_bytes(
+            user in "[a-zé世🙂]{0,60}",
+            pass in "[a-zé世🙂]{0,140}",
+        ) {
+            let user_ok = (3..=50).contains(&user.chars().count());
+            let pass_ok = (8..=128).contains(&pass.chars().count());
+            prop_assert_eq!(validate_account(&user, &pass).is_ok(), user_ok && pass_ok);
+        }
+    }
+
+    #[test]
+    fn three_multibyte_characters_are_a_valid_user_name() {
+        assert!(validate_account("世世世", "世世世世世世世世").is_ok());
+    }
+}

@@ -800,3 +800,87 @@ async fn an_entry_that_matches_no_client_is_named_when_the_scans_are_off() {
         "{summary}"
     );
 }
+
+fn key_secret(value: &str) -> Value {
+    let secret = k8s_openapi::api::core::v1::Secret {
+        metadata: kube::api::ObjectMeta {
+            name: Some("cleanuparr-key".into()),
+            ..Default::default()
+        },
+        data: Some(std::collections::BTreeMap::from([(
+            "api-key".to_string(),
+            k8s_openapi::ByteString(value.as_bytes().to_vec()),
+        )])),
+        ..Default::default()
+    };
+    serde_json::to_value(secret).expect("secret json")
+}
+
+fn ready() -> Outcome {
+    Outcome {
+        condition: None,
+        key_ready: true,
+        retry: None,
+    }
+}
+
+#[tokio::test]
+async fn check_reads_the_key_secret_and_applies_the_settings() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/media/secrets/cleanuparr-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(key_secret("key")))
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let condition = check(
+        &client,
+        &app(CleanuparrConfig::default()),
+        &ready(),
+        Some(&server.uri()),
+    )
+    .await
+    .expect("condition");
+
+    assert_eq!(condition.status, "True", "{}", condition.message);
+    assert_eq!(condition.reason, "Applied");
+    assert!(plan::is_enabled(&fake.queue.lock().expect("lock")));
+}
+
+#[tokio::test]
+async fn check_reports_a_missing_key_secret_name_and_an_unreadable_secret() {
+    let server = MockServer::start().await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let mut unnamed = app(CleanuparrConfig::default());
+    unnamed.spec.api_key_secret = None;
+
+    let condition = check(&client, &unnamed, &ready(), Some(&server.uri()))
+        .await
+        .expect("condition");
+    assert_eq!(condition.reason, "ApiKeySecretMissing");
+
+    let missing = json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404});
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/media/secrets/cleanuparr-key"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(missing))
+        .mount(&server)
+        .await;
+    let condition = check(
+        &client,
+        &app(CleanuparrConfig::default()),
+        &ready(),
+        Some(&server.uri()),
+    )
+    .await
+    .expect("condition");
+    assert_eq!(condition.reason, "ApiKeyUnreadable");
+    assert!(
+        condition
+            .message
+            .starts_with("Cannot read the Cleanuparr API key")
+    );
+}
