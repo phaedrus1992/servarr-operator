@@ -12,6 +12,8 @@ use crate::metrics::increment_backup_operations;
 /// hours at most, so an older command is reported as failed, and scheduled backups go on.
 const PENDING_LIMIT: chrono::Duration = chrono::Duration::hours(6);
 
+const EXPIRED_TEXT: &str = "the app did not report a result within 6 hours";
+
 /// What a read of a pending backup command gave.
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
@@ -143,6 +145,13 @@ pub(super) async fn resume(
     let Some(api) = client(app, api_key, base_url_override) else {
         warn!(app = %servarr_resources::common::service_name(app), command_id = id,
             "cannot build a client to read the pending backup command");
+        if expired(previous) {
+            return Some(BackupStatus {
+                last_backup_result: Some(format!("error: {EXPIRED_TEXT}")),
+                pending_command_id: None,
+                ..previous.clone()
+            });
+        }
         return Some(status_with_result(
             app,
             "pending: cannot build a client to read the backup command".into(),
@@ -169,9 +178,7 @@ async fn settle(
 ) -> BackupStatus {
     let previous = pending.previous;
     let outcome = match classify(api.backup_command_done(pending.id).await) {
-        Settled::Running(_) if expired(previous) => {
-            Settled::Failed("the app did not report a result within 6 hours".into())
-        }
+        Settled::Running(_) if expired(previous) => Settled::Failed(EXPIRED_TEXT.into()),
         other => other,
     };
     let app_type = app.spec.app.as_str();
@@ -534,5 +541,31 @@ mod tests {
 
         assert_eq!(status.last_backup_result.as_deref(), Some("success"));
         assert_eq!(status.backup_count, 3);
+    }
+
+    #[tokio::test]
+    async fn an_old_pending_command_ends_even_when_no_client_can_be_built() {
+        // The key holds a newline, so the client refuses it.
+        let replies = Replies {
+            secret: wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "YQpi" }
+            })),
+            command: wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": 9, "status": "started" })),
+            list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+            age: chrono::Duration::hours(7),
+        };
+
+        let (status, _server) = run_pending(replies, AppType::Sonarr, 3).await;
+
+        assert_eq!(status.pending_command_id, None);
+        assert!(
+            status
+                .last_backup_result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("error:") && r.contains("6 hours"))
+        );
     }
 }
