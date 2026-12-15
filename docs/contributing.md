@@ -67,15 +67,9 @@ cargo llvm-cov --workspace --json --output-path .tmp/coverage.json
 scripts/check-coverage.sh .tmp/coverage.json
 ```
 
-The same run also writes an lcov report. `cargo llvm-cov` cannot write JSON and lcov in one
-command, so CI and the pre-push hook export `.tmp/lcov.info` from the profile data of the JSON run:
-
-```bash
-cargo llvm-cov report --lcov --output-path .tmp/lcov.info
-```
-
-CI uploads both files as the `coverage-<os>` artifact. Tools that read lcov, such as Codecov,
-`diff-cover`, and the `crap-score` skill, use `.tmp/lcov.info` and need no second coverage run.
+The coverage run also writes `.tmp/lcov.info`. `cargo llvm-cov` cannot write JSON and lcov in
+one command, so CI and the pre-push hook export lcov with `cargo llvm-cov report --lcov`.
+CI uploads both reports as the `coverage-<os>` artifact.
 
 On macOS, `cargo llvm-cov` finds Homebrew's `llvm-profdata`, which is newer than the Rust
 profiler. It then fails with `raw profile version mismatch`. Point it at the toolchain's own
@@ -95,10 +89,7 @@ The variable names are `LLVM_COV` and `LLVM_PROFDATA`. Setting `PATH` does not w
 - Each floor sits a couple of points below where the file measured when it was written, so a
   refactor that moves a line or two does not fail the build.
 - The script reports files that sit well above their floor. Raise those floors deliberately.
-- The floors come from the Linux CI runner. A macOS run counts a different number of lines in
-  many files, so a local percent can differ from CI by a few points. Take a new floor from the
-  `coverage-Linux` artifact of a CI run, not from a local run.
-- A path listed twice in `.coverage-floors` fails the gate.
+- A path listed twice in `.coverage-floors` fails the gate, and so does a second `*` line.
 - **Never lower a floor to make CI pass.** Add the missing tests instead.
 - `main.rs` and `telemetry.rs` carry honest low floors. They are process wiring and are hard
   to unit-test. They stay in the report rather than being excluded, because dropping a file
