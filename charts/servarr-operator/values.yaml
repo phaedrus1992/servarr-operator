@@ -113,13 +113,13 @@ defaultImages:
     tag: "3.34.0"
   jackett:
     repository: linuxserver/jackett
-    tag: "0.25.103"
+    tag: "0.25.112"
   bazarr:
     repository: linuxserver/bazarr
     tag: "1.6.1"
   subgen:
     repository: mccloud/subgen
-    tag: "2026.12.2"
+    tag: "2026.12.5"
   unpackerr:
     repository: ghcr.io/unpackerr/unpackerr
     tag: "v1.1.1"

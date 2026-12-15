@@ -83,7 +83,7 @@ downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.103"
+tag = "0.25.112"
 port = 9117
 security = "linuxserver"
 downloads = false
@@ -99,7 +99,7 @@ probe_path = "/api/system/ping"
 
 [subgen]
 repository = "mccloud/subgen"
-tag = "2026.12.2"
+tag = "2026.12.5"
 port = 9000
 security = "nonroot"
 downloads = false
