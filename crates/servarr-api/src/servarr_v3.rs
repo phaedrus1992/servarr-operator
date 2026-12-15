@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use crate::client::{ApiError, HttpClient};
 use crate::health::HealthCheck;
-use crate::sdk::{map_sdk_err, sdk_client};
+use crate::sdk::sdk_client;
 
 mod backup;
 mod history;
@@ -367,20 +367,20 @@ impl ServarrClient {
             AppKind::Sonarr => sonarr::apis::system_api::get_system_status(&self.sonarr_config)
                 .await
                 .map(system_status_from_sonarr)
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Radarr => radarr::apis::system_api::get_system_status(&self.radarr_config)
                 .await
                 .map(system_status_from_radarr)
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Lidarr => lidarr::apis::system_api::get_system_status(&self.lidarr_config)
                 .await
                 .map(system_status_from_lidarr)
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Prowlarr => {
                 prowlarr::apis::system_api::get_system_status(&self.prowlarr_config)
                     .await
                     .map(system_status_from_prowlarr)
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
             }
         }
     }
@@ -391,19 +391,19 @@ impl ServarrClient {
             AppKind::Sonarr => sonarr::apis::health_api::list_health(&self.sonarr_config)
                 .await
                 .map(health_from_sonarr)
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Radarr => radarr::apis::health_api::list_health(&self.radarr_config)
                 .await
                 .map(|v| health_from_oo!(radarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Lidarr => lidarr::apis::health_api::list_health(&self.lidarr_config)
                 .await
                 .map(|v| health_from_oo!(lidarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Prowlarr => prowlarr::apis::health_api::list_health(&self.prowlarr_config)
                 .await
                 .map(|v| health_from_oo!(prowlarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
         }
     }
 
@@ -412,15 +412,15 @@ impl ServarrClient {
         match self.kind {
             AppKind::Sonarr => sonarr::apis::root_folder_api::list_root_folder(&self.sonarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| root_folder_from!(sonarr, v)),
             AppKind::Radarr => radarr::apis::root_folder_api::list_root_folder(&self.radarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| root_folder_from!(radarr, v)),
             AppKind::Lidarr => lidarr::apis::root_folder_api::list_root_folder(&self.lidarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| root_folder_from!(lidarr, v)),
             // Prowlarr does not have a root folder API
             AppKind::Prowlarr => Ok(Vec::new()),
@@ -433,19 +433,19 @@ impl ServarrClient {
             AppKind::Sonarr => sonarr::apis::update_api::list_update(&self.sonarr_config)
                 .await
                 .map(|v| update_from!(sonarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Radarr => radarr::apis::update_api::list_update(&self.radarr_config)
                 .await
                 .map(|v| update_from!(radarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Lidarr => lidarr::apis::update_api::list_update(&self.lidarr_config)
                 .await
                 .map(|v| update_from!(lidarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
             AppKind::Prowlarr => prowlarr::apis::update_api::list_update(&self.prowlarr_config)
                 .await
                 .map(|v| update_from!(prowlarr, v))
-                .map_err(map_sdk_err),
+                .map_err(ApiError::from),
         }
     }
 
@@ -454,20 +454,20 @@ impl ServarrClient {
         match self.kind {
             AppKind::Sonarr => sonarr::apis::backup_api::list_system_backup(&self.sonarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| backup_from!(sonarr, v)),
             AppKind::Radarr => radarr::apis::backup_api::list_system_backup(&self.radarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| backup_from!(radarr, v)),
             AppKind::Lidarr => lidarr::apis::backup_api::list_system_backup(&self.lidarr_config)
                 .await
-                .map_err(map_sdk_err)
+                .map_err(ApiError::from)
                 .and_then(|v| backup_from!(lidarr, v)),
             AppKind::Prowlarr => {
                 prowlarr::apis::backup_api::list_system_backup(&self.prowlarr_config)
                     .await
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
                     .and_then(|v| backup_from!(prowlarr, v))
             }
         }
@@ -482,25 +482,25 @@ impl ServarrClient {
                 id32,
             )
             .await
-            .map_err(map_sdk_err),
+            .map_err(ApiError::from),
             AppKind::Radarr => radarr::apis::backup_api::create_system_backup_restore_by_id(
                 &self.radarr_config,
                 id32,
             )
             .await
-            .map_err(map_sdk_err),
+            .map_err(ApiError::from),
             AppKind::Lidarr => lidarr::apis::backup_api::create_system_backup_restore_by_id(
                 &self.lidarr_config,
                 id32,
             )
             .await
-            .map_err(map_sdk_err),
+            .map_err(ApiError::from),
             AppKind::Prowlarr => prowlarr::apis::backup_api::create_system_backup_restore_by_id(
                 &self.prowlarr_config,
                 id32,
             )
             .await
-            .map_err(map_sdk_err),
+            .map_err(ApiError::from),
         }
     }
 
@@ -511,22 +511,22 @@ impl ServarrClient {
             AppKind::Sonarr => {
                 sonarr::apis::backup_api::delete_system_backup(&self.sonarr_config, id32)
                     .await
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
             }
             AppKind::Radarr => {
                 radarr::apis::backup_api::delete_system_backup(&self.radarr_config, id32)
                     .await
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
             }
             AppKind::Lidarr => {
                 lidarr::apis::backup_api::delete_system_backup(&self.lidarr_config, id32)
                     .await
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
             }
             AppKind::Prowlarr => {
                 prowlarr::apis::backup_api::delete_system_backup(&self.prowlarr_config, id32)
                     .await
-                    .map_err(map_sdk_err)
+                    .map_err(ApiError::from)
             }
         }
     }

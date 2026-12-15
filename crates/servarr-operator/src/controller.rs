@@ -30,6 +30,7 @@ use crate::metrics::{
 };
 
 mod cleanup;
+mod cleanup_classify;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
@@ -2933,6 +2934,10 @@ struct Discovery {
     apps: Vec<DiscoveredApp>,
     /// Apps that have an `apiKeySecret` which the operator could not read.
     unreadable: Vec<(AppType, String, String)>,
+    /// Names of sync-eligible apps that carry no `apiKeySecret`.
+    /// A keyless app cannot be synced, so a sync that auto-removes stale
+    /// registrations must not treat it as a vanished app.
+    keyless: Vec<(AppType, String)>,
 }
 
 async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, TenantSafeMessage> {
@@ -2948,6 +2953,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
     let mut discovered = Vec::new();
     let mut unreadable = Vec::new();
+    let mut keyless = Vec::new();
     for app in &apps {
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
@@ -2965,7 +2971,10 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
         let secret_name = match app.spec.api_key_secret.as_deref() {
             Some(s) => s,
-            None => continue,
+            None => {
+                keyless.push((app.spec.app.clone(), app.name_any()));
+                continue;
+            }
         };
 
         let api_key = match servarr_api::read_secret_key(client, namespace, secret_name, "api-key")
@@ -2999,6 +3008,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
     Ok(Discovery {
         apps: discovered,
         unreadable,
+        keyless,
     })
 }
 
@@ -3068,11 +3078,15 @@ async fn sync_bazarr_apps(
     let Discovery {
         apps: discovered,
         unreadable,
+        keyless,
     } = discover_apps(client, target_ns).await?;
 
-    // An app with an unreadable Secret still exists, so it keeps its Bazarr integration.
+    // An app with an unreadable or missing Secret still exists, so it keeps its
+    // Bazarr integration.
     let exists = |kind: AppType| {
-        discovered.iter().any(|a| a.app_type == kind) || unreadable.iter().any(|(t, ..)| *t == kind)
+        discovered.iter().any(|a| a.app_type == kind)
+            || unreadable.iter().any(|(t, ..)| *t == kind)
+            || keyless.iter().any(|(t, ..)| *t == kind)
     };
     let has_sonarr = exists(AppType::Sonarr);
     let has_radarr = exists(AppType::Radarr);
@@ -3264,6 +3278,7 @@ async fn sync_maintainerr_servers(
     let Discovery {
         apps: discovered,
         unreadable,
+        keyless: _,
     } = discover_apps(client, target_ns).await?;
     failed_apps.extend(
         unreadable
@@ -3678,9 +3693,10 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 #[cfg(test)]
 mod tests {
     use super::cleanup::{
-        ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook, SonarrSeerr,
-        cleanup_prowlarr_registration_body, cleanup_seerr_registration_body, seerr_remove_server,
+        SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
+        seerr_remove_server,
     };
+    use super::cleanup_classify::{ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook};
     use super::download_health::remediate::{
         poll_until_settled, poll_with_budget, remediate_stale_torrents,
     };
@@ -6866,6 +6882,47 @@ mod tests {
         );
     }
 
+    /// A sync-eligible app with no `apiKeySecret` is reported as keyless, so a
+    /// sync that auto-removes stale registrations can keep them instead of
+    /// deleting the registration of an app it cannot sync.
+    #[tokio::test]
+    async fn discover_apps_reports_a_keyless_app() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": {},
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let discovery = discover_apps(&client, "test").await.unwrap();
+        assert!(discovery.apps.is_empty());
+        assert!(discovery.unreadable.is_empty());
+        assert_eq!(discovery.keyless.len(), 1);
+        assert_eq!(
+            discovery.keyless[0],
+            (AppType::Sonarr, "my-sonarr".to_string())
+        );
+    }
+
     // ---- check_api_health tests ----
 
     #[tokio::test]
@@ -7379,6 +7436,200 @@ mod tests {
         Mock::given(method("DELETE"))
             .and(path_regex("/api/v1/applications/.*"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
+    /// A keyless Sonarr cannot be synced, so it must not look like a vanished
+    /// app. The stale registration stays, and the sync reports the failure.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_keeps_registrations_when_an_app_is_keyless() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // One Sonarr with no apiKeySecret: it is keyless, not vanished.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr still holds the registration.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 5,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [{ "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" }],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // No DELETE must fire: the registration is kept.
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let recorder = make_recorder(&client);
+        let obj_ref = prowlarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = sync_prowlarr_apps(
+            &client,
+            &prowlarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        // The registration is kept, so the sync succeeds.
+        assert!(result.is_ok());
+    }
+
+    /// A rotated API key must reach Prowlarr. The update path compares the
+    /// registered key, not only the name, so a new key is PUT to the app.
+    #[tokio::test]
+    async fn sync_prowlarr_apps_updates_when_the_api_key_rotates() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut prowlarr = make_test_app("my-prowlarr", "test", AppType::Prowlarr);
+        prowlarr.spec.api_key_secret = Some("prowlarr-key".to_string());
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/prowlarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "prowlarr-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // One discovered Sonarr whose Secret holds the new key.
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": {
+                        "name": "my-sonarr",
+                        "namespace": "test",
+                        "uid": "sonarr-uid",
+                        "resourceVersion": "1"
+                    },
+                    "spec": { "app": "Sonarr", "apiKeySecret": "sonarr-key" }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "sonarr-key", "namespace": "test" },
+                "data": { "api-key": "cm90YXRlZC1rZXk=" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr still holds the old key for the same baseUrl.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "old-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+
+        // The rotated key must be PUT to the existing app.
+        Mock::given(method("PUT"))
+            .and(path_regex("/api/v1/applications/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 7,
+                "name": "my-sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "rotated-key" }
+                ],
+                "tags": []
+            })))
             .expect(1)
             .mount(&mock_server)
             .await;
@@ -8547,6 +8798,86 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+    }
+
+    /// A Prowlarr application with no id must fail Transient, never delete by id 0.
+    /// A delete of id 0 that 404s would classify as Terminal and release the
+    /// finalizer, leaving the real registration in Prowlarr.
+    #[tokio::test]
+    async fn cleanup_prowlarr_registration_without_id_is_transient() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+
+        let sonarr = make_test_app("my-sonarr", "test", AppType::Sonarr);
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "metadata": { "name": "my-prowlarr", "namespace": "test",
+                                  "uid": "prowl-uid", "resourceVersion": "1" },
+                    "spec": {
+                        "app": "Prowlarr",
+                        "apiKeySecret": "my-prowlarr-api-key",
+                        "prowlarrSync": { "enabled": true }
+                    }
+                }]
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/my-prowlarr-api-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "my-prowlarr-api-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Prowlarr has the Sonarr app registered, but with no id.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/applications"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "name": "Sonarr",
+                "syncLevel": "fullSync",
+                "implementation": "Sonarr",
+                "configContract": "SonarrSettings",
+                "fields": [
+                    { "name": "baseUrl", "value": "http://my-sonarr.test.svc:8989" },
+                    { "name": "apiKey", "value": "sonarr-key" }
+                ],
+                "tags": []
+            }])))
+            .mount(&mock_server)
+            .await;
+        // No DELETE mock is mounted. If the code deletes by id 0, wiremock answers
+        // 404, which classifies as Terminal, and the assertion below fails.
+
+        let obj_ref = sonarr.object_ref(&());
+        let mock_uri = mock_server.uri();
+        let result = cleanup_prowlarr_registration(
+            &client,
+            &sonarr,
+            "test",
+            &recorder,
+            &obj_ref,
+            Some(&mock_uri),
+        )
+        .await;
+        assert!(result.is_err());
     }
 
     // ---- cleanup_seerr_registration ----

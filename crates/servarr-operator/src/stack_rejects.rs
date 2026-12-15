@@ -4,8 +4,11 @@ use servarr_api::TenantSafeMessage;
 use servarr_api::k8s::kube_err_public_summary;
 use servarr_crds::Condition;
 
-/// The name of the operator webhook. Its denial text is written by the operator.
-const OWN_WEBHOOK: &str = "validate.servarrapp.servarr.dev";
+/// The denial text the API server writes when this webhook rejects an object.
+/// Match the whole prefix, so a message from another webhook that only names
+/// this webhook does not pass through unredacted.
+const OWN_WEBHOOK_DENIED: &str =
+    "admission webhook \"validate.servarrapp.servarr.dev\" denied the request:";
 /// The rejected children that one condition message names.
 const NAMED: usize = 5;
 
@@ -20,7 +23,7 @@ pub(crate) fn rejection(error: &kube::Error) -> Option<String> {
     if !(denied || over_quota || matches!(status.code, 400 | 422)) {
         return None;
     }
-    if status.message.contains(OWN_WEBHOOK) {
+    if status.message.starts_with(OWN_WEBHOOK_DENIED) {
         return Some(status.message.clone());
     }
     // A field path is safe to show. The message text can hold details of the cluster.
@@ -81,13 +84,24 @@ mod tests {
 
     #[test]
     fn only_a_refusal_of_the_object_is_a_rejection() {
-        let own = format!("admission webhook \"{OWN_WEBHOOK}\" denied the request: bad uid");
+        let own = format!("{OWN_WEBHOOK_DENIED} bad uid");
         assert_eq!(rejection(&api_error(400, &own)), Some(own));
         let other = rejection(&api_error(422, "secret-name is invalid")).expect("rejection");
         assert!(!other.contains("secret-name"), "{other}");
         for code in [401, 403, 404, 409, 429, 500, 503] {
             assert_eq!(rejection(&api_error(code, "x")), None, "{code}");
         }
+    }
+
+    #[test]
+    fn another_webhook_that_names_this_webhook_is_redacted() {
+        let other = "admission webhook \"policy.example.com\" denied the request: \
+                     validate.servarrapp.servarr.dev is not allowed here";
+        let result = rejection(&api_error(403, other)).expect("rejection");
+        assert!(
+            !result.contains("validate.servarrapp.servarr.dev"),
+            "{result}"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::sdk::{map_sdk_err, sdk_client};
+use crate::sdk::sdk_client;
 
 /// Client for the Prowlarr v1 application management API.
 ///
@@ -17,8 +17,9 @@ pub struct ProwlarrClient {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProwlarrApp {
-    #[serde(default)]
-    pub id: i64,
+    /// `None` when Prowlarr returned no id. A missing id must never become 0,
+    /// because an update or delete of id 0 addresses the wrong application.
+    pub id: Option<i64>,
     pub name: String,
     pub sync_level: String,
     #[serde(default)]
@@ -69,7 +70,7 @@ fn sdk_to_app(r: prowlarr::models::ApplicationResource) -> ProwlarrApp {
         .collect();
 
     ProwlarrApp {
-        id: r.id.unwrap_or(0) as i64,
+        id: r.id.map(|id| id as i64),
         name: r.name.and_then(|n| n).unwrap_or_default(),
         sync_level,
         implementation: r.implementation.and_then(|i| i).unwrap_or_default(),
@@ -101,11 +102,7 @@ fn app_to_sdk(app: &ProwlarrApp) -> prowlarr::models::ApplicationResource {
     let tags: Vec<i32> = app.tags.iter().map(|&t| t as i32).collect();
 
     let mut resource = prowlarr::models::ApplicationResource::new();
-    resource.id = if app.id != 0 {
-        Some(app.id as i32)
-    } else {
-        None
-    };
+    resource.id = app.id.map(|id| id as i32);
     resource.name = Some(Some(app.name.clone()));
     resource.sync_level = sync_level;
     resource.implementation = Some(Some(app.implementation.clone()));
@@ -136,7 +133,7 @@ impl ProwlarrClient {
         prowlarr::apis::application_api::list_applications(&self.config)
             .await
             .map(|v| v.into_iter().map(sdk_to_app).collect())
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// POST `/api/v1/applications` — add a new application.
@@ -145,7 +142,7 @@ impl ProwlarrClient {
         prowlarr::apis::application_api::create_applications(&self.config, None, Some(resource))
             .await
             .map(sdk_to_app)
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 
     /// PUT `/api/v1/applications/{id}` — update an existing application.
@@ -163,14 +160,14 @@ impl ProwlarrClient {
         )
         .await
         .map(sdk_to_app)
-        .map_err(map_sdk_err)
+        .map_err(ApiError::from)
     }
 
     /// DELETE `/api/v1/applications/{id}` — remove an application.
     pub async fn delete_application(&self, id: i64) -> Result<(), ApiError> {
         prowlarr::apis::application_api::delete_applications(&self.config, id as i32)
             .await
-            .map_err(map_sdk_err)
+            .map_err(ApiError::from)
     }
 }
 
@@ -202,7 +199,7 @@ mod tests {
 
         let app = sdk_to_app(resource);
 
-        assert_eq!(app.id, 42);
+        assert_eq!(app.id, Some(42));
         assert_eq!(app.name, "My App");
         assert_eq!(app.sync_level, "fullSync");
         assert_eq!(app.implementation, "Sonarr");
@@ -218,7 +215,7 @@ mod tests {
         let resource = prowlarr::models::ApplicationResource::new();
         let app = sdk_to_app(resource);
 
-        assert_eq!(app.id, 0);
+        assert_eq!(app.id, None);
         assert_eq!(app.name, "");
         assert_eq!(app.sync_level, "");
         assert_eq!(app.implementation, "");
@@ -248,7 +245,7 @@ mod tests {
     #[test]
     fn app_to_sdk_maps_all_fields() {
         let app = ProwlarrApp {
-            id: 10,
+            id: Some(10),
             name: "Test App".to_string(),
             sync_level: "fullSync".to_string(),
             implementation: "Radarr".to_string(),
@@ -285,9 +282,9 @@ mod tests {
     }
 
     #[test]
-    fn app_to_sdk_zero_id_becomes_none() {
+    fn app_to_sdk_missing_id_stays_none() {
         let app = ProwlarrApp {
-            id: 0,
+            id: None,
             name: "New App".to_string(),
             sync_level: "addOnly".to_string(),
             implementation: String::new(),
@@ -307,7 +304,7 @@ mod tests {
     #[test]
     fn app_to_sdk_disabled_sync_level() {
         let app = ProwlarrApp {
-            id: 1,
+            id: Some(1),
             name: "App".to_string(),
             sync_level: "disabled".to_string(),
             implementation: String::new(),
@@ -326,7 +323,7 @@ mod tests {
     #[test]
     fn app_to_sdk_unknown_sync_level_defaults_to_full_sync() {
         let app = ProwlarrApp {
-            id: 1,
+            id: Some(1),
             name: "App".to_string(),
             sync_level: "unknown_value".to_string(),
             implementation: String::new(),

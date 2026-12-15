@@ -270,10 +270,12 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         current_tier = Some(tier);
 
         for (child_name, spec, app_type) in apps {
-            // Build child ServarrApp with ownerReferences and labels
-            let owner_ref = stack
-                .controller_owner_ref(&())
-                .expect("stack should have UID");
+            // Build child ServarrApp with ownerReferences and labels.
+            // A stack without a UID cannot own children; panic_in_result_fn
+            // denies the expect, so return an error instead.
+            let owner_ref = stack.controller_owner_ref(&()).ok_or(Error::Internal(
+                "MediaStack has no UID, so it cannot own child apps",
+            ))?;
 
             let child = ServarrApp::new(child_name, spec.clone());
             let mut child_value = serde_json::to_value(&child).map_err(Error::Serialization)?;
@@ -581,10 +583,17 @@ async fn reconcile_nfs_server(
         .is_some_and(|n| n.deploy_in_cluster());
 
     if deploy {
-        let nfs = stack.spec.nfs.as_ref().expect("checked above");
-        let owner_ref = stack
-            .controller_owner_ref(&())
-            .expect("stack should have UID");
+        // `deploy` is true only when `spec.nfs` is Some, so the as_ref()
+        // cannot be None here. panic_in_result_fn denies the expect, so
+        // return an error instead.
+        let Some(nfs) = stack.spec.nfs.as_ref() else {
+            return Err(Error::Internal(
+                "in-cluster deploy requested but spec.nfs is absent",
+            ));
+        };
+        let owner_ref = stack.controller_owner_ref(&()).ok_or(Error::Internal(
+            "MediaStack has no UID, so it cannot own the NFS server",
+        ))?;
 
         let statefulset =
             servarr_resources::nfs_server::build_statefulset(name, ns, nfs, owner_ref.clone());

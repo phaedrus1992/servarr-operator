@@ -92,3 +92,35 @@ pub(crate) fn volume_mounts(app: &ServarrApp) -> Vec<VolumeMount> {
     }
     mounts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use servarr_crds::{ServarrAppSpec, TransmissionConfig};
+
+    fn with_whitelist(list: &str) -> ServarrApp {
+        ServarrApp::new(
+            "tx",
+            ServarrAppSpec {
+                app: AppType::Transmission,
+                app_config: Some(AppConfig::Transmission(TransmissionConfig {
+                    settings: serde_json::json!({ "rpc-whitelist": list }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn the_whitelist_keeps_loopback_and_does_not_change_twice(list in "[0-9.*, :]{0,40}") {
+            let once = effective_user_settings(&with_whitelist(&list));
+            let text = once["rpc-whitelist"].as_str().unwrap_or_default().to_string();
+            prop_assert!(text.split(',').any(|entry| entry.trim() == "127.0.0.1"));
+            prop_assert!(text.ends_with(&list));
+            prop_assert_eq!(effective_user_settings(&with_whitelist(&text)), once);
+        }
+    }
+}

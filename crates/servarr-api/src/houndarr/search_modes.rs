@@ -51,3 +51,43 @@ impl HoundarrSearchModes {
         modes.chain(values)
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::HashSet;
+
+    proptest! {
+        #[test]
+        fn there_is_one_field_for_each_set_value(
+            missing: bool,
+            cutoff: bool,
+            upgrade: bool,
+            batch_size: Option<u32>,
+            hourly_cap: Option<u32>,
+            sonarr in prop::option::of(Just("episode")),
+        ) {
+            let modes = HoundarrSearchModes {
+                missing,
+                cutoff,
+                upgrade,
+                batch_size,
+                hourly_cap,
+                sonarr_search_mode: sonarr,
+            };
+            let fields: Vec<_> = modes.form_fields().collect();
+            let names: HashSet<_> = fields.iter().map(|(name, _)| *name).collect();
+            let set = [
+                missing,
+                cutoff,
+                upgrade,
+                batch_size.is_some(),
+                hourly_cap.is_some(),
+                sonarr.is_some(),
+            ];
+            prop_assert_eq!(fields.len(), set.iter().filter(|on| **on).count());
+            prop_assert_eq!(names.len(), fields.len());
+        }
+    }
+}
