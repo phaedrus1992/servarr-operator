@@ -713,3 +713,90 @@ async fn one_scan_that_stays_on_after_a_disable_fails_the_readback() {
 
     assert_eq!(reason(&result), "ReadbackMismatch");
 }
+
+#[tokio::test]
+async fn a_quarantine_outside_the_downloads_mount_is_refused() {
+    let server = MockServer::start().await;
+    Fake::new().mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        orphaned_files: vec![orphaned(&["/downloads/complete"], "/tmp/orphaned")],
+        ..Default::default()
+    };
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert!(
+        result
+            .expect_err("failure")
+            .message
+            .contains("/tmp/orphaned")
+    );
+    assert!(puts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_section_that_is_not_an_object_is_a_read_failure() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    *fake.queue.lock().expect("lock") = json!(null);
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "ReadFailed");
+    assert!(puts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn two_clients_with_one_name_are_not_guessed() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.clients = json!({"clients": [
+        {"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true},
+        {"id": "abc", "name": "transmission", "typeName": "Transmission", "enabled": true}
+    ]});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        orphaned_files: vec![orphaned(&["/downloads/c"], "/downloads/.q")],
+        ..Default::default()
+    };
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert!(
+        result
+            .expect_err("failure")
+            .message
+            .contains("more than one")
+    );
+    assert!(puts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_entry_that_matches_no_client_is_named_when_the_scans_are_off() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.clients = json!({"clients": []});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        queue_cleaner_enabled: false,
+        download_cleaner_enabled: false,
+        orphaned_files_enabled: false,
+        content_blocker_enabled: false,
+        orphaned_files: vec![orphaned(&["/downloads/c"], "/downloads/.q")],
+        ..Default::default()
+    };
+
+    let summary = run_case(&server, &cfg).await.expect("applied");
+
+    assert!(
+        summary.contains("1 orphanedFiles entries match no download client"),
+        "{summary}"
+    );
+}

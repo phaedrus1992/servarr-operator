@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Stop making a random API key Secret for a Cleanuparr app. Cleanuparr rejects such a key. A Secret that exists keeps its key. A new Cleanuparr app needs `adminCredentials`, or a Secret that you make with the key of Cleanuparr (#785).
+- Stop making a random API key Secret for a Cleanuparr app that sets `adminCredentials`. Cleanuparr rejects such a key, so the operator now stores the key that Cleanuparr gives. An app with no `adminCredentials` keeps the old behavior (#785).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).

@@ -19,6 +19,7 @@ use super::cleanuparr_downloads::read_ids;
 
 mod plan;
 mod prerequisites;
+mod verify;
 
 use plan::OrphanedError;
 
@@ -133,7 +134,7 @@ async fn apply(
     let url = cleanuparr_bootstrap::service_url(app, base_url_override)
         .map_err(|m| failure("ServiceUnavailable", m.to_string()))?;
     let api = CleanuparrClient::new(&url, &key)
-        .map_err(|e| failure("ApiKeyUnreadable", e.log_summary()))?;
+        .map_err(|e| failure("ServiceUnavailable", e.log_summary()))?;
     reconcile(client, app, cfg, &api).await
 }
 
@@ -169,7 +170,7 @@ async fn reconcile(
     if !report.failed.is_empty() {
         return Err(failure("ApplyFailed", report.describe()));
     }
-    verify(api, cfg, &targets).await
+    verify::verify(api, cfg, &targets).await
 }
 
 #[derive(Default)]
@@ -207,9 +208,19 @@ async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, report: &mut Rep
 
 async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
     let read = |section| async move {
-        api.read_section(section)
+        let doc = api
+            .read_section(section)
             .await
-            .map_err(|e| failure("ReadFailed", format!("read settings: {}", e.log_summary())))
+            .map_err(|e| failure("ReadFailed", format!("read settings: {}", e.log_summary())))?;
+        // A non-object answer would turn every edit into "no change".
+        if doc.is_object() {
+            Ok(doc)
+        } else {
+            Err(failure(
+                "ReadFailed",
+                "a Cleanuparr settings section is not a JSON object",
+            ))
+        }
     };
     Ok(Snapshot {
         queue: read(ConfigSection::QueueCleaner).await?,
@@ -233,32 +244,45 @@ async fn resolve_targets<'a>(
     let ids = read_ids(client, app, &map)
         .await
         .map_err(|m| failure("ReadFailed", m.to_string()))?;
-    Ok(cfg
-        .orphaned_files
+    cfg.orphaned_files
         .iter()
         .map(|entry| {
-            let by_map = ids.get(&entry.transmission_ref).and_then(|id| {
-                saved
-                    .iter()
-                    .find(|c| &c.id == id && c.type_name == TRANSMISSION)
-            });
-            let by_name = || {
-                saved
-                    .iter()
-                    .find(|c| c.name == entry.transmission_ref && c.type_name == TRANSMISSION)
-            };
-            let client_id = by_map.or_else(by_name).map(|c| c.id.clone());
+            let client_id = find_client(&ids, saved, &entry.transmission_ref)?;
             let existing = client_id
                 .as_deref()
                 .and_then(|id| plan::existing_orphaned(&snap.download, id))
                 .cloned();
-            Target {
+            Ok(Target {
                 entry,
                 client_id,
                 existing,
-            }
+            })
         })
-        .collect())
+        .collect()
+}
+
+/// The id of the saved Transmission client that a reference names. Two clients with one name
+/// are an error, because a write to the wrong one changes what Cleanuparr deletes.
+fn find_client(
+    ids: &std::collections::BTreeMap<String, String>,
+    saved: &[SavedDownloadClient],
+    name: &str,
+) -> Result<Option<String>, Failure> {
+    let transmission = |c: &&SavedDownloadClient| c.type_name == TRANSMISSION;
+    if let Some(id) = ids.get(name)
+        && let Some(found) = saved.iter().filter(transmission).find(|c| &c.id == id)
+    {
+        return Ok(Some(found.id.clone()));
+    }
+    let mut named = saved.iter().filter(transmission).filter(|c| c.name == name);
+    match (named.next(), named.next()) {
+        (Some(_), Some(_)) => Err(failure(
+            "ConfigurationRequired",
+            format!("{name}: more than one saved Transmission download client has this name"),
+        )),
+        (Some(found), None) => Ok(Some(found.id.clone())),
+        (None, _) => Ok(None),
+    }
 }
 
 fn disable_writes(cfg: &CleanuparrConfig, snap: &Snapshot, targets: &[Target<'_>]) -> Vec<Write> {
@@ -371,7 +395,7 @@ fn orphaned_enable_writes(
     config: &mut Vec<Write>,
     enable: &mut Vec<Write>,
 ) -> Result<(), Failure> {
-    let mounts = data_mounts(app);
+    let mounts = data_mounts(app)?;
     let mut missing = Vec::new();
     for target in targets {
         let name = &target.entry.transmission_ref;
@@ -418,120 +442,38 @@ fn orphaned_enable_writes(
 
 /// The mount paths of the Cleanuparr volumes that can hold downloads: every volume except
 /// the config volume.
-fn data_mounts(app: &ServarrApp) -> Vec<String> {
-    let Ok(defaults) = servarr_crds::AppDefaults::try_for_app(&app.spec.app) else {
-        return Vec::new();
-    };
-    let Ok(persistence) = defaults.resolve_persistence(app) else {
-        return Vec::new();
-    };
-    persistence
+fn data_mounts(app: &ServarrApp) -> Result<Vec<String>, Failure> {
+    let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
+        failure(
+            "ServiceUnavailable",
+            format!("failed to load app defaults: {e}"),
+        )
+    })?;
+    let persistence = defaults.resolve_persistence(app).map_err(|e| {
+        failure(
+            "ServiceUnavailable",
+            format!("failed to resolve the volumes: {e}"),
+        )
+    })?;
+    Ok(persistence
         .volumes
         .iter()
         .filter(|v| v.name != "config")
         .map(|v| v.mount_path.clone())
         .chain(persistence.nfs_mounts.iter().map(|m| m.mount_path.clone()))
-        .collect()
+        .collect())
 }
 
-/// The first directory of the document that is outside every mount.
+/// The first scan or quarantine directory of the document that is outside every mount.
 fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
     let inside = |dir: &str| mounts.iter().any(|m| Path::new(dir).starts_with(m));
     let scan = doc.get("scanDirectories")?.as_array()?;
+    let quarantine = doc.get("orphanedDirectory").and_then(Value::as_str);
     scan.iter()
         .filter_map(Value::as_str)
+        .chain(quarantine)
         .find(|dir| !inside(dir))
         .map(str::to_owned)
-}
-
-/// Read the settings again and report configured against effective state.
-async fn verify(
-    api: &CleanuparrClient,
-    cfg: &CleanuparrConfig,
-    targets: &[Target<'_>],
-) -> Result<String, Failure> {
-    let snap = read_snapshot(api).await?;
-    // A blocker that is on counts as on, whatever list it holds. A blocker that the spec turns
-    // on must also hold the list of the spec.
-    let blocker_on = plan::is_enabled(&snap.malware);
-    let effective_blocker = blocker_on
-        && (!cfg.content_blocker_enabled || plan::has_blocklist(&snap.malware, &cfg.blocklist_url));
-    let mut rows = vec![
-        row(
-            "queueCleaner",
-            cfg.queue_cleaner_enabled,
-            plan::is_enabled(&snap.queue),
-        ),
-        row(
-            "downloadCleaner",
-            cfg.download_cleaner_enabled,
-            plan::is_enabled(&snap.download),
-        ),
-        row(
-            "contentBlocker",
-            cfg.content_blocker_enabled,
-            effective_blocker,
-        ),
-    ];
-    if !targets.is_empty() {
-        let on = targets
-            .iter()
-            .filter(|t| {
-                t.client_id
-                    .as_deref()
-                    .and_then(|id| plan::existing_orphaned(&snap.download, id))
-                    .is_some_and(plan::is_enabled)
-            })
-            .count();
-        // One scan that is on is enough to count as on when the spec turns the scans off.
-        let effective = if cfg.orphaned_files_enabled {
-            on == targets.len()
-        } else {
-            on > 0
-        };
-        rows.push(row("orphanedFiles", cfg.orphaned_files_enabled, effective));
-    }
-    let drift: Vec<&str> = rows.iter().filter(|r| !r.matches).map(|r| r.name).collect();
-    let summary = rows
-        .iter()
-        .map(|r| {
-            format!(
-                "{}: configured {}, effective {}",
-                r.name,
-                onoff(r.configured),
-                onoff(r.effective)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    if drift.is_empty() {
-        Ok(summary)
-    } else {
-        Err(failure(
-            "ReadbackMismatch",
-            format!("Cleanuparr does not hold the settings after the write ({summary})"),
-        ))
-    }
-}
-
-struct Row {
-    name: &'static str,
-    configured: bool,
-    effective: bool,
-    matches: bool,
-}
-
-fn row(name: &'static str, configured: bool, effective: bool) -> Row {
-    Row {
-        name,
-        configured,
-        effective,
-        matches: configured == effective,
-    }
-}
-
-fn onoff(flag: bool) -> &'static str {
-    if flag { "on" } else { "off" }
 }
 
 #[cfg(test)]

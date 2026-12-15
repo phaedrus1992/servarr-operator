@@ -1278,7 +1278,7 @@ spec:
 
 **Type:** `CleanuparrSyncSpec` -- **Optional**
 
-Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key. The operator never makes a random key for Cleanuparr. Set `adminCredentials` and the operator gets the key from Cleanuparr (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)). Without `adminCredentials`, make the Secret yourself. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
+Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key. With `adminCredentials`, the operator makes no random key for Cleanuparr. Set `adminCredentials` and the operator gets the key from Cleanuparr (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)). Without `adminCredentials`, make the Secret yourself. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
 
 | Sub-field | Type | Default |
 |---|---|---|
