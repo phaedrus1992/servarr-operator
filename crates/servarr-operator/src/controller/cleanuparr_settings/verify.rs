@@ -3,13 +3,16 @@
 use servarr_api::CleanuparrClient;
 use servarr_crds::CleanuparrConfig;
 
-use super::{Failure, Target, failure, plan, read_snapshot};
+use std::collections::BTreeMap;
+
+use super::{Failure, Target, failure, plan, read_snapshot, rule_sync};
 
 /// Read the settings again and report configured against effective state.
 pub(super) async fn verify(
     api: &CleanuparrClient,
     cfg: &CleanuparrConfig,
     targets: &[Target<'_>],
+    ids: &BTreeMap<String, String>,
 ) -> Result<String, Failure> {
     let snap = read_snapshot(api).await?;
     // A blocker that is on counts as on, whatever list it holds. A blocker that the spec turns
@@ -73,14 +76,25 @@ pub(super) async fn verify(
             "; {unmatched} orphanedFiles entries match no download client"
         ));
     }
-    if !drift {
-        Ok(summary)
-    } else {
-        Err(failure(
+    // The plan that the rules would need now must be empty, or Cleanuparr does not hold them.
+    let state = rule_sync::read_rule_state(api, cfg, ids).await?;
+    let gap = rule_sync::gap(cfg, ids, &state, &snap);
+    if !gap.is_empty() {
+        return Err(failure(
+            "ReadbackMismatch",
+            format!(
+                "Cleanuparr does not hold these cleanup rules after the write: {}",
+                gap.join(", ")
+            ),
+        ));
+    }
+    if drift {
+        return Err(failure(
             "ReadbackMismatch",
             format!("Cleanuparr does not hold the settings after the write ({summary})"),
-        ))
+        ));
     }
+    Ok(summary)
 }
 
 fn onoff(flag: bool) -> &'static str {

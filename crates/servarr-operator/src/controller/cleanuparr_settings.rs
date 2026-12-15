@@ -6,7 +6,7 @@ use std::path::Path;
 
 use kube::{Client, ResourceExt};
 use serde_json::Value;
-use servarr_api::{CleanuparrClient, ConfigSection, SavedDownloadClient, TenantSafeMessage};
+use servarr_api::{CleanuparrClient, ConfigSection, TenantSafeMessage};
 use servarr_crds::{
     AppConfig, AppType, CleanuparrConfig, CleanuparrOrphanedFiles, Condition, ServarrApp,
     condition_types,
@@ -15,10 +15,11 @@ use servarr_resources::common;
 
 use super::chrono_now;
 use super::cleanuparr_bootstrap::{self, Outcome};
-use super::cleanuparr_downloads::read_ids;
 
 mod plan;
 mod prerequisites;
+mod rule_sync;
+mod rules;
 mod verify;
 
 use plan::OrphanedError;
@@ -63,6 +64,7 @@ struct Write {
 enum WriteKind {
     Section(ConfigSection, Value),
     Orphaned(String, Value),
+    Rule(rules::RuleOp),
 }
 
 /// The step of the reconcile loop. `None` when the app has no `appConfig.cleanuparr`.
@@ -151,14 +153,29 @@ async fn reconcile(
             format!("list download clients: {}", e.log_summary()),
         )
     })?;
-    let targets = resolve_targets(client, app, cfg, &saved, &snap).await?;
+    let refs = rule_sync::resolve_refs(client, app, cfg, &saved).await?;
+    let ids = rule_sync::matched_ids(&refs);
+    let targets = resolve_targets(cfg, &refs, &snap);
 
     // An explicit false is always actionable, whatever the other prerequisites say.
     let disables = disable_writes(cfg, &snap, &targets);
     let mut report = Report::default();
     run_writes(api, disables, &mut report).await;
 
-    let (config, enable) = enable_writes(app, cfg, &snap, &targets)?;
+    let unmatched = rule_sync::unmatched_rule_refs(cfg, &refs);
+    if !unmatched.is_empty() {
+        return Err(failure("ConfigurationRequired", unmatched.join("; ")));
+    }
+    let (mut config, enable) = enable_writes(app, cfg, &snap, &targets)?;
+    let state = rule_sync::read_rule_state(api, cfg, &ids).await?;
+    config.extend(
+        rules::plan(cfg, &ids, &state, &snap.download)
+            .into_iter()
+            .map(|w| Write {
+                name: w.name,
+                kind: WriteKind::Rule(w.op),
+            }),
+    );
     if !config.is_empty() || !enable.is_empty() {
         prerequisites::check(client, app, cfg, api, &saved).await?;
         // Non-destructive settings first, so a failed enable leaves the safe state.
@@ -170,7 +187,7 @@ async fn reconcile(
     if !report.failed.is_empty() {
         return Err(failure("ApplyFailed", report.describe()));
     }
-    verify::verify(api, cfg, &targets).await
+    verify::verify(api, cfg, &targets, &ids).await
 }
 
 #[derive(Default)]
@@ -194,6 +211,7 @@ async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, report: &mut Rep
         let result = match &write.kind {
             WriteKind::Section(section, doc) => api.write_section(*section, doc).await,
             WriteKind::Orphaned(id, doc) => api.write_orphaned_files(id, doc).await,
+            WriteKind::Rule(op) => rule_sync::send(api, op).await,
         };
         match result {
             Ok(()) => report.done.push(write.name),
@@ -229,60 +247,27 @@ async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
     })
 }
 
-/// Match each `orphanedFiles` entry to a saved Transmission download client.
-async fn resolve_targets<'a>(
-    client: &Client,
-    app: &ServarrApp,
+/// Match each `orphanedFiles` entry to its saved Transmission download client.
+fn resolve_targets<'a>(
     cfg: &'a CleanuparrConfig,
-    saved: &[SavedDownloadClient],
+    refs: &std::collections::BTreeMap<String, Option<String>>,
     snap: &Snapshot,
-) -> Result<Vec<Target<'a>>, Failure> {
-    if cfg.orphaned_files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let map = common::child_name(app, "download-clients");
-    let ids = read_ids(client, app, &map)
-        .await
-        .map_err(|m| failure("ReadFailed", m.to_string()))?;
+) -> Vec<Target<'a>> {
     cfg.orphaned_files
         .iter()
         .map(|entry| {
-            let client_id = find_client(&ids, saved, &entry.transmission_ref)?;
+            let client_id = refs.get(&entry.transmission_ref).cloned().flatten();
             let existing = client_id
                 .as_deref()
                 .and_then(|id| plan::existing_orphaned(&snap.download, id))
                 .cloned();
-            Ok(Target {
+            Target {
                 entry,
                 client_id,
                 existing,
-            })
+            }
         })
         .collect()
-}
-
-/// The id of the saved Transmission client that a reference names. Two clients with one name
-/// are an error, because a write to the wrong one changes what Cleanuparr deletes.
-fn find_client(
-    ids: &std::collections::BTreeMap<String, String>,
-    saved: &[SavedDownloadClient],
-    name: &str,
-) -> Result<Option<String>, Failure> {
-    let transmission = |c: &&SavedDownloadClient| c.type_name == TRANSMISSION;
-    if let Some(id) = ids.get(name)
-        && let Some(found) = saved.iter().filter(transmission).find(|c| &c.id == id)
-    {
-        return Ok(Some(found.id.clone()));
-    }
-    let mut named = saved.iter().filter(transmission).filter(|c| c.name == name);
-    match (named.next(), named.next()) {
-        (Some(_), Some(_)) => Err(failure(
-            "ConfigurationRequired",
-            format!("{name}: more than one saved Transmission download client has this name"),
-        )),
-        (Some(found), None) => Ok(Some(found.id.clone())),
-        (None, _) => Ok(None),
-    }
 }
 
 fn disable_writes(cfg: &CleanuparrConfig, snap: &Snapshot, targets: &[Target<'_>]) -> Vec<Write> {
@@ -365,23 +350,34 @@ fn enable_writes(
             ));
         }
     }
-    for (wanted, name, section, doc) in [
-        (
-            cfg.queue_cleaner_enabled,
-            "queueCleaner",
-            ConfigSection::QueueCleaner,
-            &snap.queue,
-        ),
-        (
-            cfg.download_cleaner_enabled,
+    if cfg.queue_cleaner_enabled {
+        // The failed-import settings are in the same document as the flag, so the flag is
+        // set on the document that already holds them.
+        let mut doc = snap.queue.clone();
+        if let Some(settings) = rules::queue_document(&doc, &cfg.queue_cleaner) {
+            doc = settings;
+            config.push(section_write(
+                "queueCleaner settings",
+                ConfigSection::QueueCleaner,
+                doc.clone(),
+            ));
+        }
+        if let Some(on) = plan::with_enabled(&doc, true) {
+            enable.push(section_write(
+                "queueCleaner",
+                ConfigSection::QueueCleaner,
+                on,
+            ));
+        }
+    }
+    if cfg.download_cleaner_enabled
+        && let Some(on) = plan::with_enabled(&snap.download, true)
+    {
+        enable.push(section_write(
             "downloadCleaner",
             ConfigSection::DownloadCleaner,
-            &snap.download,
-        ),
-    ] {
-        if wanted && let Some(on) = plan::with_enabled(doc, true) {
-            enable.push(section_write(name, section, on));
-        }
+            on,
+        ));
     }
     if cfg.orphaned_files_enabled {
         orphaned_enable_writes(app, targets, &mut config, &mut enable)?;
@@ -475,6 +471,10 @@ fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
         .find(|dir| !inside(dir))
         .map(str::to_owned)
 }
+
+#[cfg(test)]
+#[path = "cleanuparr_settings_fake.rs"]
+mod fake;
 
 #[cfg(test)]
 #[path = "cleanuparr_settings_tests.rs"]

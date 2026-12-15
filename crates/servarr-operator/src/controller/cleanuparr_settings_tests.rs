@@ -1,158 +1,14 @@
+use super::fake::{CLIENT_ID, Fake, SECTIONS};
 use super::*;
 use serde_json::json;
 use servarr_crds::{ApiHealthCheckSpec, ServarrAppSpec};
-use std::sync::{Arc, Mutex};
-use wiremock::matchers::{method, path, path_regex};
-use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const URL: &str =
     "https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist";
-const CLIENT_ID: &str = "0b5c1b0e-2f0a-4c1c-9a36-3f3b0a3f6a11";
-const SECTIONS: [&str; 3] = ["queue_cleaner", "download_cleaner", "malware_blocker"];
 
-type Shared = Arc<Mutex<Value>>;
 type Flag = (&'static str, fn(&mut CleanuparrConfig));
-
-struct Get(Shared);
-impl Respond for Get {
-    fn respond(&self, _: &Request) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(self.0.lock().expect("lock").clone())
-    }
-}
-
-/// A PUT that stores the body, or answers with `status` and stores nothing.
-struct Put {
-    state: Shared,
-    status: u16,
-    store: bool,
-}
-impl Respond for Put {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        if self.store && self.status == 200 {
-            let body: Value = serde_json::from_slice(&request.body).expect("json body");
-            *self.state.lock().expect("lock") = body;
-        }
-        ResponseTemplate::new(self.status).set_body_json(json!({"message": "x"}))
-    }
-}
-
-struct OrphanedPut(Shared, bool);
-impl Respond for OrphanedPut {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        let id = request
-            .url
-            .path()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        let body: Value = serde_json::from_slice(&request.body).expect("json body");
-        let mut state = self.0.lock().expect("lock");
-        if !self.1 {
-            return ResponseTemplate::new(200).set_body_json(body);
-        }
-        if let Some(clients) = state["clients"].as_array_mut() {
-            for c in clients.iter_mut().filter(|c| c["downloadClientId"] == id) {
-                c["orphanedFilesConfig"] = body.clone();
-            }
-        }
-        ResponseTemplate::new(200).set_body_json(body)
-    }
-}
-
-/// The state of the fake Cleanuparr, and the faults it injects.
-struct Fake {
-    queue: Shared,
-    download: Shared,
-    malware: Shared,
-    clients: Value,
-    arr: bool,
-    put_status: Option<(&'static str, u16)>,
-    ignore_puts: bool,
-}
-
-impl Fake {
-    fn new() -> Self {
-        let on = |v: Value| Arc::new(Mutex::new(v));
-        Self {
-            queue: on(
-                json!({"enabled": false, "cronExpression": "0 0/5 * * * ?", "extra": {"keep": [1]}}),
-            ),
-            download: on(
-                json!({"enabled": false, "ignoredDownloads": ["x"], "clients": [
-                    {"downloadClientId": CLIENT_ID, "downloadClientName": "transmission", "orphanedFilesConfig": null}
-                ]}),
-            ),
-            malware: on(json!({"enabled": false, "deletePrivate": true,
-                "sonarr": {"enabled": false, "blocklistType": "Whitelist", "blocklistPath": null},
-                "radarr": {"enabled": false, "blocklistType": "Whitelist", "blocklistPath": null},
-                "lidarr": {"enabled": false, "blocklistType": "Whitelist", "blocklistPath": "keep"}})),
-            clients: json!({"clients": [{"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true}]}),
-            arr: true,
-            put_status: None,
-            ignore_puts: false,
-        }
-    }
-
-    fn state(&self, route: &str) -> Shared {
-        match route {
-            "queue_cleaner" => self.queue.clone(),
-            "download_cleaner" => self.download.clone(),
-            _ => self.malware.clone(),
-        }
-    }
-
-    async fn mount(&self, server: &MockServer) {
-        for route in SECTIONS {
-            let url = format!("/api/configuration/{route}");
-            Mock::given(method("GET"))
-                .and(path(url.clone()))
-                .respond_with(Get(self.state(route)))
-                .mount(server)
-                .await;
-            let status = self
-                .put_status
-                .filter(|(r, _)| *r == route)
-                .map_or(200, |(_, s)| s);
-            Mock::given(method("PUT"))
-                .and(path(url))
-                .respond_with(Put {
-                    state: self.state(route),
-                    status,
-                    store: !self.ignore_puts,
-                })
-                .mount(server)
-                .await;
-        }
-        Mock::given(method("PUT"))
-            .and(path_regex("^/api/orphaned-files-config/.+$"))
-            .respond_with(OrphanedPut(self.download.clone(), !self.ignore_puts))
-            .mount(server)
-            .await;
-        let saved = ResponseTemplate::new(200).set_body_json(self.clients.clone());
-        Mock::given(method("GET"))
-            .and(path("/api/configuration/download_client"))
-            .respond_with(saved)
-            .mount(server)
-            .await;
-        for kind in ARR_KINDS_FOR_TEST {
-            let instances = if self.arr && kind == "sonarr" {
-                json!([{"name": "Sonarr"}])
-            } else {
-                json!([])
-            };
-            Mock::given(method("GET"))
-                .and(path(format!("/api/configuration/{kind}")))
-                .respond_with(
-                    ResponseTemplate::new(200).set_body_json(json!({"instances": instances})),
-                )
-                .mount(server)
-                .await;
-        }
-    }
-}
-
-const ARR_KINDS_FOR_TEST: [&str; 3] = ["sonarr", "radarr", "lidarr"];
 
 fn list(items: Value) -> Value {
     json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items})
@@ -217,7 +73,7 @@ async fn puts(server: &MockServer) -> Vec<(String, Value)> {
         .await
         .expect("requests")
         .iter()
-        .filter(|r| r.method.as_str() == "PUT")
+        .filter(|r| matches!(r.method.as_str(), "PUT" | "POST"))
         .map(|r| {
             (
                 r.url.path().to_owned(),
@@ -883,4 +739,229 @@ async fn check_reports_a_missing_key_secret_name_and_an_unreadable_secret() {
             .message
             .starts_with("Cannot read the Cleanuparr API key")
     );
+}
+
+// ---- cleanup rules (#971) ----
+
+fn only_rules(extra: Value) -> CleanuparrConfig {
+    let mut value = json!({
+        "queueCleanerEnabled": true,
+        "downloadCleanerEnabled": true,
+        "orphanedFilesEnabled": false,
+        "contentBlockerEnabled": false
+    });
+    value
+        .as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
+    serde_json::from_value(value).expect("config")
+}
+
+fn names_of(list: &super::fake::Shared) -> Vec<String> {
+    list.lock()
+        .expect("lock")
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|r| r["name"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fresh_install_makes_the_default_rules_and_the_failed_import_settings() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig::default();
+
+    run_case(&server, &cfg).await.expect("applied");
+
+    assert_eq!(names_of(&fake.stall), ["operator-stall"]);
+    assert_eq!(names_of(&fake.slow), ["operator-slow"]);
+    let queue = fake.queue.lock().expect("lock").clone();
+    assert_eq!(queue["failedImport"]["maxStrikes"], 12);
+    assert_eq!(queue["downloadingMetadataMaxStrikes"], 12);
+    assert_eq!(queue["enabled"], true);
+    assert_eq!(queue["extra"], json!({"keep": [1]}), "unowned fields stay");
+}
+
+#[tokio::test]
+async fn the_queue_settings_are_written_before_the_queue_cleaner_is_enabled() {
+    let server = MockServer::start().await;
+    Fake::new().mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    run_case(&server, &CleanuparrConfig::default())
+        .await
+        .expect("applied");
+
+    let queue: Vec<Value> = puts(&server)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.ends_with("/queue_cleaner"))
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(queue.len(), 2);
+    assert_eq!(queue[0]["enabled"], false);
+    assert_eq!(queue[0]["failedImport"]["maxStrikes"], 12);
+    assert_eq!(queue[1]["enabled"], true);
+    assert_eq!(
+        queue[1]["failedImport"]["maxStrikes"], 12,
+        "the enable write keeps the settings"
+    );
+}
+
+#[tokio::test]
+async fn a_second_run_with_every_rule_type_writes_nothing() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = only_rules(json!({
+        "downloadCleaner": {
+            "seedingRules": [{"transmissionRef": "transmission", "name": "tv", "categories": ["tv-sonarr"]}],
+            "deadTorrents": [{"transmissionRef": "transmission", "categories": ["tv-sonarr"]}],
+            "unlinked": [{"transmissionRef": "transmission", "categories": ["tv-sonarr"]}]
+        },
+        "arrFailedImportMaxStrikes": {"sonarr": 12, "radarr": 0}
+    }));
+
+    run_case(&server, &cfg).await.expect("first");
+    assert_eq!(names_of(&fake.seeding), ["tv"]);
+    let download = fake.download.lock().expect("lock").clone();
+    assert_eq!(
+        download["clients"][0]["deadTorrentConfig"]["maxStrikes"],
+        24
+    );
+    assert_eq!(
+        download["clients"][0]["unlinkedConfig"]["targetCategory"],
+        "cleanuparr-unlinked"
+    );
+    assert_eq!(fake.strikes.lock().expect("lock")["sonarr"], 12);
+    assert_eq!(fake.strikes.lock().expect("lock")["radarr"], 0);
+    let before = puts(&server).await.len();
+
+    run_case(&server, &cfg).await.expect("second");
+
+    assert_eq!(puts(&server).await.len(), before);
+}
+
+#[tokio::test]
+async fn a_seeding_rule_that_differs_is_updated_in_place() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    *fake.seeding.lock().expect("lock") = json!([{
+        "id": "5a1c0000-0000-0000-0000-000000000001", "name": "tv", "categories": ["tv-sonarr"], "privacyType": "Public",
+        "maxRatio": 1, "minSeedTime": 0, "maxSeedTime": 168, "deleteSourceFiles": true,
+        "priority": 4, "tagsAny": ["keep"]
+    }]);
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = only_rules(json!({"downloadCleaner": {"seedingRules": [
+        {"transmissionRef": "transmission", "name": "tv", "categories": ["tv-sonarr"]}]}}));
+
+    run_case(&server, &cfg).await.expect("applied");
+
+    let rules = fake.seeding.lock().expect("lock").clone();
+    assert_eq!(rules.as_array().expect("array").len(), 1, "no second rule");
+    assert_eq!(rules[0]["maxRatio"], 2.0);
+    assert_eq!(rules[0]["priority"], 4);
+    assert_eq!(rules[0]["tagsAny"], json!(["keep"]));
+}
+
+#[tokio::test]
+async fn an_empty_rule_list_makes_no_queue_rule() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = only_rules(json!({"queueCleaner": {"stallRules": [], "slowRules": []}}));
+
+    run_case(&server, &cfg).await.expect("applied");
+
+    assert!(names_of(&fake.stall).is_empty());
+    assert!(names_of(&fake.slow).is_empty());
+}
+
+#[tokio::test]
+async fn a_turned_off_queue_cleaner_gets_no_rules() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = CleanuparrConfig {
+        queue_cleaner_enabled: false,
+        ..CleanuparrConfig::default()
+    };
+
+    run_case(&server, &cfg).await.expect("applied");
+
+    assert!(names_of(&fake.stall).is_empty());
+    assert!(fake.queue.lock().expect("lock")["failedImport"].is_null());
+}
+
+#[tokio::test]
+async fn a_rule_for_an_unknown_client_needs_configuration_and_writes_nothing_else() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let cfg = only_rules(json!({"downloadCleaner": {"deadTorrents": [
+        {"transmissionRef": "gone", "categories": ["tv"]}]}}));
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert!(result.expect_err("failure").message.contains("gone"));
+    assert!(puts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn no_rule_is_written_while_a_prerequisite_is_missing() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.clients = json!({"clients": []});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "PrerequisiteMissing");
+    assert!(puts(&server).await.is_empty(), "no PUT and no POST");
+}
+
+#[tokio::test]
+async fn a_rejected_rule_write_names_the_rule_and_stops_before_enabling() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.rule_status = 400;
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "ApplyFailed");
+    let message = result.expect_err("failure").message;
+    assert!(message.contains("stallRule/operator-stall"), "{message}");
+    assert!(
+        !plan::is_enabled(&fake.queue.lock().expect("lock")),
+        "enabling did not start"
+    );
+}
+
+#[tokio::test]
+async fn rules_that_do_not_stick_fail_the_readback_and_name_the_rules() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.ignore_puts = true;
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "ReadbackMismatch");
+    let message = result.expect_err("failure").message;
+    assert!(message.contains("stallRule/operator-stall"), "{message}");
+    assert!(message.contains("queueCleaner settings"), "{message}");
 }
