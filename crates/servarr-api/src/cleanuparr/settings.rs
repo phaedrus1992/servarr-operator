@@ -70,21 +70,207 @@ impl CleanuparrClient {
         client_id: &str,
         body: &Value,
     ) -> Result<(), ApiError> {
-        // The id goes into the URL path, so it must not hold a separator or a dot segment.
-        if client_id.is_empty()
-            || client_id.len() > 64
-            || !client_id
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b'-')
-        {
-            return Err(ApiError::OperationFailed {
-                message: "the download client id is not a plain id".into(),
-            });
-        }
+        check_id(client_id)?;
         let url = format!("{}/api/orphaned-files-config/{client_id}", self.base_url);
         downloads::send(self.client.put(url).json(body))
             .await
             .map(drop)
+    }
+}
+
+/// A queue rule list: `stall` or `slow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleKind {
+    Stall,
+    Slow,
+}
+
+impl RuleKind {
+    fn route(self) -> &'static str {
+        match self {
+            Self::Stall => "stall",
+            Self::Slow => "slow",
+        }
+    }
+}
+
+/// An id goes into a URL path, so it must not hold a separator or a dot segment.
+fn check_id(id: &str) -> Result<(), ApiError> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(ApiError::OperationFailed {
+            message: "the id is not a plain id".into(),
+        });
+    }
+    Ok(())
+}
+
+async fn json_get(request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
+    downloads::send(request).await?.bounded_json().await
+}
+
+async fn json_send(request: reqwest::RequestBuilder, body: &Value) -> Result<(), ApiError> {
+    downloads::send(request.json(body)).await.map(drop)
+}
+
+impl CleanuparrClient {
+    /// Read the stall or slow rules as the list that Cleanuparr returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the request fails or the answer is not JSON.
+    pub async fn read_queue_rules(&self, kind: RuleKind) -> Result<Value, ApiError> {
+        json_get(self.client.get(format!(
+            "{}/api/queue-rules/{}",
+            self.base_url,
+            kind.route()
+        )))
+        .await
+    }
+
+    /// Make a stall or slow rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when Cleanuparr rejects the rule.
+    pub async fn create_queue_rule(&self, kind: RuleKind, body: &Value) -> Result<(), ApiError> {
+        json_send(
+            self.client.post(format!(
+                "{}/api/queue-rules/{}",
+                self.base_url,
+                kind.route()
+            )),
+            body,
+        )
+        .await
+    }
+
+    /// Replace a stall or slow rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::OperationFailed`] for an id that is not plain, and another
+    /// [`ApiError`] when Cleanuparr rejects the rule.
+    pub async fn update_queue_rule(
+        &self,
+        kind: RuleKind,
+        id: &str,
+        body: &Value,
+    ) -> Result<(), ApiError> {
+        check_id(id)?;
+        json_send(
+            self.client.put(format!(
+                "{}/api/queue-rules/{}/{id}",
+                self.base_url,
+                kind.route()
+            )),
+            body,
+        )
+        .await
+    }
+
+    /// Read the seeding rules of a download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] for an id that is not plain, or when the request fails.
+    pub async fn read_seeding_rules(&self, client_id: &str) -> Result<Value, ApiError> {
+        check_id(client_id)?;
+        json_get(
+            self.client
+                .get(format!("{}/api/seeding-rules/{client_id}", self.base_url)),
+        )
+        .await
+    }
+
+    /// Make a seeding rule for a download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] for an id that is not plain, or when Cleanuparr rejects the rule.
+    pub async fn create_seeding_rule(&self, client_id: &str, body: &Value) -> Result<(), ApiError> {
+        check_id(client_id)?;
+        json_send(
+            self.client
+                .post(format!("{}/api/seeding-rules/{client_id}", self.base_url)),
+            body,
+        )
+        .await
+    }
+
+    /// Replace a seeding rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] for an id that is not plain, or when Cleanuparr rejects the rule.
+    pub async fn update_seeding_rule(&self, id: &str, body: &Value) -> Result<(), ApiError> {
+        check_id(id)?;
+        json_send(
+            self.client
+                .put(format!("{}/api/seeding-rules/{id}", self.base_url)),
+            body,
+        )
+        .await
+    }
+
+    /// Replace the dead-torrent settings of a download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] for an id that is not plain, or when Cleanuparr rejects the body.
+    pub async fn write_dead_torrent(&self, client_id: &str, body: &Value) -> Result<(), ApiError> {
+        check_id(client_id)?;
+        json_send(
+            self.client.put(format!(
+                "{}/api/dead-torrent-config/{client_id}",
+                self.base_url
+            )),
+            body,
+        )
+        .await
+    }
+
+    /// Replace the unlinked-download settings of a download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] for an id that is not plain, or when Cleanuparr rejects the body.
+    pub async fn write_unlinked(&self, client_id: &str, body: &Value) -> Result<(), ApiError> {
+        check_id(client_id)?;
+        json_send(
+            self.client
+                .put(format!("{}/api/unlinked-config/{client_id}", self.base_url)),
+            body,
+        )
+        .await
+    }
+
+    /// Read the config of an Arr kind, with its failed-import strikes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::OperationFailed`] for a kind that Cleanuparr does not support.
+    pub async fn read_arr_config(&self, kind: &str) -> Result<Value, ApiError> {
+        Self::validate_kind(kind)?;
+        json_get(
+            self.client
+                .get(format!("{}/api/configuration/{kind}", self.base_url)),
+        )
+        .await
+    }
+
+    /// Set the failed-import strikes of an Arr kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::OperationFailed`] for a kind that Cleanuparr does not support.
+    pub async fn write_arr_config(&self, kind: &str, body: &Value) -> Result<(), ApiError> {
+        Self::validate_kind(kind)?;
+        json_send(
+            self.client
+                .put(format!("{}/api/configuration/{kind}", self.base_url)),
+            body,
+        )
+        .await
     }
 }
 

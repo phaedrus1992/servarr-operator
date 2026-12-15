@@ -23,7 +23,7 @@ pub use bootstrap::{
 };
 pub use downloads::DownloadClientSettings;
 pub use saved_client::SavedDownloadClient;
-pub use settings::ConfigSection;
+pub use settings::{ConfigSection, RuleKind};
 
 /// *arr kinds Cleanuparr's `ArrConfigController` accepts as a path segment.
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr", "whisparr"];

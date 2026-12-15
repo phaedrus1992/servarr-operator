@@ -23,7 +23,8 @@ pub mod transmission;
 pub use bazarr::BazarrClient;
 pub use cleanuparr::{
     AuthStatus, CleanuparrBootstrap, CleanuparrClient, ConfigSection, CreateOutcome,
-    DownloadClientSettings, LoginOutcome, SavedDownloadClient, SessionToken, validate_account,
+    DownloadClientSettings, LoginOutcome, RuleKind, SavedDownloadClient, SessionToken,
+    validate_account,
 };
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
