@@ -288,7 +288,7 @@ mod tests {
     }
 
     /// Run `check` against a mock daemon that reports `live`.
-    async fn check_against(live: Value) -> Option<Condition> {
+    async fn check_against(live: Value) -> (Option<Condition>, usize) {
         use servarr_crds::{AppConfig, TransmissionConfig};
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -316,21 +316,29 @@ mod tests {
         });
         let recorder = super::super::tests::make_recorder(&client);
         let obj_ref = kube::Resource::object_ref(&app, &());
-        check(&app, Some(&access), &recorder, &obj_ref, "now").await
+        let found = check(&app, Some(&access), &recorder, &obj_ref, "now").await;
+        let received = server.received_requests().await.unwrap_or_default();
+        let events = received
+            .iter()
+            .filter(|r| r.url.path() == "/apis/events.k8s.io/v1/namespaces/test/events")
+            .count();
+        (found, events)
     }
 
     #[tokio::test]
     async fn a_daemon_with_other_values_gives_a_false_condition() {
-        let found = check_against(json!({ "speed-limit-down": 900 })).await;
+        let (found, events) = check_against(json!({ "speed-limit-down": 900 })).await;
 
         assert_eq!(found.map(|c| c.status), Some("False".to_string()));
+        assert_eq!(events, 1);
     }
 
     #[tokio::test]
     async fn a_daemon_with_the_values_gives_a_true_condition() {
-        let found = check_against(json!({ "speed-limit-down": 100 })).await;
+        let (found, events) = check_against(json!({ "speed-limit-down": 100 })).await;
 
         assert_eq!(found.map(|c| c.status), Some("True".to_string()));
+        assert_eq!(events, 0);
     }
 
     #[tokio::test]
