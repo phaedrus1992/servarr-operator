@@ -37,6 +37,7 @@ use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
 mod backup_pending;
+mod backup_run;
 mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
 mod backup_prune;
@@ -2524,7 +2525,6 @@ async fn maybe_run_backup(
         return app.status.as_ref().and_then(|s| s.backup_status.clone());
     }
 
-    let app_name = servarr_resources::common::service_name(app);
     let base_url = backup_pending::base_url(app, base_url_override)?;
 
     let app_kind = app_type_to_kind(&app.spec.app)?;
@@ -2541,111 +2541,12 @@ async fn maybe_run_backup(
         }
     };
 
-    let app_type = app.spec.app.as_str();
-
-    if backup_time_corrupted {
-        publish_event(
-            recorder,
-            obj_ref,
-            TenantEvent {
-                type_: EventType::Warning,
-                reason: "CorruptedBackupTime",
-                note: TenantSafeMessage::new(
-                    "Failed to parse last_backup_time; backup triggered due to unparseable timestamp",
-                ),
-                action: "Backup",
-            },
-        )
-        .await;
-    }
-
-    publish_event(
-        recorder,
-        obj_ref,
-        TenantEvent {
-            type_: EventType::Normal,
-            reason: "BackupStarted",
-            note: TenantSafeMessage::new("Scheduled backup started"),
-            action: "Backup",
-        },
-    )
-    .await;
-
-    info!(app = %app_name, "creating backup");
-    match api_client.create_backup().await {
-        Ok(made) => {
-            let (result, reason, note, pending_command_id) = match made {
-                servarr_api::BackupRun::Created(backup) => {
-                    info!(app = %app_name, backup_id = backup.id, "backup created");
-                    increment_backup_operations(app_type, "backup", "success");
-                    let note = format!("Backup {} created successfully", backup.id);
-                    ("success", "BackupCompleted", note, None)
-                }
-                // The status keeps the command id. The next reconcile reads the result and
-                // starts no second backup before then.
-                servarr_api::BackupRun::Running(id) => {
-                    warn!(app = %app_name, command_id = id, "backup still runs in the app");
-                    increment_backup_operations(app_type, "backup", "pending");
-                    let note = "The app still runs the backup. The operator reads its result later";
-                    (
-                        "pending: the app still runs the backup",
-                        "BackupPending",
-                        note.into(),
-                        Some(id),
-                    )
-                }
-            };
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Normal,
-                    reason,
-                    note: TenantSafeMessage::new(note),
-                    action: "Backup",
-                },
-            )
-            .await;
-
-            let retention = backup_spec.retention_count;
-            let keep = backup_prune::keep_count(retention, result == "success");
-            backup_prune::prune_backups(&api_client, keep, &app_name, app_type).await;
-
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: Some(chrono_now()),
-                last_backup_result: Some(result.into()),
-                backup_count: backup_pending::stored_count(
-                    &api_client,
-                    retention,
-                    backup_pending::previous_count(app),
-                )
-                .await,
-                pending_command_id,
-            })
-        }
-        Err(e) => {
-            let summary = e.log_summary();
-            warn!(app = %app_name, error = %summary, "backup failed");
-            increment_backup_operations(app_type, "backup", "error");
-            publish_event(
-                recorder,
-                obj_ref,
-                TenantEvent {
-                    type_: EventType::Warning,
-                    reason: "BackupFailed",
-                    note: TenantSafeMessage::new(format!("Backup failed: {summary}")),
-                    action: "Backup",
-                },
-            )
-            .await;
-            Some(servarr_crds::BackupStatus {
-                last_backup_time: last_backup.map(|_| chrono_now()),
-                last_backup_result: Some(format!("error: {summary}")),
-                backup_count: 0,
-                pending_command_id: None,
-            })
-        }
-    }
+    let trigger = backup_run::Trigger {
+        time_corrupted: backup_time_corrupted,
+        had_previous: last_backup.is_some(),
+        retention: backup_spec.retention_count,
+    };
+    Some(backup_run::run(&api_client, app, &trigger, recorder, obj_ref).await)
 }
 
 /// Attempt a backup restore for `app`.
