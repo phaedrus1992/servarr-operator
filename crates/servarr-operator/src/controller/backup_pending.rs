@@ -8,34 +8,52 @@ use tracing::{info, warn};
 use super::{TenantEvent, app_type_to_kind, backup_prune, publish_event};
 use crate::metrics::increment_backup_operations;
 
+/// A backup command stays pending at most this long. A backup of a large library takes
+/// hours at most, so an older command is reported as failed, and scheduled backups go on.
+const PENDING_LIMIT: chrono::Duration = chrono::Duration::hours(6);
+
 /// What a read of a pending backup command gave.
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
-    /// The app still runs the command, or the read failed in a way that can heal.
-    Running,
+    /// The app still runs the command. The text is the cause of a failed read, when there is one.
+    Running(Option<String>),
     Done,
-    /// The command failed, or the app no longer knows it. The text is the log summary.
+    /// The command failed. The text is the log summary.
     Failed(String),
+    /// The app no longer knows the command, so the result cannot be read.
+    Lost,
 }
 
-/// A failed command, a lost command, and a refused key do not heal on a later read.
+/// A failed command and a lost command do not heal on a later read.
 /// Any other failed read leaves the command pending for the next reconcile.
 fn classify(read: Result<bool, ApiError>) -> Settled {
     match read {
         Ok(true) => Settled::Done,
-        Ok(false) => Settled::Running,
-        Err(
-            e @ (ApiError::IncompleteSnapshot(_)
-            | ApiError::ApiResponse {
-                status: 401 | 403 | 404,
-                ..
-            }),
-        ) => Settled::Failed(e.log_summary()),
+        Ok(false) => Settled::Running(None),
+        Err(e @ ApiError::IncompleteSnapshot(_)) => Settled::Failed(e.log_summary()),
+        Err(ApiError::ApiResponse { status: 404, .. }) => Settled::Lost,
         Err(e) => {
             warn!(error = %e.log_summary(), "cannot read the pending backup command");
-            Settled::Running
+            Settled::Running(Some(e.log_summary()))
         }
     }
+}
+
+/// `true` when the request of the pending command is older than [`PENDING_LIMIT`], or its
+/// time cannot be read.
+fn expired(previous: &BackupStatus) -> bool {
+    previous
+        .last_backup_time
+        .as_deref()
+        .and_then(|t| t.parse::<chrono::DateTime<chrono::Utc>>().ok())
+        .is_none_or(|requested| chrono::Utc::now() - requested > PENDING_LIMIT)
+}
+
+/// A pending backup command and what the settle step needs to know about it.
+pub(super) struct Pending<'a> {
+    previous: &'a BackupStatus,
+    id: i64,
+    retention: u32,
 }
 
 /// The status and the command id of a backup that the app still runs.
@@ -79,29 +97,6 @@ pub(super) async fn stored_count(api: &ServarrClient, retention: u32, fallback: 
     }
 }
 
-/// Settle the pending command of `app`. `None` when no command is pending.
-///
-/// With no client, the status stays as it is and says so. A scheduled backup then cannot
-/// start a second backup beside the pending one.
-pub(super) async fn resume(
-    app: &ServarrApp,
-    api_key: &str,
-    base_url_override: Option<&str>,
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-) -> Option<BackupStatus> {
-    let (previous, id) = pending_command(app)?;
-    let Some(api) = client(app, api_key, base_url_override) else {
-        warn!(app = %servarr_resources::common::service_name(app), command_id = id,
-            "cannot build a client to read the pending backup command");
-        return Some(status_with_result(
-            app,
-            "pending: cannot build a client to read the backup command".into(),
-        ));
-    };
-    Some(settle(&api, app, previous, id, recorder, obj_ref).await)
-}
-
 /// The base URL of the app service, or `None` when the app type has no defaults.
 pub(super) fn base_url(app: &ServarrApp, base_url_override: Option<&str>) -> Option<String> {
     let app_name = servarr_resources::common::service_name(app);
@@ -132,6 +127,35 @@ fn client(
     ServarrClient::new(&url, api_key, kind).ok()
 }
 
+/// Settle the pending command of `app`. `None` when no command is pending.
+///
+/// With no client, the status stays as it is and says so. A scheduled backup then cannot
+/// start a second backup beside the pending one.
+pub(super) async fn resume(
+    app: &ServarrApp,
+    api_key: &str,
+    base_url_override: Option<&str>,
+    recorder: &Recorder,
+    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
+) -> Option<BackupStatus> {
+    let (previous, id) = pending_command(app)?;
+    let retention = app.spec.backup.as_ref()?.retention_count;
+    let Some(api) = client(app, api_key, base_url_override) else {
+        warn!(app = %servarr_resources::common::service_name(app), command_id = id,
+            "cannot build a client to read the pending backup command");
+        return Some(status_with_result(
+            app,
+            "pending: cannot build a client to read the backup command".into(),
+        ));
+    };
+    let pending = Pending {
+        previous,
+        id,
+        retention,
+    };
+    Some(settle(&api, app, &pending, recorder, obj_ref).await)
+}
+
 /// Read the pending command once and return the status for this reconcile.
 ///
 /// A command that still runs keeps the status as it is, so no second backup starts.
@@ -139,17 +163,32 @@ fn client(
 async fn settle(
     api: &ServarrClient,
     app: &ServarrApp,
-    previous: &BackupStatus,
-    id: i64,
+    pending: &Pending<'_>,
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
 ) -> BackupStatus {
+    let previous = pending.previous;
+    let outcome = match classify(api.backup_command_done(pending.id).await) {
+        Settled::Running(_) if expired(previous) => {
+            Settled::Failed("the app did not report a result within 6 hours".into())
+        }
+        other => other,
+    };
     let app_type = app.spec.app.as_str();
     let app_name = servarr_resources::common::service_name(app);
-    match classify(api.backup_command_done(id).await) {
-        Settled::Running => previous.clone(),
+    let finish = |result: String| BackupStatus {
+        last_backup_result: Some(result),
+        pending_command_id: None,
+        ..previous.clone()
+    };
+    match outcome {
+        Settled::Running(None) => previous.clone(),
+        Settled::Running(Some(cause)) => BackupStatus {
+            last_backup_result: Some(format!("pending: cannot read the backup command: {cause}")),
+            ..previous.clone()
+        },
         Settled::Done => {
-            info!(app = %app_name, command_id = id, "pending backup completed");
+            info!(app = %app_name, command_id = pending.id, "pending backup completed");
             increment_backup_operations(app_type, "backup", "success");
             let note = "The pending backup completed";
             report(
@@ -160,31 +199,34 @@ async fn settle(
                 note,
             )
             .await;
-            let retention = app.spec.backup.as_ref().map_or(0, |b| b.retention_count);
-            backup_prune::prune_backups(
-                api,
-                backup_prune::keep_count(retention, true),
-                &app_name,
-                app_type,
-            )
-            .await;
+            let keep = backup_prune::keep_count(pending.retention, true);
+            backup_prune::prune_backups(api, keep, &app_name, app_type).await;
             BackupStatus {
-                last_backup_result: Some("success".into()),
-                backup_count: stored_count(api, retention, previous.backup_count).await,
-                pending_command_id: None,
-                ..previous.clone()
+                backup_count: stored_count(api, pending.retention, previous.backup_count).await,
+                ..finish("success".into())
             }
         }
         Settled::Failed(summary) => {
-            warn!(app = %app_name, command_id = id, error = %summary, "pending backup failed");
+            warn!(app = %app_name, command_id = pending.id, error = %summary,
+                "pending backup failed");
             increment_backup_operations(app_type, "backup", "error");
             let note = format!("Backup failed: {summary}");
             report(recorder, obj_ref, EventType::Warning, "BackupFailed", &note).await;
-            BackupStatus {
-                last_backup_result: Some(format!("error: {summary}")),
-                pending_command_id: None,
-                ..previous.clone()
-            }
+            finish(format!("error: {summary}"))
+        }
+        Settled::Lost => {
+            warn!(app = %app_name, command_id = pending.id, "the app lost the backup command");
+            increment_backup_operations(app_type, "backup", "unknown");
+            let note = "The app no longer knows the backup command. Check the backups of the app";
+            report(
+                recorder,
+                obj_ref,
+                EventType::Warning,
+                "BackupResultUnknown",
+                note,
+            )
+            .await;
+            finish("unknown: the app no longer knows the backup command".into())
         }
     }
 }
@@ -224,27 +266,42 @@ mod tests {
     #[test]
     fn a_completed_command_is_done_and_a_running_one_is_not() {
         assert_eq!(classify(Ok(true)), Settled::Done);
-        assert_eq!(classify(Ok(false)), Settled::Running);
+        assert_eq!(classify(Ok(false)), Settled::Running(None));
+    }
+
+    fn response(status: u16) -> ApiError {
+        ApiError::ApiResponse {
+            status,
+            body: String::new(),
+        }
     }
 
     #[test]
-    fn a_failed_or_lost_command_is_a_failure() {
+    fn a_failed_command_is_a_failure_and_a_missing_one_is_lost() {
         let failed = ApiError::IncompleteSnapshot("the backup command failed");
-        let lost = ApiError::ApiResponse {
-            status: 404,
-            body: String::new(),
-        };
         assert!(matches!(classify(Err(failed)), Settled::Failed(_)));
-        assert!(matches!(classify(Err(lost)), Settled::Failed(_)));
+        assert_eq!(classify(Err(response(404))), Settled::Lost);
     }
 
     #[test]
-    fn a_server_error_leaves_the_command_pending() {
-        let busy = ApiError::ApiResponse {
-            status: 503,
-            body: String::new(),
+    fn a_failed_read_leaves_the_command_pending_with_its_cause() {
+        for status in [401, 403, 500, 503] {
+            assert!(
+                matches!(classify(Err(response(status))), Settled::Running(Some(_))),
+                "status {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_older_than_the_limit_is_expired() {
+        let at = |age: chrono::Duration| BackupStatus {
+            last_backup_time: Some((chrono::Utc::now() - age).to_rfc3339()),
+            ..Default::default()
         };
-        assert_eq!(classify(Err(busy)), Settled::Running);
+        assert!(!expired(&at(chrono::Duration::hours(5))));
+        assert!(expired(&at(chrono::Duration::hours(7))));
+        assert!(expired(&BackupStatus::default()));
     }
 
     /// Run one reconcile of a Sonarr app whose status holds a pending backup command 9.
@@ -260,6 +317,7 @@ mod tests {
             })),
             command: command_reply,
             list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+            age: chrono::Duration::minutes(5),
         };
         run_pending(replies, AppType::Sonarr, 3).await
     }
@@ -269,6 +327,8 @@ mod tests {
         secret: wiremock::ResponseTemplate,
         command: wiremock::ResponseTemplate,
         list: wiremock::ResponseTemplate,
+        /// The age of the backup request.
+        age: chrono::Duration,
     }
 
     /// Like `run_with_pending_command`, with the answers of the secret and the list too.
@@ -294,7 +354,7 @@ mod tests {
         app.spec.api_key_secret = Some("sonarr-key".into());
         app.status = Some(servarr_crds::ServarrAppStatus {
             backup_status: Some(CrdBackupStatus {
-                last_backup_time: Some(chrono::Utc::now().to_rfc3339()),
+                last_backup_time: Some((chrono::Utc::now() - replies.age).to_rfc3339()),
                 last_backup_result: Some("pending: the app still runs the backup".into()),
                 backup_count: count,
                 pending_command_id: Some(9),
@@ -381,7 +441,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pending_backup_that_the_app_forgot_is_reported_as_an_error() {
+    async fn a_pending_backup_that_the_app_forgot_is_reported_as_unknown() {
         let (status, _server) =
             run_with_pending_command(wiremock::ResponseTemplate::new(404)).await;
 
@@ -389,9 +449,44 @@ mod tests {
             status
                 .last_backup_result
                 .as_deref()
-                .is_some_and(|r| r.starts_with("error:"))
+                .is_some_and(|r| r.starts_with("unknown:"))
         );
         assert_eq!(status.pending_command_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_command_pending_and_names_the_cause() {
+        let (status, _server) =
+            run_with_pending_command(wiremock::ResponseTemplate::new(503)).await;
+
+        assert_eq!(status.pending_command_id, Some(9));
+        assert!(
+            status
+                .last_backup_result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("pending: cannot read"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_that_runs_longer_than_the_limit_is_reported_as_failed() {
+        let replies = Replies {
+            secret: secret_ok(),
+            command: wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": 9, "status": "started" })),
+            list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+            age: chrono::Duration::hours(7),
+        };
+
+        let (status, _server) = run_pending(replies, AppType::Sonarr, 3).await;
+
+        assert_eq!(status.pending_command_id, None);
+        assert!(
+            status
+                .last_backup_result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("error:") && r.contains("6 hours"))
+        );
     }
 
     fn secret_ok() -> wiremock::ResponseTemplate {
@@ -409,6 +504,7 @@ mod tests {
             command: wiremock::ResponseTemplate::new(200)
                 .set_body_json(json!({ "id": 9, "status": "started" })),
             list: wiremock::ResponseTemplate::new(200).set_body_json(json!([])),
+            age: chrono::Duration::minutes(5),
         };
 
         let (status, server) = run_pending(replies, AppType::Sonarr, 3).await;
@@ -431,6 +527,7 @@ mod tests {
             command: wiremock::ResponseTemplate::new(200)
                 .set_body_json(json!({ "id": 9, "status": "completed" })),
             list: wiremock::ResponseTemplate::new(500),
+            age: chrono::Duration::minutes(5),
         };
 
         let (status, _server) = run_pending(replies, AppType::Radarr, 3).await;

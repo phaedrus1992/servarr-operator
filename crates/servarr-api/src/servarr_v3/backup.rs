@@ -21,6 +21,9 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Deserialize)]
 struct Command {
     id: i64,
+    /// The app names every command. A response with no name is read as a backup.
+    #[serde(default)]
+    name: String,
     #[serde(default)]
     status: String,
 }
@@ -49,7 +52,14 @@ fn command_done(status: &str) -> Result<bool, ApiError> {
         "failed" | "aborted" | "cancelled" | "orphaned" => {
             Err(ApiError::IncompleteSnapshot("the backup command failed"))
         }
-        _ => Ok(false),
+        "queued" | "started" | "" => Ok(false),
+        other => {
+            warn!(
+                status = other,
+                "unknown state of the backup command, read as running"
+            );
+            Ok(false)
+        }
     }
 }
 
@@ -141,6 +151,9 @@ impl ServarrClient {
     pub async fn backup_command_done(&self, id: i64) -> Result<bool, ApiError> {
         let route = format!("{}command/{id}", command_base(self.kind));
         let command: Command = self.http.get(&route).await?;
+        if !command.name.is_empty() && command.name != "Backup" {
+            return Err(ApiError::IncompleteSnapshot("the command is not a backup"));
+        }
         command_done(&command.status)
     }
 }
@@ -298,6 +311,22 @@ mod tests {
 
             assert_eq!(client.backup_command_done(9).await.expect("state"), done);
         }
+    }
+
+    #[tokio::test]
+    async fn a_later_read_of_another_command_is_an_error() {
+        let server = MockServer::start().await;
+        get_once(
+            &server,
+            "/api/v3/command/9",
+            json!({ "id": 9, "name": "RefreshSeries", "status": "completed" }),
+        )
+        .await;
+        let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+
+        let read = client.backup_command_done(9).await;
+
+        assert!(read.is_err_and(|e| e.log_summary().contains("not a backup")));
     }
 
     #[tokio::test]

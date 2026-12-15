@@ -20,7 +20,9 @@ The status keeps the id of the command in `pendingCommandId`.
 The operator starts no second backup while the command runs.
 At each later reconcile it reads the result of the command.
 It then counts `success` or `error` in the backup operations metric, publishes the `BackupCompleted` or `BackupFailed` Event, prunes the old backups, and clears `pendingCommandId`.
-A command that the app no longer knows is an `error`.
+A command that the app no longer knows gives the result `unknown`, a `BackupResultUnknown` Warning Event, and the metric result `unknown`.
+A failed read keeps the command pending, and `lastBackupResult` names the cause.
+A command that is still pending after 6 hours is an `error`, so scheduled backups can go on.
 On the pending run it keeps one backup more than `retentionCount`, because the newest file can be incomplete.
 The backup operations metric counts the pending run once with the result `pending`, and counts the final result again when the operator reads it.
 It lists and prunes backups through the `system/backup` endpoints.
