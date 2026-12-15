@@ -25,9 +25,7 @@ fn read_only_file(volume: &str, path: &str, sub_path: &str) -> VolumeMount {
 
 /// The user keys as the daemon gets them. The health probe calls from the loopback address,
 /// so a whitelist of the user keeps that address.
-pub(crate) fn effective_user_settings(
-    app: &ServarrApp,
-) -> serde_json::Map<String, serde_json::Value> {
+pub fn effective_user_settings(app: &ServarrApp) -> serde_json::Map<String, serde_json::Value> {
     let mut settings = user_settings(app).cloned().unwrap_or_default();
     if let Some(serde_json::Value::String(list)) = settings.get_mut("rpc-whitelist")
         && !list.split(',').any(|entry| entry.trim() == "127.0.0.1")

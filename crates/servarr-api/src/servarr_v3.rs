@@ -8,6 +8,7 @@ mod backup;
 mod history;
 mod queue;
 
+pub use backup::BackupRun;
 pub use history::HistoryRecord;
 
 pub use queue::{QUEUE_STATES, QUEUE_STATUSES, QueueCounts};

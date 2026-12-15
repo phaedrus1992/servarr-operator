@@ -210,6 +210,7 @@ fn servarr_app_status_serde_roundtrip_with_conditions_and_backup() {
             last_backup_time: Some("2025-06-01T03:00:00Z".into()),
             last_backup_result: Some("Success".into()),
             backup_count: 7,
+            pending_command_id: Some(42),
         }),
         health_warning_count: Some(2),
     };

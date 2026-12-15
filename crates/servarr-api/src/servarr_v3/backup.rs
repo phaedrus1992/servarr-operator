@@ -25,25 +25,50 @@ struct Command {
     status: String,
 }
 
+/// The state of a backup request after the wait of one reconcile.
+#[derive(Debug, Clone)]
+pub enum BackupRun {
+    /// The command completed, and this is the new backup.
+    Created(Backup),
+    /// The command did not end in time. The app still runs it under this command id.
+    Running(i64),
+}
+
+/// The command base path. The client base is `api/v3/`, and Lidarr and Prowlarr serve `api/v1/`.
+fn command_base(kind: AppKind) -> &'static str {
+    match kind {
+        AppKind::Sonarr | AppKind::Radarr => "",
+        AppKind::Lidarr | AppKind::Prowlarr => "../v1/",
+    }
+}
+
+/// Map the state text of a command. `true` means completed, `false` means still running.
+fn command_done(status: &str) -> Result<bool, ApiError> {
+    match status {
+        "completed" => Ok(true),
+        "failed" | "aborted" | "cancelled" | "orphaned" => {
+            Err(ApiError::IncompleteSnapshot("the backup command failed"))
+        }
+        _ => Ok(false),
+    }
+}
+
 impl ServarrClient {
     /// Run the `Backup` command, wait for it, and return the new backup.
     ///
-    /// `None` means that the command did not end in time. The app still runs it.
+    /// [`BackupRun::Running`] means that the command did not end in time. The app still runs
+    /// it, and [`ServarrClient::backup_command_done`] reads its result later.
     ///
     /// # Errors
     ///
     /// Returns an [`ApiError`] when the command cannot start, when it fails, or when no new
     /// backup appears after it.
-    pub async fn create_backup(&self) -> Result<Option<Backup>, ApiError> {
+    pub async fn create_backup(&self) -> Result<BackupRun, ApiError> {
         self.create_backup_within(WAIT_LIMIT).await
     }
 
-    async fn create_backup_within(&self, limit: Duration) -> Result<Option<Backup>, ApiError> {
-        // The client base is `api/v3/`, and Lidarr and Prowlarr serve `api/v1/`.
-        let base = match self.kind {
-            AppKind::Sonarr | AppKind::Radarr => "",
-            AppKind::Lidarr | AppKind::Prowlarr => "../v1/",
-        };
+    async fn create_backup_within(&self, limit: Duration) -> Result<BackupRun, ApiError> {
+        let base = command_base(self.kind);
         let known: HashSet<String> = self
             .list_backups()
             .await?
@@ -55,13 +80,13 @@ impl ServarrClient {
             .post(&format!("{base}command"), &json!({ "name": "Backup" }))
             .await?;
         if !self.wait_for_command(base, command.id, limit).await? {
-            return Ok(None);
+            return Ok(BackupRun::Running(command.id));
         }
         self.list_backups()
             .await?
             .into_iter()
             .find(|b| !known.contains(&b.name))
-            .map(Some)
+            .map(BackupRun::Created)
             .ok_or(ApiError::IncompleteSnapshot(
                 "the backup command left no new backup",
             ))
@@ -85,13 +110,12 @@ impl ServarrClient {
         ));
         while let Ok(read) = timeout_at(deadline, self.http.get::<Command>(&route)).await {
             match read {
-                Ok(command) => match command.status.as_str() {
-                    "completed" => return Ok(true),
-                    "failed" | "aborted" | "cancelled" | "orphaned" => {
-                        return Err(ApiError::IncompleteSnapshot("the backup command failed"));
+                Ok(command) => {
+                    if command_done(&command.status)? {
+                        return Ok(true);
                     }
-                    _ => last = Ok(()),
-                },
+                    last = Ok(());
+                }
                 // A lost command or a refused key does not heal within the wait.
                 Err(
                     e @ ApiError::ApiResponse {
@@ -109,6 +133,19 @@ impl ServarrClient {
             }
         }
         last.map(|()| false)
+    }
+
+    /// Read the state of a backup command once. `true` means completed, and `false` means that
+    /// the app still runs it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the command failed, when the app no longer knows it
+    /// (404), or when the read fails.
+    pub async fn backup_command_done(&self, id: i64) -> Result<bool, ApiError> {
+        let route = format!("{}command/{id}", command_base(self.kind));
+        let command: Command = self.http.get(&route).await?;
+        command_done(&command.status)
     }
 }
 
@@ -162,7 +199,10 @@ mod tests {
             .expect("client")
             .create_backup()
             .await
-            .map(|made| made.expect("a finished backup"))
+            .map(|made| match made {
+                BackupRun::Created(backup) => backup,
+                BackupRun::Running(id) => panic!("command {id} still runs"),
+            })
     }
 
     #[tokio::test]
@@ -200,7 +240,7 @@ mod tests {
             .create_backup_within(Duration::from_millis(300))
             .await;
 
-        assert!(made.is_ok_and(|b| b.is_none()));
+        assert!(matches!(made, Ok(BackupRun::Running(9))));
     }
 
     #[tokio::test]
@@ -231,5 +271,44 @@ mod tests {
         let error = create(&server, AppKind::Sonarr).await;
 
         assert!(error.is_err_and(|e| e.log_summary().contains("no new backup")));
+    }
+
+    #[tokio::test]
+    async fn reads_a_later_command_state_once() {
+        for (status, done) in [("started", false), ("queued", false), ("completed", true)] {
+            let server = MockServer::start().await;
+            get_once(
+                &server,
+                "/api/v3/command/9",
+                json!({ "id": 9, "status": status }),
+            )
+            .await;
+            let client = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+
+            assert_eq!(client.backup_command_done(9).await.expect("state"), done);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_read_of_a_failed_or_lost_command_is_an_error() {
+        let failed = MockServer::start().await;
+        get_once(
+            &failed,
+            "/api/v1/command/9",
+            json!({ "id": 9, "status": "failed" }),
+        )
+        .await;
+        let lost = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&lost)
+            .await;
+
+        let lidarr = ServarrClient::new(&failed.uri(), "key", AppKind::Lidarr).expect("client");
+        let sonarr = ServarrClient::new(&lost.uri(), "key", AppKind::Sonarr).expect("client");
+
+        assert!(lidarr.backup_command_done(9).await.is_err());
+        assert!(sonarr.backup_command_done(9).await.is_err());
     }
 }
