@@ -364,3 +364,10 @@ mod properties {
         assert!(validate_account("世世世", "世世世世世世世世").is_ok());
     }
 }
+
+#[test]
+fn the_session_token_debug_names_the_type_and_hides_the_value() {
+    let text = format!("{:?}", SessionToken("secret-token".into()));
+    assert!(text.contains("SessionToken"), "{text}");
+    assert!(text.contains("redacted"), "{text}");
+}

@@ -4,8 +4,7 @@
 
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::Secret;
-use kube::api::{Api, Patch, PatchParams, PostParams};
+use kube::api::{Api, Patch, PatchParams};
 use kube::{Client, ResourceExt};
 use servarr_api::{
     ApiError, CleanuparrBootstrap, CleanuparrClient, CreateOutcome, CrossAppSync, LoginOutcome,
@@ -15,6 +14,10 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 use super::{FIELD_MANAGER, chrono_now, kube_err_public_summary};
 
+mod secret;
+
+use secret::{read_stored, store_key};
+
 /// How long to wait before a retry of a step that failed for a reason that may pass.
 const RETRY_SOON: Duration = Duration::from_secs(15);
 /// How long to wait when the user must act first.
@@ -23,7 +26,6 @@ const RETRY_LATER: Duration = Duration::from_secs(300);
 const COMPLETE_ATTEMPTS: usize = 3;
 /// Any authenticated read works as a check of the API key.
 const KEY_CHECK_KIND: &str = "sonarr";
-const API_KEY_FIELD: &str = "api-key";
 
 /// What the bootstrap step tells the reconcile loop.
 pub(super) struct Outcome {
@@ -50,6 +52,20 @@ impl Outcome {
     }
 }
 
+/// The sync condition while the bootstrap is not finished. `None` when the sync may run.
+pub(super) fn sync_wait_condition(app: &ServarrApp, outcome: &Outcome) -> Option<Condition> {
+    let sync_on = app.spec.cleanuparr_sync.as_ref().is_some_and(|s| s.enabled);
+    if app.spec.app != AppType::Cleanuparr || !sync_on || !outcome.blocks_sync() {
+        return None;
+    }
+    Some(Condition::fail(
+        condition_types::CLEANUPARR_SYNC_READY,
+        "WaitingForBootstrap",
+        TenantSafeMessage::new("The Cleanuparr account bootstrap is not finished"),
+        &chrono_now(),
+    ))
+}
+
 /// A step that stopped the bootstrap, with the reason that the user sees.
 struct Stop {
     reason: &'static str,
@@ -63,14 +79,6 @@ fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop {
         message: TenantSafeMessage::new(message),
         retry,
     }
-}
-
-/// The key Secret as found in the cluster.
-struct Stored {
-    exists: bool,
-    owned: bool,
-    key: Option<String>,
-    resource_version: Option<String>,
 }
 
 struct Account {
@@ -413,98 +421,6 @@ async fn read_account_field(
                 RETRY_LATER,
             )
         })
-}
-
-async fn read_stored(client: &Client, app: &ServarrApp, name: &str) -> Result<Stored, Stop> {
-    let ns = servarr_resources::common::app_namespace(app);
-    let api = Api::<Secret>::namespaced(client.clone(), &ns);
-    match api.get(name).await {
-        Ok(secret) => Ok(stored_from(app, &secret)),
-        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => Ok(Stored {
-            exists: false,
-            owned: false,
-            key: None,
-            resource_version: None,
-        }),
-        Err(e) => Err(stop(
-            "ApiKeySecretUnreadable",
-            &format!(
-                "Cannot read the apiKeySecret Secret: {}",
-                kube_err_public_summary(&e)
-            ),
-            RETRY_SOON,
-        )),
-    }
-}
-
-fn stored_from(app: &ServarrApp, secret: &Secret) -> Stored {
-    let uid = app.uid();
-    let owned = secret
-        .owner_references()
-        .iter()
-        .any(|o| uid.as_deref() == Some(o.uid.as_str()));
-    let key = secret
-        .data
-        .as_ref()
-        .and_then(|data| data.get(API_KEY_FIELD))
-        // A key that is not UTF-8 is a rejected key, not a missing one.
-        .map(|bytes| String::from_utf8_lossy(&bytes.0).into_owned())
-        .filter(|key| !key.trim().is_empty());
-    Stored {
-        exists: true,
-        owned,
-        key,
-        resource_version: secret.resource_version(),
-    }
-}
-
-async fn store_key(
-    client: &Client,
-    app: &ServarrApp,
-    name: &str,
-    stored: &Stored,
-    key: &str,
-) -> Result<(), Stop> {
-    let ns = servarr_resources::common::app_namespace(app);
-    let api = Api::<Secret>::namespaced(client.clone(), &ns);
-    let write = if stored.exists {
-        // The resourceVersion makes the patch fail when another writer changed the Secret.
-        let body = serde_json::json!({
-            "metadata": { "resourceVersion": stored.resource_version },
-            "stringData": { API_KEY_FIELD: key },
-        });
-        api.patch(name, &PatchParams::default(), &Patch::Merge(&body))
-            .await
-            .map(drop)
-    } else {
-        let Some(secret) = servarr_resources::secret::build_api_key(app, key) else {
-            return Err(stop(
-                "ApiKeySecretWriteFailed",
-                "Cannot build the apiKeySecret Secret; the account is intact",
-                RETRY_LATER,
-            ));
-        };
-        api.create(&PostParams::default(), &secret).await.map(drop)
-    };
-    write.map_err(|e| {
-        let reason = if is_conflict(&e) {
-            "ApiKeySecretConflict"
-        } else {
-            "ApiKeySecretWriteFailed"
-        };
-        stop(
-            reason,
-            &format!(
-                "Cannot save the Cleanuparr API key: {}; the account is intact",
-                kube_err_public_summary(&e)
-            ),
-            RETRY_SOON,
-        )
-    })
-}
-
-fn is_conflict(error: &kube::Error) -> bool {
-    matches!(error, kube::Error::Api(status) if status.code == 409)
 }
 
 /// Record the step before the account is made, so a crash leaves a trace in the status.

@@ -1,5 +1,6 @@
 use super::*;
 use k8s_openapi::ByteString;
+use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use serde_json::{Value, json};
 use servarr_crds::{AdminCredentialsSpec, ServarrAppSpec};
@@ -710,4 +711,62 @@ async fn a_failed_bootstrap_says_that_the_route_waits_when_the_gateway_is_on() {
 
     let message = outcome.condition.expect("condition").message;
     assert!(message.contains("Gateway route"), "{message}");
+}
+
+fn blocked() -> Outcome {
+    Outcome {
+        condition: Some(Condition::fail(
+            condition_types::BOOTSTRAP_READY,
+            "X",
+            TenantSafeMessage::new("x"),
+            "now",
+        )),
+        key_ready: false,
+        retry: None,
+    }
+}
+
+fn with_sync(enabled: bool) -> ServarrApp {
+    let mut synced = app();
+    synced.spec.cleanuparr_sync = Some(servarr_crds::CleanuparrSyncSpec {
+        enabled,
+        ..Default::default()
+    });
+    synced
+}
+
+#[test]
+fn the_sync_waits_only_for_an_enabled_sync_of_a_cleanuparr_app_with_an_open_bootstrap() {
+    let wait = sync_wait_condition(&with_sync(true), &blocked()).expect("waits");
+    assert_eq!(wait.condition_type, condition_types::CLEANUPARR_SYNC_READY);
+    assert_eq!(wait.reason, "WaitingForBootstrap");
+    assert_eq!(wait.status, "False");
+
+    assert!(
+        sync_wait_condition(&with_sync(false), &blocked()).is_none(),
+        "sync off"
+    );
+    assert!(
+        sync_wait_condition(&app(), &blocked()).is_none(),
+        "no sync spec"
+    );
+    let ready = Outcome {
+        condition: None,
+        key_ready: true,
+        retry: None,
+    };
+    assert!(
+        sync_wait_condition(&with_sync(true), &ready).is_none(),
+        "key works"
+    );
+    assert!(
+        sync_wait_condition(&with_sync(true), &Outcome::not_requested()).is_none(),
+        "no bootstrap"
+    );
+    let mut other = with_sync(true);
+    other.spec.app = AppType::Sonarr;
+    assert!(
+        sync_wait_condition(&other, &blocked()).is_none(),
+        "another app"
+    );
 }

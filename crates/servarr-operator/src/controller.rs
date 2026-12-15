@@ -1237,16 +1237,10 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         cleanuparr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
 
     // Cleanuparr cross-app sync (only for Cleanuparr-type apps with sync enabled)
-    let cleanuparr_sync_condition = if app.spec.app == AppType::Cleanuparr
-        && app.spec.cleanuparr_sync.as_ref().is_some_and(|s| s.enabled)
-        && cleanuparr_bootstrap.blocks_sync()
+    let cleanuparr_sync_condition = if let Some(wait) =
+        cleanuparr_bootstrap::sync_wait_condition(&app, &cleanuparr_bootstrap)
     {
-        Some(Condition::fail(
-            condition_types::CLEANUPARR_SYNC_READY,
-            "WaitingForBootstrap",
-            TenantSafeMessage::new("The Cleanuparr account bootstrap is not finished"),
-            &chrono_now(),
-        ))
+        Some(wait)
     } else if app.spec.app == AppType::Cleanuparr
         && let Some(ref sync_spec) = app.spec.cleanuparr_sync
         && sync_spec.enabled

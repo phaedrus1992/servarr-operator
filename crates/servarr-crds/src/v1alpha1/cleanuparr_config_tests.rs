@@ -249,3 +249,17 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn the_hour_limits_accept_the_largest_value_and_refuse_one_more() {
+    let max = i32::MAX.unsigned_abs();
+    let mut e = entry(&["/downloads"], "/quarantine");
+    e.min_file_age_hours = max;
+    e.purge_after_hours = Some(max);
+    assert!(with_entry(e.clone()).validate().is_empty());
+    e.min_file_age_hours = max + 1;
+    assert_eq!(with_entry(e.clone()).validate().len(), 1);
+    e.min_file_age_hours = max;
+    e.purge_after_hours = Some(max + 1);
+    assert_eq!(with_entry(e).validate().len(), 1);
+}

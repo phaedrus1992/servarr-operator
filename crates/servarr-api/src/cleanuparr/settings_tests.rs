@@ -117,3 +117,25 @@ async fn a_client_id_with_a_path_part_is_refused_before_any_request() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_client_id_of_64_characters_is_the_longest_that_is_accepted() {
+    let server = MockServer::start().await;
+    let longest = "a".repeat(64);
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/orphaned-files-config/{longest}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(&server)
+        .write_orphaned_files(&longest, &json!({}))
+        .await
+        .expect("64 characters");
+    assert!(
+        client(&server)
+            .write_orphaned_files(&"a".repeat(65), &json!({}))
+            .await
+            .is_err()
+    );
+}
