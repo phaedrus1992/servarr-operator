@@ -67,6 +67,10 @@ cargo llvm-cov --workspace --json --output-path .tmp/coverage.json
 scripts/check-coverage.sh .tmp/coverage.json
 ```
 
+The coverage run also writes `.tmp/lcov.info`. `cargo llvm-cov` cannot write JSON and lcov in
+one command, so CI and the pre-push hook export lcov with `cargo llvm-cov report --lcov`.
+CI uploads both reports as the `coverage-<os>` artifact.
+
 On macOS, `cargo llvm-cov` finds Homebrew's `llvm-profdata`, which is newer than the Rust
 profiler. It then fails with `raw profile version mismatch`. Point it at the toolchain's own
 copy instead:
@@ -85,6 +89,7 @@ The variable names are `LLVM_COV` and `LLVM_PROFDATA`. Setting `PATH` does not w
 - Each floor sits a couple of points below where the file measured when it was written, so a
   refactor that moves a line or two does not fail the build.
 - The script reports files that sit well above their floor. Raise those floors deliberately.
+- A path listed twice in `.coverage-floors` fails the gate, and so does a second `*` line.
 - **Never lower a floor to make CI pass.** Add the missing tests instead.
 - `main.rs` and `telemetry.rs` carry honest low floors. They are process wiring and are hard
   to unit-test. They stay in the report rather than being excluded, because dropping a file

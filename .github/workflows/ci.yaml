@@ -341,6 +341,26 @@ jobs:
           set -euo pipefail
           bash scripts/check-coverage.sh .tmp/coverage.json | tee .tmp/coverage-summary.txt
 
+      # --lcov and --json cannot share one invocation, so this step exports lcov from the
+      # profile data of the run above. It runs after the gates so an export failure cannot
+      # hide a gate result.
+      - name: Export lcov report
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo llvm-cov report --lcov --output-path .tmp/lcov.info
+          test -s .tmp/lcov.info
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ runner.os }}
+          path: |
+            .tmp/coverage.json
+            .tmp/lcov.info
+          if-no-files-found: error
+
       - name: Post coverage summary
         if: always()
         run: |

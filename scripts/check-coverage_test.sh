@@ -44,10 +44,8 @@ make_fixture() {
   done
 
   local joined
-  joined="$(
-    IFS=,
-    echo "${entries[*]}"
-  )"
+  joined="$(printf '%s,' "${entries[@]}")"
+  joined="${joined%,}"
   local total_pct
   total_pct="$(awk -v c="$covered_total" -v n="$count_total" 'BEGIN { printf "%.4f", (c * 100) / n }')"
 
@@ -171,6 +169,14 @@ expect "a floors file with no default entry is rejected" 1 \
 expect "a non-numeric floor is rejected" 1 \
   "$(make_fixture 10 $'* 50\na.rs abc' "a.rs:99")" \
   'non-numeric floor'
+
+expect "a path listed twice in the floors file is rejected" 1 \
+  "$(make_fixture 10 $'* 50\na.rs 60\na.rs 70' "a.rs:99")" \
+  "'a\\.rs' is listed twice"
+
+expect "a default floor listed twice is rejected" 1 \
+  "$(make_fixture 10 $'* 50\n* 60' "a.rs:99")" \
+  "'\\*' is listed twice"
 
 expect "a non-numeric threshold is rejected" 1 \
   "$(make_fixture "not-a-number" $'* 50' "a.rs:99")" \
