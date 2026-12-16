@@ -155,23 +155,23 @@ impl Respond for ArrPut {
 
 /// The state of the fake Cleanuparr, and the faults it injects.
 pub(super) struct Fake {
-    pub queue: Shared,
-    pub download: Shared,
-    pub malware: Shared,
-    pub stall: Shared,
-    pub slow: Shared,
-    pub seeding: Shared,
-    pub strikes: Shared,
-    pub clients: Value,
-    pub arr: bool,
-    pub put_status: Option<(&'static str, u16)>,
+    pub(super) queue: Shared,
+    pub(super) download: Shared,
+    pub(super) malware: Shared,
+    pub(super) stall: Shared,
+    pub(super) slow: Shared,
+    pub(super) seeding: Shared,
+    pub(super) strikes: Shared,
+    pub(super) clients: Value,
+    pub(super) arr: bool,
+    pub(super) put_status: Option<(&'static str, u16)>,
     /// The status of every rule write. 200 means success.
-    pub rule_status: u16,
-    pub ignore_puts: bool,
+    pub(super) rule_status: u16,
+    pub(super) ignore_puts: bool,
 }
 
 impl Fake {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let on = |v: Value| Arc::new(Mutex::new(v));
         Self {
             queue: on(
@@ -199,7 +199,7 @@ impl Fake {
         }
     }
 
-    pub fn state(&self, route: &str) -> Shared {
+    pub(super) fn state(&self, route: &str) -> Shared {
         match route {
             "queue_cleaner" => self.queue.clone(),
             "download_cleaner" => self.download.clone(),
@@ -207,7 +207,7 @@ impl Fake {
         }
     }
 
-    pub async fn mount(&self, server: &MockServer) {
+    pub(super) async fn mount(&self, server: &MockServer) {
         self.mount_sections(server).await;
         self.mount_clients(server).await;
         self.mount_rules(server).await;
