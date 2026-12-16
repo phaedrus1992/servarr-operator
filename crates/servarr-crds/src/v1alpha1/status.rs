@@ -95,6 +95,12 @@ pub mod condition_types {
     pub const MAINTAINERR_SYNC_READY: &str = "MaintainerrSyncReady";
     /// Cross-app sync health for Cleanuparr (True = last sync OK, False = last sync failed).
     pub const CLEANUPARR_SYNC_READY: &str = "CleanuparrSyncReady";
+    /// Cleanuparr account bootstrap (True = the API key in the Secret works, False = it does
+    /// not, with the reason naming the step that stopped, #785).
+    pub const BOOTSTRAP_READY: &str = "BootstrapReady";
+    /// Cleanuparr feature settings (True = applied and read back, False = not applied, with the
+    /// reason naming the step that stopped, #792).
+    pub const CLEANUPARR_CONFIG_READY: &str = "CleanuparrConfigReady";
     /// Cross-app sync health for Houndarr (True = last sync OK, False = last sync failed).
     pub const HOUNDARR_SYNC_READY: &str = "HoundarrSyncReady";
     /// Backup restore result (True = restore succeeded, False = restore failed).

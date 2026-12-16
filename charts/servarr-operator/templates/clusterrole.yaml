@@ -57,6 +57,10 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch", "create", "patch"]
+  # CronJobs: read-only check for the unmanaged download-cleanup job before Cleanuparr cleanup is enabled.
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list"]
   # NetworkPolicies: SSA create/patch
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]

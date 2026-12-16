@@ -29,3 +29,19 @@ First-run routes are unauthenticated. For operator-controlled fresh installs, do
 ## Acceptance and touchpoints
 
 Implement a bootstrap adapter in `servarr-api`, orchestrated before Cleanuparr sync in `controller.rs`; extend status collection and document Secret ownership. Test fresh create, existing valid key, incorrect user-owned key, 409, timeout after create, MFA/OIDC, missing Secret keys, Forbidden output write, crash after completion, ownership collision, and replay. Verify no sync or #792 settings write occurs before a usable key exists. Live pinned-image validation must reach ready without a UI step on the uninterrupted fresh path and retain credentials after restart.
+
+## Implementation notes
+
+The pinned image in `image-defaults.toml` is v2.11.3, not v2.10.11.
+The routes, the request fields, and the response fields in this document are verified against v2.11.3.
+The new account needs a user name of 3 to 50 characters and a password of 8 to 128 characters, and the operator checks both before it sends them.
+
+The operator has no `update` permission on Secrets.
+It changes an operator-owned key Secret with a merge patch that carries the `resourceVersion`, which gives the same precondition.
+
+The status step `BootstrapInProgress` is a status patch that only records the step.
+No later step reads it, because the recovery rule must not trust local progress.
+
+The exposure rules are partly done.
+The Gateway route is held until `BootstrapReady` is `True`, and the Service stays ClusterIP.
+The operator does not make a NetworkPolicy that limits the first-run routes to the operator.

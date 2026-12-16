@@ -190,22 +190,7 @@ pub(super) async fn sync_cleanuparr_apps(
             ))
         })?;
 
-    let cleanuparr_app_name = servarr_resources::common::service_name(cleanuparr);
-    let defaults = servarr_crds::AppDefaults::try_for_app(&cleanuparr.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-    let svc_spec = cleanuparr
-        .spec
-        .service
-        .as_ref()
-        .unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).ok_or_else(|| {
-        TenantSafeMessage::new(
-            "Cleanuparr service spec has no ports; check spec.service or app defaults",
-        )
-    })?;
-    let cleanuparr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{cleanuparr_app_name}.{ns}.svc:{port}"));
+    let cleanuparr_url = super::cleanuparr_bootstrap::service_url(cleanuparr, base_url_override)?;
 
     let cleanuparr_client = servarr_api::CleanuparrClient::new(&cleanuparr_url, &cleanuparr_key)
         .map_err(|e| {
