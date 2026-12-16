@@ -855,3 +855,58 @@ The daemon then cannot read `settings.json`, and it accepts RPC requests without
 The init container does not detect this.
 Check the node with `sudo aa-status | grep transmission`, and remove the profile on the host.
 
+
+## 13. Cleanuparr Bootstrap Does Not Finish
+
+### Symptom
+
+The `BootstrapReady` condition of a `Cleanuparr` app with `adminCredentials` is `False`.
+The sync condition says `WaitingForBootstrap`.
+The Gateway route is not made.
+
+### Diagnosis
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="BootstrapReady")]}'
+```
+
+The `reason` names the step that stopped.
+The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-setup) lists each reason.
+
+### Fix
+
+1. `ApiKeyMismatch`: put the key of Cleanuparr in the `api-key` field of the Secret, or delete the Secret. The operator then makes it again.
+2. `BootstrapRecoveryRequired`: open the Cleanuparr UI and finish the setup. The operator does not claim an account that it did not make.
+3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
+4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
+
+## 14. Cleanuparr Settings Are Not Applied
+
+### Symptom
+
+The `CleanuparrConfigReady` condition of a `Cleanuparr` app with `appConfig.cleanuparr` is `False`.
+A feature is off in the Cleanuparr UI.
+
+### Diagnosis
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="CleanuparrConfigReady")]}'
+```
+
+The `reason` names the step that stopped. The table in [`appConfig` variant `Cleanuparr`](configuration.md#variant-cleanuparr) lists each reason.
+
+### Fix
+
+1. `CompetingCleanupOwner`: suspend the CronJob `download-cleanup`, or turn off `apiHealthCheck.autoRemoveOrphanedTorrents` of the Transmission app. The operator then enables the features.
+2. `PrerequisiteMissing`: register an *arr app and a download client in Cleanuparr. With `cleanuparrSync` on, the operator does this.
+3. `ConfigurationRequired`: set `scanDirectories` and `orphanedDirectory` in the `orphanedFiles` entry. Each scan directory must be under the downloads volume of Cleanuparr.
+4. `ConflictCheckFailed`: upgrade the operator chart. The operator needs `get` and `list` on `cronjobs`.
+5. `ReadbackMismatch`: another writer changed the settings. Do not edit the managed sections in the Cleanuparr UI.
+
+A `ConfigurationRequired` message can also name a `transmissionRef` of a cleanup rule.
+Check that each `transmissionRef` of `seedingRules`, `deadTorrents`, and `unlinked` names a Transmission app that Cleanuparr has as a download client.
+A `ReadbackMismatch` message names each rule that Cleanuparr does not hold, such as `stallRule/operator-stall`.
+The operator never deletes a cleanup rule.
+A rule that you remove from the spec stays in Cleanuparr until you delete it in the UI.
+The operator matches a rule by its name, and the match ignores case.
+Cleanuparr accepts 0 or at least 3 strikes for a rule, and the webhook rejects other values.

@@ -127,7 +127,393 @@ spec:
                   - lidarr
                 - required:
                   - unpackerr
+                - required:
+                  - cleanuparr
                 properties:
+                  cleanuparr:
+                    description: |-
+                      Feature settings that the operator manages inside Cleanuparr (#792).
+
+                      When `appConfig.cleanuparr` is absent, the operator does not write any Cleanuparr setting.
+                      An object that is present, even an empty one, turns on all four features. A field that
+                      is set to `false` always wins.
+                    properties:
+                      arrFailedImportMaxStrikes:
+                        default:
+                          lidarr: null
+                          radarr: null
+                          sonarr: null
+                        description: The failed-import strikes of each Arr kind.
+                        properties:
+                          lidarr:
+                            format: int16
+                            maximum: 32767.0
+                            minimum: -32768.0
+                            nullable: true
+                            type: integer
+                          radarr:
+                            format: int16
+                            maximum: 32767.0
+                            minimum: -32768.0
+                            nullable: true
+                            type: integer
+                          sonarr:
+                            description: -1 uses the global value, 0 turns it off, and else at least 3.
+                            format: int16
+                            maximum: 32767.0
+                            minimum: -32768.0
+                            nullable: true
+                            type: integer
+                        type: object
+                      blocklistUrl:
+                        default: https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist
+                        description: The blocklist of the content blocker. Only the two Cleanuparr lists are allowed.
+                        type: string
+                      contentBlockerEnabled:
+                        default: true
+                        description: Block downloads that hold malware, with the list in `blocklistUrl`.
+                        type: boolean
+                      downloadCleaner:
+                        default:
+                          deadTorrents: []
+                          seedingRules: []
+                          unlinked: []
+                        description: 'What the download cleaner removes: seeded, dead, and unlinked torrents.'
+                        properties:
+                          deadTorrents:
+                            default: []
+                            items:
+                              description: What happens to a torrent that has no seeders.
+                              properties:
+                                categories:
+                                  default: []
+                                  items:
+                                    type: string
+                                  type: array
+                                maxStrikes:
+                                  default: 24
+                                  description: Runs with no seeders before the torrent moves. At least 3.
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                targetCategory:
+                                  default: cleanuparr-dead
+                                  type: string
+                                transmissionRef:
+                                  type: string
+                                useTag:
+                                  default: false
+                                  description: Add a label in place of a category change.
+                                  type: boolean
+                              required:
+                              - transmissionRef
+                              type: object
+                            type: array
+                          seedingRules:
+                            default: []
+                            items:
+                              description: When a seeded torrent of a Transmission client is removed.
+                              properties:
+                                categories:
+                                  default: []
+                                  description: The categories of the *arr apps that the rule covers, such as `tv-sonarr`.
+                                  items:
+                                    type: string
+                                  type: array
+                                deleteSourceFiles:
+                                  default: true
+                                  description: Delete the files with the torrent.
+                                  type: boolean
+                                maxRatio:
+                                  default: 2.0
+                                  description: Remove at this ratio. -1 turns it off.
+                                  format: double
+                                  type: number
+                                maxSeedTimeHours:
+                                  default: 168.0
+                                  description: Remove after this many hours of seeding. -1 turns it off.
+                                  format: double
+                                  type: number
+                                minSeedTimeHours:
+                                  default: 0.0
+                                  description: Seed at least this many hours before the ratio counts.
+                                  format: double
+                                  type: number
+                                name:
+                                  description: The name of the rule. It is unique for the client.
+                                  type: string
+                                privacyType:
+                                  default: Public
+                                  description: Which torrents a rule applies to.
+                                  enum:
+                                  - Public
+                                  - Private
+                                  - Both
+                                  type: string
+                                transmissionRef:
+                                  description: Name of a Transmission ServarrApp in the namespace of Cleanuparr.
+                                  type: string
+                              required:
+                              - name
+                              - transmissionRef
+                              type: object
+                            type: array
+                          unlinked:
+                            default: []
+                            items:
+                              description: What happens to a download that has no hard link in a library.
+                              properties:
+                                categories:
+                                  default: []
+                                  items:
+                                    type: string
+                                  type: array
+                                ignoredRootDirs:
+                                  default: []
+                                  description: Absolute directories that Cleanuparr does not check.
+                                  items:
+                                    type: string
+                                  type: array
+                                targetCategory:
+                                  default: cleanuparr-unlinked
+                                  type: string
+                                transmissionRef:
+                                  type: string
+                                useTag:
+                                  default: false
+                                  type: boolean
+                              required:
+                              - transmissionRef
+                              type: object
+                            type: array
+                        type: object
+                      downloadCleanerEnabled:
+                        default: true
+                        description: Remove finished downloads that the seeding rules release.
+                        type: boolean
+                      orphanedFiles:
+                        default: []
+                        description: The orphaned-files scan of each Transmission download client.
+                        items:
+                          description: The orphaned-files scan of one Transmission download client.
+                          properties:
+                            excludePatterns:
+                              default: []
+                              description: Glob patterns of files that the scan skips.
+                              items:
+                                type: string
+                              type: array
+                            minFileAgeHours:
+                              default: 24
+                              description: A file younger than this many hours is not an orphan.
+                              format: uint32
+                              minimum: 0.0
+                              type: integer
+                            orphanedDirectory:
+                              default: ''
+                              description: Absolute directory that receives the orphaned files. It must not hold a scan directory.
+                              type: string
+                            purgeAfterHours:
+                              description: Delete quarantined files after this many hours. Unset keeps them until you remove them.
+                              format: uint32
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
+                            scanDirectories:
+                              default: []
+                              description: Absolute directories to scan, under a shared downloads mount.
+                              items:
+                                type: string
+                              type: array
+                            transmissionRef:
+                              description: Name of a Transmission ServarrApp in the namespace of Cleanuparr.
+                              type: string
+                          required:
+                          - transmissionRef
+                          type: object
+                        type: array
+                      orphanedFilesEnabled:
+                        default: true
+                        description: Move files that no download claims to a quarantine directory. It needs `orphanedFiles`.
+                        type: boolean
+                      queueCleaner:
+                        default:
+                          downloadingMetadataMaxStrikes: 12
+                          failedImport:
+                            deletePrivate: false
+                            ignorePrivate: true
+                            maxStrikes: 12
+                            patternMode: Exclude
+                            patterns: []
+                            skipIfNotFoundInClient: true
+                          slowRules: null
+                          stallRules: null
+                        description: 'What the queue cleaner removes: failed imports, stalled downloads, and slow downloads.'
+                        properties:
+                          downloadingMetadataMaxStrikes:
+                            default: 12
+                            description: Strikes for a download that waits for its metadata. 0 turns it off; else at least 3.
+                            format: uint16
+                            maximum: 65535.0
+                            minimum: 0.0
+                            type: integer
+                          failedImport:
+                            default:
+                              deletePrivate: false
+                              ignorePrivate: true
+                              maxStrikes: 12
+                              patternMode: Exclude
+                              patterns: []
+                              skipIfNotFoundInClient: true
+                            description: What the queue cleaner does with a download that cannot be imported.
+                            properties:
+                              deletePrivate:
+                                default: false
+                                description: Remove a private torrent from the client too.
+                                type: boolean
+                              ignorePrivate:
+                                default: true
+                                description: Leave private torrents alone.
+                                type: boolean
+                              maxStrikes:
+                                default: 12
+                                description: |-
+                                  Strikes before removal. 0 turns it off; else at least 3.
+                                  At the default, a failed import of a public torrent is removed after about 1 hour,
+                                  unless a pattern protects it (mode `Exclude`).
+                                format: uint16
+                                maximum: 65535.0
+                                minimum: 0.0
+                                type: integer
+                              patternMode:
+                                default: Exclude
+                                description: How the patterns of the failed-import settings select downloads.
+                                enum:
+                                - Exclude
+                                - Include
+                                type: string
+                              patterns:
+                                default: []
+                                description: Status text patterns. Include mode needs at least one.
+                                items:
+                                  type: string
+                                type: array
+                              skipIfNotFoundInClient:
+                                default: true
+                                description: Skip a torrent that is not in a registered download client.
+                                type: boolean
+                            type: object
+                          slowRules:
+                            description: |-
+                              Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
+                              The operator never deletes or turns off a rule that it made before.
+                            items:
+                              description: A rule for a download that is too slow.
+                              properties:
+                                ignoreAboveSize:
+                                  description: A download larger than this is not judged, such as `50 GB`.
+                                  nullable: true
+                                  type: string
+                                maxCompletionPercentage:
+                                  default: 100
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                maxStrikes:
+                                  default: 24
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                maxTimeHours:
+                                  default: 0.0
+                                  description: The total time in hours above which a download is slow. 0 turns it off.
+                                  format: double
+                                  type: number
+                                minCompletionPercentage:
+                                  default: 0
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                minSpeed:
+                                  default: ''
+                                  description: The speed below which a download is slow, such as `100 KB`. Cleanuparr checks the format.
+                                  type: string
+                                name:
+                                  type: string
+                                privacyType:
+                                  default: Public
+                                  description: Which torrents a rule applies to.
+                                  enum:
+                                  - Public
+                                  - Private
+                                  - Both
+                                  type: string
+                                resetStrikesOnProgress:
+                                  default: true
+                                  type: boolean
+                              required:
+                              - name
+                              type: object
+                            nullable: true
+                            type: array
+                          stallRules:
+                            description: |-
+                              Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
+                              The operator never deletes or turns off a rule that it made before.
+                            items:
+                              description: A rule for a download that makes no progress.
+                              properties:
+                                maxCompletionPercentage:
+                                  default: 100
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                maxStrikes:
+                                  default: 24
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                minCompletionPercentage:
+                                  default: 0
+                                  format: uint16
+                                  maximum: 65535.0
+                                  minimum: 0.0
+                                  type: integer
+                                minimumProgress:
+                                  description: The progress that clears the strikes, such as `10 MB`. Cleanuparr checks the format.
+                                  nullable: true
+                                  type: string
+                                name:
+                                  type: string
+                                privacyType:
+                                  default: Public
+                                  description: Which torrents a rule applies to.
+                                  enum:
+                                  - Public
+                                  - Private
+                                  - Both
+                                  type: string
+                                resetStrikesOnProgress:
+                                  default: true
+                                  description: Clear the strikes when the download moves.
+                                  type: boolean
+                              required:
+                              - name
+                              type: object
+                            nullable: true
+                            type: array
+                        type: object
+                      queueCleanerEnabled:
+                        default: true
+                        description: Remove failed, stalled, and slow downloads from the *arr queues.
+                        type: boolean
+                    type: object
                   lidarr:
                     description: Configuration for the Lidarr application.
                     type: object

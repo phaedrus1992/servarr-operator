@@ -12,6 +12,7 @@ pub enum AppConfig {
     Seerr(Box<SeerrConfig>),
     Lidarr(LidarrConfig),
     Unpackerr(UnpackerrConfig),
+    Cleanuparr(super::CleanuparrConfig),
 }
 
 // --- Unpackerr ---

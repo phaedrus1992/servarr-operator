@@ -828,6 +828,142 @@ spec:
         apiKeySecret: radarr-api-key
 ```
 
+#### Variant: `Cleanuparr`
+
+The operator sets the feature settings of Cleanuparr from this config.
+When `appConfig.cleanuparr` is absent, the operator writes no Cleanuparr setting.
+An object that is present turns on all four features, and a field that you set to `false` always wins.
+Write `cleanuparr: {}` to get the defaults.
+
+| Sub-field | Type | Default |
+|---|---|---|
+| `queueCleanerEnabled` | `bool` | `true` |
+| `downloadCleanerEnabled` | `bool` | `true` |
+| `orphanedFilesEnabled` | `bool` | `true` |
+| `contentBlockerEnabled` | `bool` | `true` |
+| `blocklistUrl` | `string` | The strict Cleanuparr list |
+| `orphanedFiles` | `[]CleanuparrOrphanedFiles` | `[]` |
+| `queueCleaner` | `CleanuparrQueueCleaner` | Failed-import and metadata strikes, one stall rule, one slow rule |
+| `downloadCleaner` | `CleanuparrDownloadCleaner` | No rules |
+| `arrFailedImportMaxStrikes` | `CleanuparrArrStrikes` | Unset. Cleanuparr keeps its own value |
+
+`blocklistUrl` accepts only two values:
+
+- `https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist` (strict, the default).
+- `https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist_permissive`.
+
+The admission webhook rejects any other value.
+Cleanuparr fetches this URL from inside the cluster, so a free value would give a tenant a server-side request.
+The upstream lists change over time. They are not a fixed safety guarantee.
+The operator sets the list for Sonarr and Radarr, and does not change Lidarr.
+
+**CleanuparrOrphanedFiles fields:**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `transmissionRef` | `string` | -- | Name of a Transmission app in the namespace of Cleanuparr |
+| `scanDirectories` | `[]string` | -- | Absolute directories to scan. Each must be under a downloads mount of Cleanuparr |
+| `orphanedDirectory` | `string` | -- | Absolute quarantine directory. It must not equal, hold, or sit inside a scan directory |
+| `excludePatterns` | `[]string` | `[]` | Glob patterns that the scan skips |
+| `minFileAgeHours` | `uint32` | `24` | A younger file is not an orphan |
+| `purgeAfterHours` | `uint32` | unset | Delete quarantined files after this time. Unset keeps them |
+
+Cleanuparr keeps the orphaned-files scan for each download client.
+The operator finds the client from `transmissionRef`, with the ids that `cleanuparrSync.downloadClients` saved, or with the name of the client.
+There is no safe path for all installs, so the operator never guesses one.
+When no path is set in the spec or in Cleanuparr, `CleanuparrConfigReady` is `False` with the reason `ConfigurationRequired`, and the scan stays off.
+A scan that is on does not delete files at once, because `purgeAfterHours` is unset by default.
+
+**Cleanup rules:**
+
+Cleanuparr removes a download after a number of strikes.
+Cleanuparr counts one strike for each run of the queue cleaner job.
+At the default schedule of 5 minutes, 12 strikes take about 1 hour and 24 strikes take about 2 hours.
+Cleanuparr accepts 0 (off) or at least 3 strikes for a rule.
+The queue cleaner rules work only while `queueCleanerEnabled` is `true`.
+The download cleaner rules work only while `downloadCleanerEnabled` is `true`.
+
+| Field | Default |
+|---|---|
+| `queueCleaner.failedImport.maxStrikes` | `12` |
+| `queueCleaner.failedImport.patternMode`, `patterns` | `Exclude`, `[]` |
+| `queueCleaner.failedImport.ignorePrivate`, `deletePrivate` | `true`, `false` |
+| `queueCleaner.failedImport.skipIfNotFoundInClient` | `true` |
+| `queueCleaner.downloadingMetadataMaxStrikes` | `12` |
+| `queueCleaner.stallRules` | One rule: `operator-stall`, 24 strikes |
+| `queueCleaner.slowRules` | One rule: `operator-slow`, 24 strikes, `maxTimeHours: 72` |
+| `downloadCleaner.seedingRules[]` | None. Each rule needs `transmissionRef`, `name`, and `categories` |
+| `downloadCleaner.seedingRules[].maxRatio`, `maxSeedTimeHours` | `2.0`, `168` |
+| `downloadCleaner.seedingRules[].deleteSourceFiles` | `true` |
+| `downloadCleaner.deadTorrents[]` | None. Each entry needs `transmissionRef` and `categories` |
+| `downloadCleaner.deadTorrents[].targetCategory`, `maxStrikes` | `cleanuparr-dead`, `24` |
+| `downloadCleaner.unlinked[]` | None. Each entry needs `transmissionRef` and `categories` |
+| `downloadCleaner.unlinked[].targetCategory` | `cleanuparr-unlinked` |
+| `arrFailedImportMaxStrikes.sonarr`, `radarr`, `lidarr` | Unset. Use `-1`, `0`, or at least `3` |
+
+A stall rule or a slow rule has `name`, `maxStrikes`, `privacyType`, `minCompletionPercentage`, `maxCompletionPercentage`, and `resetStrikesOnProgress`.
+A slow rule also has `minSpeed`, `maxTimeHours`, and `ignoreAboveSize`.
+A slow rule needs `minSpeed` or `maxTimeHours`.
+Set `stallRules: []` or `slowRules: []` to make no rule of that kind.
+
+An empty object removes each failed import of a public torrent after about 1 hour.
+In the default mode `Exclude`, a pattern protects a download from removal.
+The operator owns a rule by its name, and the match ignores case.
+A rule in Cleanuparr that has the same name as a rule of the spec is taken over, and the operator replaces its fields.
+`deleteSourceFiles` is `true` by default, so a seeding rule that you copy removes the files of a torrent. Set it to `false` to keep them.
+The operator creates a rule that is missing and updates a rule that differs.
+The operator changes only the fields that this spec names, and keeps the other fields of the rule.
+The operator never deletes a rule, so a rule that you remove from the spec stays in Cleanuparr.
+A seeding rule, a dead-torrent entry, or an unlinked entry that names a Transmission app that Cleanuparr does not know gives `ConfigurationRequired`.
+The operator writes the rules after the prerequisites pass and before it turns a feature on.
+
+The operator reads each section, changes only the fields that it owns, and writes it back.
+It keeps every other field, such as retention, exclusions, and seeding rules.
+It writes the blocklist first and the enable flags last, then reads the sections again.
+Cleanuparr has no revision check, so a change that you make in the UI in the same moment can be lost.
+The sections are managed by the operator.
+
+The operator writes no enable flag until all of these are true:
+
+1. Cleanuparr accepts the API key (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)).
+2. An *arr app is registered in Cleanuparr, for the queue cleaner and the content blocker.
+3. Cleanuparr has an enabled download client.
+4. No other cleanup is active in the namespace: the CronJob `download-cleanup` is suspended or absent, and no Transmission app sets `apiHealthCheck.autoRemoveOrphanedTorrents`.
+
+A flag that you set to `false` is written even when one of these is not true.
+The operator needs `get` and `list` on `cronjobs` for the check, so upgrade the chart with the operator.
+
+The `CleanuparrConfigReady` condition reports the result.
+When it is `True`, the message gives the configured and the effective state of each feature.
+When it is `False`, the reason is one of these:
+
+| Reason | Meaning |
+|---|---|
+| `WaitingForBootstrap` | The Cleanuparr API key does not work yet. |
+| `InvalidConfiguration` | The config breaks a rule of the webhook. |
+| `PrerequisiteMissing` | No *arr app or no download client is available. |
+| `CompetingCleanupOwner` | Another cleanup is active. The message names it. |
+| `ConflictCheckFailed` | The operator cannot read the CronJobs or the apps. |
+| `ConfigurationRequired` | A scan directory is missing, or a client that a scan or a rule names is not found. |
+| `ReadFailed` | Cleanuparr gives no valid answer. |
+| `ApplyFailed` | A write failed. The message names the sections that were written and the sections that failed. |
+| `ReadbackMismatch` | Cleanuparr does not hold the settings or the rules after the write. The message names the rules. |
+
+The operator does not roll back after a partial failure.
+A later reconcile writes only what is still different.
+
+```yaml
+spec:
+  app: Cleanuparr
+  appConfig:
+    cleanuparr:
+      contentBlockerEnabled: true
+      orphanedFiles:
+        - transmissionRef: transmission
+          scanDirectories: [/downloads/complete]
+          orphanedDirectory: /downloads/.orphaned
+```
+
 ---
 
 ### `apiKeySecret`
@@ -873,6 +1009,50 @@ spec:
   adminCredentials:
     secretName: media-admin
 ```
+
+#### Cleanuparr first-run setup
+
+A `Cleanuparr` app with `adminCredentials` and `apiKeySecret` gets its account and its API key from the operator.
+The operator never edits the `adminCredentials` Secret.
+The `username` must have 3 to 50 characters, and the `password` must have 8 to 128 characters.
+
+The operator takes these steps on each reconcile:
+
+1. It reads the `api-key` of the `apiKeySecret` Secret. A key that Cleanuparr accepts ends the process.
+2. It reads the setup state of Cleanuparr. When no account exists, it makes one and closes the setup.
+3. It logs in with the credentials and reads the API key of the account.
+4. It writes the key to the `apiKeySecret` Secret, with the app as owner. The operator does not make a random key for Cleanuparr.
+5. It calls the Cleanuparr API with the new key. The `BootstrapReady` condition becomes `True` after this call works.
+
+A `Secret` that you made yourself is read only.
+When its key is wrong, `BootstrapReady` is `False` with the reason `ApiKeyMismatch`.
+Fix the key, or delete the Secret.
+A `Secret` that the operator made is changed to the key that Cleanuparr gives.
+
+Sync and settings writes wait until `BootstrapReady` is `True`.
+The Gateway route of the app is not made until `BootstrapReady` is `True`.
+An existing route stays in place.
+The first-run setup routes of Cleanuparr need no login.
+The operator does not set a NetworkPolicy for them, so run a fresh install only in a network that you trust.
+
+The reasons of `BootstrapReady` when it is `False`:
+
+| Reason | Meaning |
+|---|---|
+| `BootstrapInProgress` | The operator is making the account. |
+| `ApiKeySecretMissing` | `apiKeySecret` is not set. |
+| `ApiKeyMismatch` | A Secret that the operator does not own holds a rejected key. |
+| `AdminCredentialsUnreadable` | The `username` or `password` of `adminCredentials` cannot be read. |
+| `BootstrapCredentialsInvalid` | The user name or password is outside the Cleanuparr limits. |
+| `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
+| `BootstrapMfaRequired` | The account has a second factor. |
+| `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
+| `BootstrapRateLimited` | Cleanuparr limits the login rate. The operator waits. |
+| `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
+| `BootstrapCompleteFailed` | The account exists but the setup is open. |
+| `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
+| `ApiKeySecretConflict` | Another writer changed the Secret. The operator tries again. |
+| `CleanuparrUnreachable` | Cleanuparr gives no answer. |
 
 ---
 
@@ -1147,7 +1327,7 @@ spec:
 
 **Type:** `CleanuparrSyncSpec` -- **Optional**
 
-Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key -- unlike Bazarr, the operator does not manage this key automatically. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
+Configures Cleanuparr cross-app synchronization. Only applies to `Cleanuparr`-type apps. When enabled, the operator discovers Sonarr, Radarr, and Lidarr instances in the target namespace and registers them in Cleanuparr via its JSON `ArrConfigController` API. Reuses `apiKeySecret` (below) for Cleanuparr's own API key. With `adminCredentials`, the operator makes no random key for Cleanuparr. Set `adminCredentials` and the operator gets the key from Cleanuparr (see [Cleanuparr first-run setup](#cleanuparr-first-run-setup)). Without `adminCredentials`, make the Secret yourself. Registration is idempotent: already-registered instances are skipped on subsequent reconciles. Sync results are reported via the `CleanuparrSyncReady` status condition.
 
 | Sub-field | Type | Default |
 |---|---|---|

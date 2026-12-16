@@ -291,6 +291,9 @@ async fn validate_spec(
     // Rule 10: SSH bastion shell overrides not allowed in restricted modes
     validate_ssh_shell_override(&parsed, &mut errors);
 
+    // Rule 10b: Cleanuparr settings keep to the allowed blocklists and safe directories (#792)
+    validate_cleanuparr_config(&parsed, &mut errors);
+
     // Rule 11: adminCredentials.secretName must be non-empty when set
     validate_admin_credentials(&parsed, &mut errors);
 
@@ -437,6 +440,12 @@ fn validate_ssh_shell_override(spec: &ServarrAppSpec, errors: &mut Vec<String>) 
     }
 }
 
+fn validate_cleanuparr_config(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    if let Some(AppConfig::Cleanuparr(ref config)) = spec.app_config {
+        errors.extend(config.validate());
+    }
+}
+
 fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     if let Some(ref config) = spec.app_config {
         let valid = matches!(
@@ -448,6 +457,7 @@ fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
                 | (AppType::Seerr, AppConfig::Seerr(_))
                 | (AppType::Lidarr, AppConfig::Lidarr(_))
                 | (AppType::Unpackerr, AppConfig::Unpackerr(_))
+                | (AppType::Cleanuparr, AppConfig::Cleanuparr(_))
         );
         if !valid {
             errors.push(format!(
@@ -1224,6 +1234,42 @@ mod tests {
         spec.app_config = Some(AppConfig::Lidarr(LidarrConfig::default()));
         let mut errors = Vec::new();
         validate_app_config_match(&spec, &mut errors);
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn app_config_match_cleanuparr_ok_and_other_apps_rejected() {
+        let mut spec = minimal_spec(AppType::Cleanuparr);
+        spec.app_config = Some(AppConfig::Cleanuparr(
+            servarr_crds::CleanuparrConfig::default(),
+        ));
+        let mut errors = Vec::new();
+        validate_app_config_match(&spec, &mut errors);
+        assert!(errors.is_empty());
+
+        spec.app = AppType::Sonarr;
+        validate_app_config_match(&spec, &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn cleanuparr_config_rejects_an_arbitrary_blocklist_url() {
+        let mut spec = minimal_spec(AppType::Cleanuparr);
+        let config = servarr_crds::CleanuparrConfig {
+            blocklist_url: "https://internal.example/list".into(),
+            ..Default::default()
+        };
+        spec.app_config = Some(AppConfig::Cleanuparr(config));
+        let mut errors = Vec::new();
+        validate_cleanuparr_config(&spec, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("blocklistUrl"));
+
+        spec.app_config = Some(AppConfig::Cleanuparr(
+            servarr_crds::CleanuparrConfig::default(),
+        ));
+        errors.clear();
+        validate_cleanuparr_config(&spec, &mut errors);
         assert!(errors.is_empty());
     }
 
