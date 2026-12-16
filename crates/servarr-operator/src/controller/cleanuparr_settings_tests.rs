@@ -628,7 +628,7 @@ async fn two_clients_with_one_name_are_not_guessed() {
         result
             .expect_err("failure")
             .message
-            .contains("more than one")
+            .contains("no saved Transmission download client with this name")
     );
     assert!(puts(&server).await.is_empty());
 }

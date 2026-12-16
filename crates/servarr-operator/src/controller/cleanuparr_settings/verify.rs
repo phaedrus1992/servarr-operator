@@ -5,7 +5,7 @@ use servarr_crds::CleanuparrConfig;
 
 use std::collections::BTreeMap;
 
-use super::{Failure, Target, failure, plan, read_snapshot, rule_sync};
+use super::{Failure, Target, failure, plan, read_snapshot, rule_sync, rules};
 
 /// Read the settings again and report configured against effective state.
 pub(super) async fn verify(
@@ -77,7 +77,14 @@ pub(super) async fn verify(
         ));
     }
     // The plan that the rules would need now must be empty, or Cleanuparr does not hold them.
-    let state = rule_sync::read_rule_state(api, cfg, ids).await?;
+    let queue_state = rule_sync::read_queue_state(api, cfg).await?;
+    let seeding = rule_sync::read_seeding_state(api, cfg, ids).await?;
+    let state = rules::RuleState {
+        stall: queue_state.stall,
+        slow: queue_state.slow,
+        seeding,
+        arr: queue_state.arr,
+    };
     let gap = rule_sync::gap(cfg, ids, &state, &snap);
     if !gap.is_empty() {
         return Err(failure(
