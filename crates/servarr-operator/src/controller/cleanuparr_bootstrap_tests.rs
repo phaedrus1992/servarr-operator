@@ -811,3 +811,27 @@ async fn each_answer_to_the_create_request_gets_its_own_class() {
         CreateAnswer::NotSent(_)
     ));
 }
+
+#[tokio::test]
+async fn a_request_that_failed_after_the_connect_is_not_a_not_sent_answer() {
+    // The listener accepts the connection and drops it, so the request may have been received.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        loop {
+            drop(listener.accept().await);
+        }
+    });
+    let error = CleanuparrBootstrap::new(&url)
+        .expect("client")
+        .create_account("operator", "hunter2hunter2")
+        .await
+        .expect_err("dropped");
+    assert!(matches!(&error, ApiError::Request(e) if !e.is_connect()));
+    assert!(matches!(
+        classify_create(Err(error)),
+        CreateAnswer::Unknown(_)
+    ));
+}

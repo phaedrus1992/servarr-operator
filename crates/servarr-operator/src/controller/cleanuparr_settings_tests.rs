@@ -965,3 +965,37 @@ async fn rules_that_do_not_stick_fail_the_readback_and_name_the_rules() {
     assert!(message.contains("stallRule/operator-stall"), "{message}");
     assert!(message.contains("queueCleaner settings"), "{message}");
 }
+
+fn saved(id: &str, name: &str) -> servarr_api::SavedDownloadClient {
+    serde_json::from_value(json!({
+        "id": id, "name": name, "typeName": "Transmission", "enabled": true
+    }))
+    .expect("saved client")
+}
+
+#[test]
+fn a_client_is_found_by_its_saved_id_and_the_name_is_the_fallback() {
+    let ids = std::collections::BTreeMap::from([("alias".to_owned(), "id-1".to_owned())]);
+    let clients = [saved("id-1", "first"), saved("id-2", "second")];
+    let by_id = super::rule_sync::find_client(&ids, &clients, "alias").expect("lookup");
+    assert_eq!(by_id.as_deref(), Some("id-1"));
+    let by_name = super::rule_sync::find_client(&ids, &clients, "second").expect("lookup");
+    assert_eq!(by_name.as_deref(), Some("id-2"));
+    let stale = std::collections::BTreeMap::from([("alias".to_owned(), "gone".to_owned())]);
+    let none = super::rule_sync::find_client(&stale, &clients, "alias").expect("lookup");
+    assert_eq!(none, None, "a saved id that Cleanuparr lost is not a match");
+}
+
+#[tokio::test]
+async fn a_rule_list_that_is_not_a_list_stops_the_run_before_any_write() {
+    let server = MockServer::start().await;
+    let fake = Fake::new();
+    *fake.stall.lock().expect("lock") = json!({"rules": []});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "ReadFailed");
+    assert!(puts(&server).await.is_empty(), "no copy of a rule is made");
+}

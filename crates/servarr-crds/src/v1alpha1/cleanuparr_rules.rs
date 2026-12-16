@@ -509,7 +509,6 @@ impl CleanuparrArrStrikes {
 /// `None` when the strikes are valid. Zero is valid only when `zero_ok`.
 fn strikes_problem(strikes: u16, zero_ok: bool) -> Option<&'static str> {
     match (strikes, zero_ok) {
-        (0, true) => None,
         (1 | 2, true) => Some("must be 0 or at least 3"),
         (0..=2, false) => Some("must be at least 3"),
         _ => None,

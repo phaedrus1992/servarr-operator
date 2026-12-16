@@ -334,3 +334,149 @@ fn too_many_ignored_root_dirs_are_refused() {
             .any(|e| e.contains("ignoredRootDirs holds at most"))
     );
 }
+
+fn has(errors: &[String], needle: &str) -> bool {
+    errors.iter().any(|e| e.contains(needle))
+}
+
+fn named_rules(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
+        .map(|i| json!({"name": format!("r{i}")}))
+        .collect()
+}
+
+#[test]
+fn the_rule_count_limit_is_50_for_each_kind() {
+    let ok = queue(json!({"stallRules": named_rules(50), "slowRules": named_rules(50)}));
+    assert!(!has(&problems(&ok), "at most"), "{:?}", problems(&ok));
+    for (stall, slow) in [(51, 1), (1, 51)] {
+        let q = queue(json!({"stallRules": named_rules(stall), "slowRules": named_rules(slow)}));
+        assert!(has(&problems(&q), "at most"), "{stall} {slow}");
+    }
+}
+
+#[test]
+fn a_pattern_count_and_length_have_limits() {
+    let q = |patterns: Vec<String>| {
+        queue(json!({"failedImport": {"patternMode": "Include", "patterns": patterns}}))
+    };
+    let many = |n: usize| (0..n).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    assert!(problems(&q(many(50))).is_empty());
+    assert!(has(&problems(&q(many(51))), "patterns holds at most"));
+    assert!(problems(&q(vec!["a".repeat(100)])).is_empty());
+    assert!(has(&problems(&q(vec!["a".repeat(101)])), "too long"));
+    assert!(has(&problems(&q(vec![" ".into()])), "empty"));
+}
+
+#[test]
+fn the_limits_of_a_rule_name_and_the_completion_percentages_are_exact() {
+    let rule = |name: String, min: u16, max: u16| {
+        queue(
+            json!({"stallRules": [{"name": name, "minCompletionPercentage": min,
+            "maxCompletionPercentage": max}]}),
+        )
+    };
+    assert!(problems(&rule("n".repeat(100), 100, 100)).is_empty());
+    assert!(has(&problems(&rule("n".repeat(101), 0, 100)), "name"));
+    assert!(has(&problems(&rule("n".into(), 101, 100)), "percentages"));
+    assert!(has(&problems(&rule("n".into(), 0, 101)), "percentages"));
+    assert!(has(&problems(&rule("n".into(), 0, 0)), "percentages"));
+    assert!(has(&problems(&rule("n".into(), 60, 50)), "percentages"));
+}
+
+#[test]
+fn the_text_of_a_size_or_speed_may_hold_32_characters() {
+    let slow = |speed: String| queue(json!({"slowRules": [{"name": "s", "minSpeed": speed}]}));
+    assert!(problems(&slow("1".repeat(32))).is_empty());
+    assert!(has(&problems(&slow("1".repeat(33))), "minSpeed"));
+}
+
+#[test]
+fn the_limits_of_categories_and_targets_are_exact() {
+    let dead = |categories: Vec<String>, target: String| {
+        download(
+            json!({"deadTorrents": [{"transmissionRef": "t", "categories": categories,
+            "targetCategory": target}]}),
+        )
+    };
+    let cats = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+    assert!(dead(cats(50), "x".into()).validate("d").is_empty());
+    assert!(has(
+        &dead(cats(51), "x".into()).validate("d"),
+        "categories needs"
+    ));
+    assert!(
+        dead(vec!["c".repeat(100)], "x".into())
+            .validate("d")
+            .is_empty()
+    );
+    assert!(has(
+        &dead(vec!["c".repeat(101)], "x".into()).validate("d"),
+        "category"
+    ));
+    assert!(dead(cats(1), "t".repeat(100)).validate("d").is_empty());
+    assert!(has(
+        &dead(cats(1), "t".repeat(101)).validate("d"),
+        "targetCategory must hold"
+    ));
+}
+
+#[test]
+fn the_limits_of_a_root_dir_and_a_seeding_rule_are_exact() {
+    let unlinked = |dir: String| {
+        download(
+            json!({"unlinked": [{"transmissionRef": "t", "categories": ["a"],
+            "ignoredRootDirs": [dir]}]}),
+        )
+    };
+    let dir = |len: usize| format!("/{}", "d".repeat(len - 1));
+    assert!(unlinked(dir(4096)).validate("d").is_empty());
+    assert!(has(&unlinked(dir(4097)).validate("d"), "ignoredRootDirs"));
+    let dirs: Vec<String> = (0..50).map(|i| format!("/d{i}")).collect();
+    let fifty = download(
+        json!({"unlinked": [{"transmissionRef": "t", "categories": ["a"],
+        "ignoredRootDirs": dirs}]}),
+    );
+    assert!(fifty.validate("d").is_empty());
+
+    let rule = |extra: serde_json::Value| {
+        let mut r = json!({"transmissionRef": "t", "name": "n", "categories": ["a"]});
+        r.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        download(json!({"seedingRules": [r]})).validate("d")
+    };
+    assert!(rule(json!({"name": "n".repeat(100)})).is_empty());
+    assert!(has(&rule(json!({"name": "n".repeat(101)})), "name"));
+    assert!(has(
+        &rule(json!({"minSeedTimeHours": -1})),
+        "minSeedTimeHours is 0 or more"
+    ));
+    assert!(rule(json!({"maxRatio": 0, "maxSeedTimeHours": -1})).is_empty());
+    assert!(rule(json!({"maxRatio": -1, "maxSeedTimeHours": 0})).is_empty());
+    assert!(has(
+        &rule(json!({"maxRatio": -1, "maxSeedTimeHours": -1})),
+        "needs maxRatio"
+    ));
+    assert!(rule(json!({"minSeedTimeHours": 5, "maxSeedTimeHours": 5})).is_empty());
+    assert!(has(
+        &rule(json!({"minSeedTimeHours": 6, "maxSeedTimeHours": 5})),
+        "must not exceed"
+    ));
+}
+
+#[test]
+fn each_seeding_number_below_its_limit_is_refused_on_its_own() {
+    for extra in [
+        json!({"maxRatio": -2}),
+        json!({"maxSeedTimeHours": -2}),
+        json!({"minSeedTimeHours": -0.5}),
+    ] {
+        let mut rule = json!({"transmissionRef": "t", "name": "n", "categories": ["a"]});
+        rule.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        let errors = download(json!({"seedingRules": [rule]})).validate("d");
+        assert!(has(&errors, "-1 or more"), "{extra}: {errors:?}");
+    }
+}

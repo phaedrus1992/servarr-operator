@@ -59,7 +59,7 @@ pub(super) async fn resolve_refs(
 
 /// The id of the saved Transmission client that a reference names. Two clients with one name
 /// are an error, because a write to the wrong one changes what Cleanuparr deletes.
-fn find_client(
+pub(super) fn find_client(
     ids: &BTreeMap<String, String>,
     saved: &[SavedDownloadClient],
     name: &str,
