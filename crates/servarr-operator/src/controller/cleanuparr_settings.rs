@@ -208,14 +208,21 @@ async fn reconcile(
 struct Report {
     done: Vec<String>,
     failed: Vec<String>,
+    first_error: Option<String>,
 }
 
 impl Report {
     fn describe(&self) -> String {
+        let cause = self
+            .first_error
+            .as_ref()
+            .map(|e| format!("; cause: {e}"))
+            .unwrap_or_default();
         format!(
-            "written: [{}]; failed: [{}]; see the operator log for the cause",
+            "written: [{}]; failed: [{}]{}",
             self.done.join(", "),
-            self.failed.join(", ")
+            self.failed.join(", "),
+            cause
         )
     }
 }
@@ -230,8 +237,12 @@ async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, report: &mut Rep
         match result {
             Ok(()) => report.done.push(write.name),
             Err(e) => {
-                tracing::warn!(section = %write.name, error = %e.log_summary(),
+                let summary = e.log_summary();
+                tracing::warn!(section = %write.name, error = %summary,
                     "Cleanuparr rejected a settings write");
+                if report.first_error.is_none() {
+                    report.first_error = Some(summary);
+                }
                 report.failed.push(write.name);
             }
         }
