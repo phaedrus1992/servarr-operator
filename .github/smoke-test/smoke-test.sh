@@ -266,7 +266,7 @@ check_sonarr_auth() {
     if [[ "$login_status" != "200" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-sonarr: FAIL (expected /login to return 200, got ${login_status}" \
-             "— first-run setup wizard may still be active)"
+            "— first-run setup wizard may still be active)"
         return 1
       fi
       sleep 10
@@ -327,7 +327,7 @@ fi
 # runs during container startup. ---
 session_id_from() {
   awk 'BEGIN { IGNORECASE = 1 }
-       /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
+      /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
 # Dump what the pod actually has, so a wrong-answer run is diagnosable from CI alone.
@@ -403,8 +403,8 @@ check_transmission_auth() {
 
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
-           "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
-           "curl exits ${no_auth_rc} and ${with_auth_rc})"
+          "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
+          "curl exits ${no_auth_rc} and ${with_auth_rc})"
       dump_transmission_context
       return 1
     fi
