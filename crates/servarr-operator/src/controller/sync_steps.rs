@@ -1,0 +1,638 @@
+//! Cross-app sync steps extracted from `reconcile` (#977).
+//!
+//! Each function checks whether the app type and sync spec match, runs the
+//! sync, and converts the result into a status condition. Returns `None` when
+//! the sync does not apply.
+
+use kube::runtime::events::Recorder;
+use kube::{Client, ResourceExt};
+use servarr_api::TenantSafeMessage;
+use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
+
+use super::cleanuparr_bootstrap;
+use super::cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
+use super::prowlarr_sync::sync_prowlarr_apps;
+use super::seerr_sync::sync_seerr_servers;
+use super::{
+    ConditionSpec, chrono_now, result_to_condition, sync_bazarr_apps, sync_maintainerr_servers,
+    sync_subgen_jellyfin,
+};
+
+/// Run the Prowlarr cross-app sync when the app is a Prowlarr with sync enabled.
+pub(super) async fn maybe_sync_prowlarr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    recorder: &Recorder,
+    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Prowlarr {
+        return None;
+    }
+    let sync_spec = app.spec.prowlarr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result =
+        sync_prowlarr_apps(client, app, target_ns, recorder, obj_ref, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::PROWLARR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Sonarr, Radarr, and Lidarr synced from Prowlarr"),
+            fail_reason: "SyncFailed",
+            fail_log: "Prowlarr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Seerr cross-app sync when the app is a Seerr with sync enabled.
+pub(super) async fn maybe_sync_seerr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    recorder: &Recorder,
+    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Seerr {
+        return None;
+    }
+    let sync_spec = app.spec.seerr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result =
+        sync_seerr_servers(client, app, target_ns, recorder, obj_ref, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::SEERR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Sonarr and Radarr servers synced into Seerr"),
+            fail_reason: "SyncFailed",
+            fail_log: "Seerr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Bazarr cross-app sync when the app is a Bazarr with sync enabled.
+pub(super) async fn maybe_sync_bazarr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Bazarr {
+        return None;
+    }
+    let sync_spec = app.spec.bazarr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result = sync_bazarr_apps(client, app, target_ns, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::BAZARR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Sonarr and Radarr configured in Bazarr"),
+            fail_reason: "SyncFailed",
+            fail_log: "Bazarr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Subgen-Jellyfin sync when the app is a Subgen with sync enabled.
+pub(super) async fn maybe_sync_subgen(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Subgen {
+        return None;
+    }
+    let sync_spec = app.spec.subgen_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result = sync_subgen_jellyfin(client, app, target_ns, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::SUBGEN_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Jellyfin env vars injected into Subgen Deployment"),
+            fail_reason: "SyncFailed",
+            fail_log: "Subgen Jellyfin sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Maintainerr cross-app sync when the app is a Maintainerr with sync enabled.
+pub(super) async fn maybe_sync_maintainerr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Maintainerr {
+        return None;
+    }
+    let sync_spec = app.spec.maintainerr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result = sync_maintainerr_servers(client, app, target_ns, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::MAINTAINERR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new(
+                "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr",
+            ),
+            fail_reason: "SyncFailed",
+            fail_log: "Maintainerr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Cleanuparr cross-app sync when the app is a Cleanuparr with sync enabled.
+/// The bootstrap wait condition takes precedence: sync does not run until the
+/// first-run account setup finishes (#785).
+pub(super) async fn maybe_sync_cleanuparr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    bootstrap: &cleanuparr_bootstrap::Outcome,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if let Some(wait) = cleanuparr_bootstrap::sync_wait_condition(app, bootstrap) {
+        return Some(wait);
+    }
+    if app.spec.app != AppType::Cleanuparr {
+        return None;
+    }
+    let sync_spec = app.spec.cleanuparr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result = sync_cleanuparr_apps(client, app, target_ns, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::CLEANUPARR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Cleanuparr sync complete"),
+            fail_reason: "SyncFailed",
+            fail_log: "Cleanuparr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+/// Run the Houndarr cross-app sync when the app is a Houndarr with sync enabled.
+pub(super) async fn maybe_sync_houndarr(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+    base_url_override: Option<&str>,
+) -> Option<Condition> {
+    if app.spec.app != AppType::Houndarr {
+        return None;
+    }
+    let sync_spec = app.spec.houndarr_sync.as_ref()?;
+    if !sync_spec.enabled {
+        return None;
+    }
+    let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    let now = chrono_now();
+    let result = sync_houndarr_apps(client, app, target_ns, base_url_override).await;
+    Some(result_to_condition(
+        result,
+        ConditionSpec {
+            condition_type: condition_types::HOUNDARR_SYNC_READY,
+            ok_reason: "SyncComplete",
+            ok_message: TenantSafeMessage::new("Sonarr and Radarr synced into Houndarr"),
+            fail_reason: "SyncFailed",
+            fail_log: "Houndarr sync failed",
+        },
+        &app.name_any(),
+        &now,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutils::build_mock_client;
+    use kube::runtime::events::Recorder;
+    use servarr_crds::v1alpha1::{
+        BazarrSyncSpec, CleanuparrSyncSpec, HoundarrSyncSpec, MaintainerrSyncSpec,
+        ProwlarrSyncSpec, SeerrSyncSpec, SubgenSyncSpec,
+    };
+
+    fn dummy_obj_ref() -> k8s_openapi::api::core::v1::ObjectReference {
+        k8s_openapi::api::core::v1::ObjectReference {
+            api_version: Some("servarr.raccoonfink.com/v1alpha1".into()),
+            kind: Some("ServarrApp".into()),
+            name: Some("test-app".into()),
+            namespace: Some("test".into()),
+            uid: Some("test-uid".into()),
+            ..Default::default()
+        }
+    }
+
+    fn no_bootstrap() -> cleanuparr_bootstrap::Outcome {
+        cleanuparr_bootstrap::Outcome {
+            condition: None,
+            key_ready: false,
+            retry: None,
+        }
+    }
+
+    // ---- Prowlarr sync (#977) ----
+
+    #[tokio::test]
+    async fn prowlarr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.prowlarr_sync = Some(ProwlarrSyncSpec::default());
+        let result = maybe_sync_prowlarr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn prowlarr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Prowlarr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_prowlarr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn prowlarr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Prowlarr,
+                ..Default::default()
+            },
+        );
+        app.spec.prowlarr_sync = Some(ProwlarrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_prowlarr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Seerr sync (#977) ----
+
+    #[tokio::test]
+    async fn seerr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.seerr_sync = Some(SeerrSyncSpec::default());
+        let result = maybe_sync_seerr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn seerr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Seerr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_seerr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn seerr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Seerr,
+                ..Default::default()
+            },
+        );
+        app.spec.seerr_sync = Some(SeerrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_seerr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Bazarr sync (#977) ----
+
+    #[tokio::test]
+    async fn bazarr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.bazarr_sync = Some(BazarrSyncSpec::default());
+        let result = maybe_sync_bazarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn bazarr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Bazarr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_bazarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn bazarr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Bazarr,
+                ..Default::default()
+            },
+        );
+        app.spec.bazarr_sync = Some(BazarrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_bazarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Subgen sync (#977) ----
+
+    #[tokio::test]
+    async fn subgen_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.subgen_sync = Some(SubgenSyncSpec::default());
+        let result = maybe_sync_subgen(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn subgen_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Subgen,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_subgen(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn subgen_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Subgen,
+                ..Default::default()
+            },
+        );
+        app.spec.subgen_sync = Some(SubgenSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_subgen(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Maintainerr sync (#977) ----
+
+    #[tokio::test]
+    async fn maintainerr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.maintainerr_sync = Some(MaintainerrSyncSpec::default());
+        let result = maybe_sync_maintainerr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn maintainerr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Maintainerr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_maintainerr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn maintainerr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Maintainerr,
+                ..Default::default()
+            },
+        );
+        app.spec.maintainerr_sync = Some(MaintainerrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_maintainerr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Cleanuparr sync (#977) ----
+
+    #[tokio::test]
+    async fn cleanuparr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let bootstrap = no_bootstrap();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.cleanuparr_sync = Some(CleanuparrSyncSpec::default());
+        let result = maybe_sync_cleanuparr(&client, &app, "test", &bootstrap, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn cleanuparr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let bootstrap = no_bootstrap();
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Cleanuparr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_cleanuparr(&client, &app, "test", &bootstrap, None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn cleanuparr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let bootstrap = no_bootstrap();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Cleanuparr,
+                ..Default::default()
+            },
+        );
+        app.spec.cleanuparr_sync = Some(CleanuparrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_cleanuparr(&client, &app, "test", &bootstrap, None).await;
+        assert!(result.is_none());
+    }
+
+    // ---- Houndarr sync (#977) ----
+
+    #[tokio::test]
+    async fn houndarr_sync_returns_none_for_wrong_app_type() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        );
+        app.spec.houndarr_sync = Some(HoundarrSyncSpec::default());
+        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_returns_none_when_spec_missing() {
+        let client = build_mock_client("http://localhost:1").await;
+        let app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Houndarr,
+                ..Default::default()
+            },
+        );
+        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_returns_none_when_disabled() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Houndarr,
+                ..Default::default()
+            },
+        );
+        app.spec.houndarr_sync = Some(HoundarrSyncSpec {
+            enabled: false,
+            ..Default::default()
+        });
+        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        assert!(result.is_none());
+    }
+}
