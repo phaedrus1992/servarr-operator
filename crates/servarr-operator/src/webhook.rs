@@ -841,6 +841,7 @@ fn is_valid_allowed_path(path: &str) -> bool {
         && !path
             .chars()
             .any(|c| matches!(c, '"' | '\\' | '$' | '`') || c.is_whitespace())
+        && !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 fn is_valid_shell_path(shell: &str) -> bool {
@@ -2472,6 +2473,23 @@ mod tests {
         let mut errors = Vec::new();
         validate_ssh_bastion_inputs(&spec, &mut errors);
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn ssh_bastion_inputs_path_dot_segment() {
+        let spec = ssh_bastion_spec_with_user("alice", vec!["/data/../etc".into()]);
+        let mut errors = Vec::new();
+        validate_ssh_bastion_inputs(&spec, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("allowedPaths"));
+    }
+
+    #[test]
+    fn ssh_bastion_inputs_path_clean() {
+        let spec = ssh_bastion_spec_with_user("alice", vec!["/data/media".into()]);
+        let mut errors = Vec::new();
+        validate_ssh_bastion_inputs(&spec, &mut errors);
+        assert_eq!(errors.len(), 0);
     }
 
     // ── user.shell validation ──
