@@ -1,0 +1,63 @@
+# Shared coverage job for ci.yaml and _ci.yaml (#968). One copy of the steps:
+# run the suite under cargo-llvm-cov, enforce the gates, export lcov, upload.
+# Callers keep their own checkout, Rust cache, and clippy steps around this one.
+name: coverage
+description: Run tests with coverage, enforce the coverage gates, and upload the reports.
+
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-llvm-cov
+      uses: taiki-e/install-action@fcf5432d9f50d67e37ee6e29bdb7a224ff67b4a7 # v2.86.8
+      with:
+        tool: cargo-llvm-cov
+
+    - name: Check the coverage gate script
+      shell: bash
+      run: bash scripts/check-coverage_test.sh
+
+    - name: Run tests with coverage
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p .tmp
+        cargo llvm-cov --workspace --json --output-path .tmp/coverage.json
+
+    # `cargo llvm-cov` skips doctests unless it is given the unstable --doctests
+    # flag, and the coverage run above is the only other test command here.
+    # Without this step the compile_fail doctests that guard TenantSafeMessage
+    # never run in CI. (#744)
+    - name: Run doctests
+      shell: bash
+      run: cargo test --doc --workspace
+
+    # pipefail is required, not decorative: without it the tee masks the gate's
+    # exit code and the whole check becomes a no-op, which is what #70 had to
+    # fix. The summary file feeds the step summary that ci.yaml posts; _ci.yaml
+    # writes it and leaves it.
+    - name: Enforce coverage gates
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash scripts/check-coverage.sh .tmp/coverage.json | tee .tmp/coverage-summary.txt
+
+    # --lcov and --json cannot share one invocation, so this step exports lcov
+    # from the profile data of the run above. It runs after the gates so an
+    # export failure cannot hide a gate result.
+    - name: Export lcov report
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo llvm-cov report --lcov --output-path .tmp/lcov.info
+        test -s .tmp/lcov.info
+
+    - name: Upload coverage reports
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-${{ runner.os }}
+        path: |
+          .tmp/coverage.json
+          .tmp/lcov.info
+        if-no-files-found: error
