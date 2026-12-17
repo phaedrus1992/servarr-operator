@@ -11,18 +11,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Image Updates
 
-- **Jackett**: `0.24.2486` -> `0.25.56`
-- **Maintainerr**: `3.26.0` -> `3.33.0`
+- **Jackett**: `0.24.2486` -> `0.25.112`
+  - The 0.25 series opens at v0.25.8 with a bump to .NET 10, and cardigann definitions gain multiple-category support
+  - The rest of the range is indexer-definition rollups (domain changes, tracker additions and removals). Nothing in the range is a breaking change that users must act on
+- **Maintainerr**: `3.26.0` -> `3.34.0`
+  - 3.34.0 is breaking: `POST`/`PUT /api/rules` and `/api/collections` now reject actions the target *arr cannot perform. New Remaining disk space (%) rule for Radarr and Sonarr. PGP-encrypted email is fixed with no unencrypted fallback
+  - 3.31.0 is a security update: the image is rebuilt on Node 26.12.1 to distrust the compromised eMudhra CAs. Seerr watchlist rules are added
+  - 3.30.0 adds Ombi as a request service alongside Seerr, and moves service settings into a Services section
+  - 3.29.0 adds a targeted media-server folder rescan right after an *arr delete, and collection size calculations now do one sweep per collection instead of one per removed item
+  - 3.28.0 supports Transmission as a download client for job cleanup, and fixes the qBittorrent seeding-time unit comparison
 - **SABnzbd**: `5.1.1` -> `5.1.2`
 - **Prowlarr**: `2.5.2` -> `2.7.0`
+  - 2.7.0 makes wildcard IP addresses work in Allowed Hosts, adds a `base64decode` filter to cardigann definitions, and bumps the indexer definition to v12
+  - 2.6.0 fixes HTTP Basic auth credentials with non-ASCII characters, and fixes a null-reference crash when download-client requests omit categories
 - **Seerr**: `v3.4.1` -> `v3.5.2`
+  - Breaking (API only): `GET /settings/plex/library` and `/settings/jellyfin/library` no longer accept `sync`/`enable` query params, and reading no longer toggles the enabled state. Sync is now `POST .../library/sync`, and toggling is `PUT .../library/{libraryId}`. The web UI already uses the new endpoints, so only direct API consumers are affected
+  - Security: patches two GHSA advisories. Notification credentials of other users leaked via request detail endpoints, and unfiltered user objects (email, plexId, permissions) leaked via `mediaInfo` on `/movie/:id` and `/tv/:id`
+  - New: override rules apply to advanced requests, hide already-requested media, demo mode, ntfy.sh tags and Gotify poster embed for notifications, user search by username or email, and custom Plex metadata-provider GUID scheme support in the scanner
+  - Many request-handling fixes: quota is enforced when editing a request, editing no longer re-requests covered seasons or steals another request's season, requests for the same title are serialized, and seasons with no episodes are skipped when requesting all seasons
 - **Bazarr**: `1.6.0` -> `1.6.1`
 - **Cleanuparr**: `2.10.5` -> `2.11.3`
-- **Houndarr**: `v1.13.2` -> `v1.13.4`
-- **Plex**: `1.43.3` -> `1.43.4`
+  - Breaking: Seeker cycle tracking is improved, and an episode search mode is added for proactive searches
+  - Seeker gains tags, quiet hours, snooze after unsuccessful searches, an eligibility preview, a cycle reset button, completion notifications, a custom-format gap selection strategy, and a Radarr availability option
+  - Proactive search now supports Lidarr, Whisparr v2/v3, and Sportarr. Chaptarr support is added, and the local blocklist reloads on change
+  - Download-client fixes relevant to a Transmission setup: paused rTorrent downloads are no longer struck as stalled, paused uTorrent downloads no longer read as downloading, stopped rTorrent/uTorrent torrents are now included by the Download Cleaner, and v2.11.3 fixes Transmission float limits
+- **Houndarr**: `v1.13.2` -> `v1.14.0`
+  - New `HOUNDARR_URL_BASE` (Helm `env.urlBase`) serves Houndarr under a sub-path such as `/houndarr`
+  - New per-pass Missing Tag Exclude, Cutoff Tag Exclude, and Upgrade Tag Exclude settings (schema v22, empty by default)
+  - Schema v23 caps instance number settings and resets out-of-range values to defaults once at startup with a WARNING log. To roll back schemas v22/v23, downgrade to 1.13.4, which runs on a v23 database
+  - A failed `/tag` lookup now skips tag-filtered passes for that cycle instead of searching them unfiltered. Cutoff searches on Sonarr, Lidarr, Readarr, and Whisparr v2 in Chronological order now go oldest-first
+  - Cooldowns are kept when wanted lists are incomplete or change mid-read. Upgrade-only instances now report real failures instead of "nothing to upgrade right now"
+  - Masterkey handling is hardened: a damaged `houndarr.masterkey` stops startup with exit code 1 and is never replaced
+- **Plex**: `1.43.3` -> `1.43.5`
 - **Radarr**: `6.3.0` -> `6.4.4`
-- **Tautulli**: `2.18.1` -> `2.18.2`
-- **Subgen**: `2026.07.3` -> `2026.11.5`
+  - 6.4.0 is a fix-focused minor: Trakt import no longer crashes on watchlist entries with a null TMDB ID, source/modifier/resolution specifications are now validated, streaming extensions are excluded when probing media info, and bulk UpdateMany/SetFields are wrapped in a transaction
+  - The 6.4.x line adds a Trusted Networks setting, hostname validation, and a "filter movies by movie file quality" option, and fixes connecting to Jellyfin 12+
+- **Tautulli**: `2.18.1` -> `2.19.1`
+  - 2.19.0 is a large security release: minimum Python is now 3.11, and Docker and packages move to Python 3.14
+  - Installs with no password set generate a temporary random password on upgrade. The login info is in the Tautulli log file, so change it after logging in
+  - Non-local clients are refused when no password is set. Opt out with `allow_public_no_password = 1` in the config
+  - Security fixes: SSRF in `/pms_image_proxy`, CSRF via state-changing GET endpoints, a GIT_PATH command injection, and three XSS fixes
+  - Removed: OneSignal notifications for the Tautulli Remote app, PlexWatch and Plexivity importers, the `/delete_duplicate_libraries` endpoint, and the arm/v6 Docker image
+- **Subgen**: `2026.07.3` -> `2026.12.5`
+  - November 2026: Subgen switched from faster-whisper to whisper.cpp in every image (NVIDIA CUDA, Intel/AMD GPUs including integrated via Vulkan, and CPU, on amd64 and arm64), plus a new Jetson image. On NVIDIA it is about 1.35x faster than faster-whisper int8 at the same accuracy with less VRAM
+  - Behavior changes in that switch: models download again on first start, `:amd` now points to the Vulkan image (the ROCm image is retired), images no longer include faster-whisper, and the old stable-ts version is preserved unsupported on the `legacy-stable-ts` branch
+  - New settings: `HALLUCINATION_FILTER` (on by default) removes looped phrases and invented credits, `DETECT_LANGUAGE_OFFSET` skips the first 90 seconds for language detection, and `WHISPER_THREADS` auto-sizes for whisper.cpp. Queued files survive a restart (`QUEUE_FILE`)
+  - Subgen publishes no GitHub releases or tags, so these highlights come from the dated "Updates" section in the README, not from release notes
 
 ### Added
 
