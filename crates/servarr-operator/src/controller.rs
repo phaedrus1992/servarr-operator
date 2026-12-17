@@ -33,7 +33,6 @@ mod cleanup;
 mod cleanup_classify;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
-use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
 mod backup_pending;
@@ -56,14 +55,17 @@ mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
+mod sync_steps;
 
-use prowlarr_sync::sync_prowlarr_apps;
-use seerr_sync::sync_seerr_servers;
 mod transmission_access;
 mod transmission_settings;
 use health_throttle::{
     CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
 };
+#[cfg(test)]
+use prowlarr_sync::sync_prowlarr_apps;
+#[cfg(test)]
+use seerr_sync::sync_seerr_servers;
 use transmission_access::{TransmissionAccess, resolve_transmission_access};
 
 fn app_type_to_kind(app_type: &AppType) -> Option<AppKind> {
@@ -835,7 +837,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         );
     }
     if network_policy_enabled {
-        let np = servarr_resources::networkpolicy::build(&app).map_err(Error::AppDefaults)?;
+        let np = servarr_resources::networkpolicy::build(&app, ctx.operator_namespace.as_deref())
+            .map_err(Error::AppDefaults)?;
         let np_api = Api::<NetworkPolicy>::namespaced(client.clone(), &ns);
         tracing::debug!(%name, "SSA: applying NetworkPolicy");
         np_api
@@ -1072,203 +1075,56 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
 
-    // Prowlarr cross-app sync (only for Prowlarr-type apps with sync enabled)
-    let prowlarr_sync_condition = if app.spec.app == AppType::Prowlarr
-        && let Some(ref sync_spec) = app.spec.prowlarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_prowlarr_apps(
-            client,
-            &app,
-            target_ns,
-            &recorder,
-            &obj_ref,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::PROWLARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Sonarr, Radarr, and Lidarr synced from Prowlarr",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Prowlarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Prowlarr cross-app sync (#977)
+    let prowlarr_sync_condition = sync_steps::maybe_sync_prowlarr(
+        client,
+        &app,
+        &ns,
+        &recorder,
+        &obj_ref,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
-    // Seerr cross-app sync (only for Seerr-type apps with sync enabled)
-    let seerr_sync_condition = if app.spec.app == AppType::Seerr
-        && let Some(ref sync_spec) = app.spec.seerr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_seerr_servers(
-            client,
-            &app,
-            target_ns,
-            &recorder,
-            &obj_ref,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::SEERR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr servers synced into Seerr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Seerr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Seerr cross-app sync (#977)
+    let seerr_sync_condition = sync_steps::maybe_sync_seerr(
+        client,
+        &app,
+        &ns,
+        &recorder,
+        &obj_ref,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
-    // Bazarr cross-app sync
-    let bazarr_sync_condition = if app.spec.app == AppType::Bazarr
-        && let Some(ref sync_spec) = app.spec.bazarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_bazarr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::BAZARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr configured in Bazarr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Bazarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Bazarr cross-app sync (#977)
+    let bazarr_sync_condition =
+        sync_steps::maybe_sync_bazarr(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
-    // Subgen → Jellyfin sync
-    let subgen_sync_condition = if app.spec.app == AppType::Subgen
-        && let Some(ref sync_spec) = app.spec.subgen_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_subgen_jellyfin(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::SUBGEN_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Jellyfin env vars injected into Subgen Deployment",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Subgen Jellyfin sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Subgen → Jellyfin sync (#977)
+    let subgen_sync_condition =
+        sync_steps::maybe_sync_subgen(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
-    // Maintainerr cross-app sync (only for Maintainerr-type apps with sync enabled)
-    let maintainerr_sync_condition = if app.spec.app == AppType::Maintainerr
-        && let Some(ref sync_spec) = app.spec.maintainerr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_maintainerr_servers(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::MAINTAINERR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Maintainerr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Maintainerr cross-app sync (#977)
+    let maintainerr_sync_condition =
+        sync_steps::maybe_sync_maintainerr(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
     // Cleanuparr account bootstrap (#785). Sync and settings writes wait for a working key.
     let cleanuparr_bootstrap =
         cleanuparr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
 
-    // Cleanuparr cross-app sync (only for Cleanuparr-type apps with sync enabled)
-    let cleanuparr_sync_condition = if let Some(wait) =
-        cleanuparr_bootstrap::sync_wait_condition(&app, &cleanuparr_bootstrap)
-    {
-        Some(wait)
-    } else if app.spec.app == AppType::Cleanuparr
-        && let Some(ref sync_spec) = app.spec.cleanuparr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_cleanuparr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::CLEANUPARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Cleanuparr sync complete"),
-                fail_reason: "SyncFailed",
-                fail_log: "Cleanuparr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Cleanuparr cross-app sync (#977)
+    let cleanuparr_sync_condition = sync_steps::maybe_sync_cleanuparr(
+        client,
+        &app,
+        &ns,
+        &cleanuparr_bootstrap,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
     // Cleanuparr feature settings (#792). They run after the sync, which registers the *arr apps.
     let cleanuparr_config_condition = cleanuparr_settings::check(
@@ -1279,35 +1135,10 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
 
-    // Houndarr cross-app sync (only for Houndarr-type apps with sync enabled)
-    let houndarr_sync_condition = if app.spec.app == AppType::Houndarr
-        && let Some(ref sync_spec) = app.spec.houndarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_houndarr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::HOUNDARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr synced into Houndarr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Houndarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Houndarr cross-app sync (#977)
+    let houndarr_sync_condition =
+        sync_steps::maybe_sync_houndarr(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
@@ -6435,6 +6266,7 @@ mod tests {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 

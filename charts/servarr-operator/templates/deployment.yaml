@@ -60,6 +60,12 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
             {{- end }}
+            # The operator's own namespace, for the Cleanuparr bootstrap NetworkPolicy (#973).
+            # Always set, even in cluster-scoped mode, so the operator can identify its pods.
+            - name: OPERATOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- range $app, $img := .Values.defaultImages }}
             - name: DEFAULT_IMAGE_{{ upper $app }}_REPO
               value: {{ $img.repository | quote }}

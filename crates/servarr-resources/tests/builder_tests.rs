@@ -580,7 +580,7 @@ fn test_deployment_ssh_bastion_shell_mode_home_mounts() {
 #[test]
 fn test_networkpolicy_builder() {
     let app = make_app(AppType::Sonarr);
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
 
     assert_eq!(np.metadata.name.as_deref(), Some("test-app"));
     let spec = np.spec.unwrap();
@@ -2272,7 +2272,7 @@ fn test_networkpolicy_gateway_namespace_ingress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2314,7 +2314,7 @@ fn test_networkpolicy_ssh_bastion_ingress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2356,7 +2356,7 @@ fn test_networkpolicy_transmission_peer_port() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2397,7 +2397,7 @@ fn test_networkpolicy_internet_egress_default_denied_cidrs() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2446,7 +2446,7 @@ fn test_networkpolicy_internet_egress_custom_denied_cidrs() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2505,7 +2505,7 @@ fn test_networkpolicy_custom_egress_rules() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2565,7 +2565,7 @@ fn test_networkpolicy_ssh_bastion_nfs_egress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2606,7 +2606,7 @@ fn test_networkpolicy_allow_dns_false() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2929,7 +2929,7 @@ fn test_networkpolicy_allow_same_namespace_false() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2938,6 +2938,233 @@ fn test_networkpolicy_allow_same_namespace_false() {
     assert!(
         ingress.is_empty(),
         "With allow_same_namespace=false and no other ingress sources, ingress rules should be empty"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cleanuparr first-run bootstrap NetworkPolicy (#973)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_restricts_to_operator() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: None, // No BootstrapReady condition → bootstrap pending
+    };
+
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have exactly one rule: operator-only
+    assert_eq!(
+        ingress.len(),
+        1,
+        "Bootstrap-pending Cleanuparr should have exactly one ingress rule"
+    );
+
+    let rule = &ingress[0];
+    let peers = rule.from.as_ref().expect("rule should have from peers");
+    assert_eq!(peers.len(), 1);
+    let peer = &peers[0];
+
+    // namespaceSelector should match the operator namespace
+    let ns_sel = peer
+        .namespace_selector
+        .as_ref()
+        .expect("should have namespace_selector");
+    let ns_labels = ns_sel
+        .match_labels
+        .as_ref()
+        .expect("namespace_selector should have match_labels");
+    assert_eq!(
+        ns_labels.get("kubernetes.io/metadata.name"),
+        Some(&"operator-ns".to_string())
+    );
+
+    // podSelector should match operator pods
+    let pod_sel = peer
+        .pod_selector
+        .as_ref()
+        .expect("should have pod_selector");
+    let pod_labels = pod_sel
+        .match_labels
+        .as_ref()
+        .expect("pod_selector should have match_labels");
+    assert_eq!(
+        pod_labels.get("app.kubernetes.io/name"),
+        Some(&"servarr-operator".to_string())
+    );
+}
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_ready_opens_normal_ingress() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap-ready".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: Some(ServarrAppStatus {
+            conditions: vec![Condition {
+                condition_type: "BootstrapReady".into(),
+                status: "True".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    };
+
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule, not the operator-only rule
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Bootstrap-ready Cleanuparr should have the normal same-namespace ingress rule"
+    );
+
+    // Should NOT have the operator-only rule
+    let operator_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.namespace_selector.as_ref().is_some_and(|ns| {
+                    ns.match_labels.as_ref().is_some_and(|labels| {
+                        labels.get("kubernetes.io/metadata.name")
+                            == Some(&"operator-ns".to_string())
+                    })
+                })
+            })
+        })
+    });
+    assert!(
+        operator_rule.is_none(),
+        "Bootstrap-ready Cleanuparr should not have the operator-only ingress rule"
+    );
+}
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_no_operator_namespace_falls_back() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap-no-ns".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: None, // No BootstrapReady condition → bootstrap pending
+    };
+
+    // operator_namespace = None → graceful degradation to normal rules
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule (default config allows it)
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Without OPERATOR_NAMESPACE, bootstrap-pending Cleanuparr should fall back to normal rules"
+    );
+}
+
+#[test]
+fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("sonarr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-non-cleanuparr".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Sonarr,
+            ..Default::default()
+        },
+        status: None,
+    };
+
+    // operator_namespace is set, but the app is not Cleanuparr → normal rules
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Non-Cleanuparr app should have normal ingress rules regardless of operator_namespace"
+    );
+
+    // Should NOT have the operator-only rule
+    let operator_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.namespace_selector.as_ref().is_some_and(|ns| {
+                    ns.match_labels.as_ref().is_some_and(|labels| {
+                        labels.get("kubernetes.io/metadata.name")
+                            == Some(&"operator-ns".to_string())
+                    })
+                })
+            })
+        })
+    });
+    assert!(
+        operator_rule.is_none(),
+        "Non-Cleanuparr app should not have the operator-only ingress rule"
     );
 }
 

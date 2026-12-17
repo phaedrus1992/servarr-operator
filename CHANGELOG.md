@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Limit the Cleanuparr first-run routes to the operator pods with a NetworkPolicy while `BootstrapReady` is not `True`. The first-run routes need no login, so any pod that can reach the Service could create the first account before the operator does. The chart sets the `OPERATOR_NAMESPACE` env var that the NetworkPolicy needs. A cluster that does not enforce NetworkPolicy leaves the routes open (#973).
+
 - Upgrade `serde_json` to 1.0.157 to close RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
