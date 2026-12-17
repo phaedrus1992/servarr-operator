@@ -40,6 +40,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      # Caches the registry and target/ so the cascade does not recompile the
+      # whole dependency graph on every run (#745). This job is read-only
+      # (contents: read), so a restored cache is not a path into a write-scoped
+      # job — the #616 split moved the write credentials to forward-merge, which
+      # never runs cargo. The cache key follows Cargo.lock, so a merge that
+      # changes dependencies misses and rebuilds rather than reusing a stale
+      # graph.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       - name: Detect release branches
         id: detect
         run: |
