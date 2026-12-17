@@ -46,6 +46,12 @@ pub struct Context {
     /// `None` means no configured default. A protected config volume then needs an explicit
     /// `storageClass` or `allowClusterDefault: true`, and its claim is refused otherwise.
     pub(crate) default_config_storage_class: Option<String>,
+    /// The namespace the operator pod runs in, from the `OPERATOR_NAMESPACE` env var
+    /// (set via the downward API in the Helm chart). The Cleanuparr bootstrap
+    /// NetworkPolicy uses this to restrict first-run ingress to operator pods (#973).
+    /// `None` when the env var is not set: the bootstrap restriction degrades to the
+    /// normal ingress rules.
+    pub(crate) operator_namespace: Option<String>,
 }
 
 /// Parses `WATCH_ALL_NAMESPACES`. Standalone (not just an inline step of [`Context::new`]) so
@@ -108,6 +114,9 @@ impl Context {
         } else {
             info!("cluster-scoped mode (watching all namespaces)");
         }
+        let operator_namespace = crate::env::var("OPERATOR_NAMESPACE")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         Ok(Self {
             client,
             image_overrides,
@@ -117,6 +126,7 @@ impl Context {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class,
+            operator_namespace,
         })
     }
 
@@ -139,6 +149,7 @@ impl Context {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 
@@ -340,6 +351,7 @@ mod tests {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 

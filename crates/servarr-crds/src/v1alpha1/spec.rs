@@ -312,6 +312,26 @@ pub(crate) fn nullable_app_config_schema(generator: &mut SchemaGenerator) -> Sch
     schema
 }
 
+impl ServarrApp {
+    /// True when the Cleanuparr first-run bootstrap has not finished yet.
+    ///
+    /// The first-run routes of Cleanuparr need no login, so the operator restricts
+    /// ingress to its own pods while this is true (#973). Any pod that can reach
+    /// the Service could create the first account before the operator does.
+    pub fn bootstrap_pending(&self) -> bool {
+        if self.spec.app != AppType::Cleanuparr || self.spec.admin_credentials.is_none() {
+            return false;
+        }
+        let ready = self.status.as_ref().is_some_and(|status| {
+            status.conditions.iter().any(|c| {
+                c.condition_type == super::status::condition_types::BOOTSTRAP_READY
+                    && c.status == "True"
+            })
+        });
+        !ready
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

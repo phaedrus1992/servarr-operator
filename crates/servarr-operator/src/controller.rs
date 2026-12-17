@@ -835,7 +835,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         );
     }
     if network_policy_enabled {
-        let np = servarr_resources::networkpolicy::build(&app).map_err(Error::AppDefaults)?;
+        let np = servarr_resources::networkpolicy::build(&app, ctx.operator_namespace.as_deref())
+            .map_err(Error::AppDefaults)?;
         let np_api = Api::<NetworkPolicy>::namespaced(client.clone(), &ns);
         tracing::debug!(%name, "SSA: applying NetworkPolicy");
         np_api
@@ -6435,6 +6436,7 @@ mod tests {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 

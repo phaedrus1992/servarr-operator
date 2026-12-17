@@ -845,6 +845,13 @@ The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-
 3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
 4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
 
+### Note
+
+While `BootstrapReady` is not `True`, the operator limits the first-run routes to its own pods with a NetworkPolicy (#973).
+If the operator cannot reach Cleanuparr, check the operator pod label.
+The chart sets it to `app.kubernetes.io/name: servarr-operator`.
+A cluster that does not enforce NetworkPolicy leaves these routes open.
+
 ## 14. Cleanuparr Settings Are Not Applied
 
 ### Symptom
