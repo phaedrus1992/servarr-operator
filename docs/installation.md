@@ -297,13 +297,13 @@ Default container images for each managed application. These are used when a
 | lidarr | `linuxserver/lidarr` | `3.1.0` |
 | prowlarr | `linuxserver/prowlarr` | `3.0.2` |
 | sabnzbd | `linuxserver/sabnzbd` | `5.1.2` |
-| transmission | `linuxserver/transmission` | `4.1.3` |
+| transmission | `linuxserver/transmission` | `4.1.4` |
 | tautulli | `linuxserver/tautulli` | `2.19.1` |
 | seerr | `ghcr.io/seerr-team/seerr` | `v3.5.2` |
 | maintainerr | `ghcr.io/maintainerr/maintainerr` | `3.34.0` |
-| jackett | `linuxserver/jackett` | `0.25.112` |
-| bazarr | `linuxserver/bazarr` | `1.6.1` |
-| subgen | `mccloud/subgen` | `2026.12.5` |
+| jackett | `linuxserver/jackett` | `0.25.118` |
+| bazarr | `linuxserver/bazarr` | `1.6.2` |
+| subgen | `mccloud/subgen` | `2026.12.7` |
 | unpackerr | `ghcr.io/unpackerr/unpackerr` | `v1.1.1` |
 | cleanuparr | `ghcr.io/cleanuparr/cleanuparr` | `2.11.3` |
 | houndarr | `ghcr.io/av1155/houndarr` | `v1.14.0` |
