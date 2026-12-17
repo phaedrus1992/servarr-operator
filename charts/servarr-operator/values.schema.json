@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "description": "Container image repository."
+        },
+        "tag": {
+          "type": "string",
+          "description": "Container image tag. Defaults to appVersion when empty."
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"],
+          "description": "Image pull policy."
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "description": "CPU limit."
+            },
+            "memory": {
+              "type": "string",
+              "description": "Memory limit."
+            }
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "description": "CPU request."
+            },
+            "memory": {
+              "type": "string",
+              "description": "Memory request."
+            }
+          }
+        }
+      }
+    },
+    "defaultConfigStorageClass": {
+      "type": "string",
+      "description": "Default StorageClass for protected config claims (#820). Leave empty to require an explicit storageClass or allowClusterDefault: true on each volume."
+    },
+    "webhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable the webhook server."
+        },
+        "port": {
+          "type": "integer",
+          "description": "Port the webhook server listens on."
+        }
+      }
+    },
+    "watchAllNamespaces": {
+      "type": "boolean",
+      "description": "Watch all namespaces (ClusterRole/ClusterRoleBinding) instead of only the operator namespace (Role/RoleBinding)."
+    },
+    "nodeSelector": {
+      "type": "object",
+      "description": "Node selector labels for pod assignment."
+    },
+    "tolerations": {
+      "type": "array",
+      "description": "Tolerations for pod assignment."
+    },
+    "nfd": {
+      "type": "object",
+      "description": "Node Feature Discovery (NFD) subchart values. See the node-feature-discovery chart for the full schema."
+    },
+    "defaultImages": {
+      "type": "object",
+      "description": "Default container images for managed apps. AUTO-GENERATED from image-defaults.toml.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "type": "string",
+            "description": "Container image repository."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Container image tag."
+          }
+        }
+      }
+    }
+  }
+}

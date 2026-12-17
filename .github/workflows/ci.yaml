@@ -91,6 +91,19 @@ jobs:
           helm template test charts/servarr-operator/ > /dev/null
           helm template test charts/servarr-operator/ --set watchAllNamespaces=true > /dev/null
 
+      - name: Validate rendered manifests with kubeconform
+        run: |
+          KUBECONFORM_VERSION="0.8.0"
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz -C /usr/local/bin kubeconform
+          helm template test charts/servarr-crds/ --set operatorNamespace=servarr | kubeconform -strict -kubernetes-version 1.29.0 -
+          helm template test charts/servarr-operator/ | kubeconform -strict -kubernetes-version 1.29.0 -
+
+      - name: Lint charts with chart-testing
+        uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
+        with:
+          command: lint
+          config: .ct.yaml
+
       - name: Test the CRD generation script
         run: bash scripts/generate-crds_test.sh
 
