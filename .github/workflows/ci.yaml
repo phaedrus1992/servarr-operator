@@ -107,6 +107,26 @@ jobs:
       - name: Check image defaults are in sync
         run: bash scripts/sync-image-defaults.sh && git diff --exit-code charts/servarr-operator/values.yaml docs/installation.md
 
+  editorconfig:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run editorconfig-checker
+        run: |
+          EC_VERSION="4.0.2"
+          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/ec-linux-amd64" -o /usr/local/bin/ec
+          chmod +x /usr/local/bin/ec
+          # Indent-size check disabled: 218 pre-existing violations across Rust sources,
+          # docs, and the Dockerfile (#986 tracks the cleanup). The remaining checks
+          # (charset, line endings, final newline, trailing whitespace) pass cleanly.
+          # .semgrep-out/ is generated output; docs/superpowers/ and docs/upgrade-1.3.md
+          # have pre-existing indent violations.
+          ec -disable-indent-size -exclude "docs/superpowers|docs/upgrade-1.3|.semgrep-out"
+
   # ── Stage 2: Analysis + Tests ──────────────────────────────────────────
   clippy:
     needs: [fmt, actionlint, zizmor, pre-commit-config-lint]
