@@ -130,7 +130,10 @@ mod tests {
                 assert_eq!(kind, "connection failed");
                 assert!(!detail.is_empty());
                 // The URL must not appear in the detail (#976).
-                assert!(!detail.contains("127.0.0.1"), "detail leaked the URL: {detail}");
+                assert!(
+                    !detail.contains("127.0.0.1"),
+                    "detail leaked the URL: {detail}"
+                );
             }
             other => panic!("expected Transport, got {other:?}"),
         }
