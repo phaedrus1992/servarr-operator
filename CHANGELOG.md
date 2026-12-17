@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
 - Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
+- Add `tagDetectedItems` to `downloadLoopDetection`. When `true`, the operator adds a `looping` tag to the parent entity of each detected item. Sonarr tags the series, Radarr the movie, and Lidarr the artist. The operator keeps every existing tag and never removes one. A tag write failure is visible and does not remove the detection result (#933).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
 - Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
 - Add `houndarrSync.searchDefaults` for the search modes of new Houndarr instances (#794).

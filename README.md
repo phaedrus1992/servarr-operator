@@ -107,6 +107,7 @@ spec:
 - **Subgen sync** -- Subgen automatically wires up to a Jellyfin instance for Whisper AI subtitle generation
 - **Cleanuparr sync** -- Cleanuparr automatically registers the Sonarr, Radarr, and Lidarr instances in its namespace, and optionally Transmission as a download client.
 - **Cleanuparr setup** -- With `adminCredentials`, the operator makes the Cleanuparr account and stores its API key. With `appConfig.cleanuparr`, it turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker, and it sets the cleanup rules with defaults. While the first-run setup is not finished, the operator limits the first-run routes to its own pods with a NetworkPolicy.
+- **Download loop detection** -- Sonarr, Radarr, and Lidarr report the items that they download again and again. With `tagDetectedItems`, the operator adds a `looping` tag to the parent entity of each detected item.
 - **Houndarr sync** -- Houndarr automatically registers discovered *arr instances, using the admin credentials secret
 - **Unpackerr config** -- Unpackerr writes its `unpackerr.conf` from the *arr instances listed in its app config
 - **App configuration** -- Transmission settings.json, SABnzbd host whitelist, Prowlarr custom indexers

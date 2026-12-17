@@ -38,8 +38,8 @@ pub use prowlarr::ProwlarrClient;
 pub use sabnzbd::SabnzbdClient;
 pub use seerr::SeerrClient;
 pub use servarr_v3::{
-    AppKind, BackupRun, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES,
-    QueueCounts, ServarrClient,
+    AppKind, BackupRun, HealthCheckResult, HistoryRecord, LOOPING_TAG_LABEL, QUEUE_STATES,
+    QUEUE_STATUSES, QueueCounts, ServarrClient,
 };
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;

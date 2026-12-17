@@ -7,11 +7,13 @@ use crate::sdk::sdk_client;
 mod backup;
 mod history;
 mod queue;
+mod tagging;
 
 pub use backup::BackupRun;
 pub use history::HistoryRecord;
 
 pub use queue::{QUEUE_STATES, QUEUE_STATUSES, QueueCounts};
+pub use tagging::LOOPING_TAG_LABEL;
 
 /// Which Servarr v3 application this client targets.
 ///
