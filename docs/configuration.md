@@ -1375,6 +1375,7 @@ It only reads from the app.
 | `windowDays` | `uint32` | `7` (1 to 30) |
 | `minimumGrabs` | `uint32` | `3` (2 to 100) |
 | `reportLimit` | `uint32` | `20` (1 to 100) |
+| `tagDetectedItems` | `bool` | `false` |
 
 ```yaml
 spec:
@@ -1409,6 +1410,12 @@ The Event is best effort. The conditions and the report are the record.
 Detection needs `apiKeySecret`.
 If the window holds more than 10,000 records, the read fails. Lower `windowDays`.
 The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts the looping items.
+
+When `tagDetectedItems` is `true`, the operator adds a `looping` tag to the parent entity of each detected item.
+Sonarr tags the series, Radarr the movie, and Lidarr the artist.
+The operator keeps every existing tag and never removes one.
+A tag write failure is visible and does not remove the detection result.
+A `DownloadLoopTagFailed` Event appears when a tag write fails.
 
 ---
 
