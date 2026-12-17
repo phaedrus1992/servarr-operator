@@ -335,6 +335,7 @@ impl ServarrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// Regression guard for #540: `LEGACY_APP_TYPE_ALIASES` is a hand-maintained mirror of
     /// the `#[serde(alias = "...")]` attributes on `AppType`'s variants (schemars can't see
@@ -367,6 +368,82 @@ mod tests {
             enum_len,
             AppType::ALL.len() + LEGACY_APP_TYPE_ALIASES.len(),
             "schema enum length drifted from AppType::ALL + LEGACY_APP_TYPE_ALIASES"
+        );
+    }
+
+    /// Every variant survives a serde roundtrip: serialize then deserialize returns the
+    /// same variant. The example test covers only Sonarr; this covers all of them (#548).
+    #[test]
+    fn prop_app_type_serde_roundtrip() {
+        proptest!(|(index in 0usize..AppType::ALL.len())| {
+            let app = &AppType::ALL[index];
+            let json = serde_json::to_string(app).expect("AppType serializes to a string");
+            let back: AppType = serde_json::from_str(&json).expect("AppType deserializes");
+            prop_assert!(back == *app, "roundtrip changed {app:?} into {back:?}");
+        });
+    }
+
+    /// The generated schema enum contains every current variant's serde wire value. A variant
+    /// missing from the enum would make a manifest using it fail CRD admission even
+    /// though the operator accepts it (#548).
+    #[test]
+    fn prop_app_type_schema_contains_every_variant() {
+        let schema = schemars::schema_for!(AppType);
+        let enum_values: Vec<String> = schema
+            .get("enum")
+            .and_then(|v| v.as_array())
+            .expect("AppType schema has an enum")
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        proptest!(|(index in 0usize..AppType::ALL.len())| {
+            let app = &AppType::ALL[index];
+            let wire: String = serde_json::from_str(
+                &serde_json::to_string(app).expect("AppType serializes to a string")
+            ).expect("AppType serializes to a string");
+            prop_assert!(
+                enum_values.contains(&wire),
+                "schema enum is missing the wire value {wire:?} for {:?}", app
+            );
+        });
+    }
+
+    /// The schema enum has no duplicate values. Kubernetes rejects a structural schema
+    /// with duplicate enum values, so a duplicate here would break admission for every
+    /// manifest (#548).
+    #[test]
+    fn prop_app_type_schema_has_no_duplicates() {
+        let schema = schemars::schema_for!(AppType);
+        let enum_values: Vec<String> = schema
+            .get("enum")
+            .and_then(|v| v.as_array())
+            .expect("AppType schema has an enum")
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        let mut sorted = enum_values.clone();
+        sorted.sort();
+        let unique = sorted.iter().fold(1, |count, w| {
+            count + usize::from(w != sorted.get(count - 1).unwrap())
+        });
+        assert_eq!(
+            enum_values.len(),
+            unique,
+            "schema enum has duplicate values: {enum_values:?}"
+        );
+    }
+
+    /// Schema generation is idempotent: repeated calls produce the same schema. A
+    /// non-idempotent generator would make the CRD schema drift between controller
+    /// restarts (#548).
+    #[test]
+    fn prop_app_type_schema_is_idempotent() {
+        let first = schemars::schema_for!(AppType);
+        let second = schemars::schema_for!(AppType);
+        assert_eq!(
+            serde_json::to_value(&first).expect("schema serializes"),
+            serde_json::to_value(&second).expect("schema serializes"),
+            "AppType schema generation is not idempotent"
         );
     }
 }
