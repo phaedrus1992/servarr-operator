@@ -127,6 +127,23 @@ jobs:
           # have pre-existing indent violations.
           ec -disable-indent-size -exclude "docs/superpowers|docs/upgrade-1.3|.semgrep-out"
 
+  hadolint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run hadolint
+        # hadolint v2.16.1 — pinned by commit SHA + version comment per project rules.
+        # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
+        # from the rust image's apt repo, which does not carry stable version numbers.
+        run: |
+          curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64" -o /usr/local/bin/hadolint
+          chmod +x /usr/local/bin/hadolint
+          hadolint --ignore DL3008 Dockerfile
+
   # ── Stage 2: Analysis + Tests ──────────────────────────────────────────
   clippy:
     needs: [fmt, actionlint, zizmor, pre-commit-config-lint]

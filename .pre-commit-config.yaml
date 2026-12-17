@@ -57,6 +57,16 @@ repos:
         stages: [pre-push]
         always_run: true
 
+      - id: hadolint
+        name: hadolint (Dockerfile lint)
+        # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
+        # from the rust image's apt repo, which does not carry stable version numbers.
+        entry: bash -c 'hadolint --ignore DL3008 Dockerfile'
+        language: system
+        pass_filenames: false
+        files: ^Dockerfile$
+        stages: [pre-push]
+
       # ── Stage 2: analysis ─────────────────────────────────────────────────
 
       - id: cargo-clippy
