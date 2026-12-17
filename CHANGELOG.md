@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
 - Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
+- Set `rpc-whitelist-enabled` to `true` by default for Transmission apps with no `adminCredentials`, so the IP whitelist stays on. The operator disables the whitelist in the auth overlay when `adminCredentials` is set, because credentials defeat the IP restriction (#891).
 
 ### Security
 
