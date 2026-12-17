@@ -126,3 +126,189 @@ pub(super) async fn run(
         pending_command_id,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutils::build_mock_client;
+    use kube::runtime::events::Reporter;
+    use serde_json::json;
+    use servarr_api::AppKind;
+    use servarr_crds::AppType;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn dummy_obj_ref() -> k8s_openapi::api::core::v1::ObjectReference {
+        k8s_openapi::api::core::v1::ObjectReference {
+            api_version: Some("servarr.raccoonfink.com/v1alpha1".into()),
+            kind: Some("ServarrApp".into()),
+            name: Some("test-app".into()),
+            namespace: Some("test".into()),
+            uid: Some("test-uid".into()),
+            ..Default::default()
+        }
+    }
+
+    fn test_app() -> ServarrApp {
+        ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Sonarr,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn backup_json(name: &str) -> serde_json::Value {
+        json!({ "id": 1, "name": name, "path": format!("/backup/manual/{name}"), "size": 5 })
+    }
+
+    /// A Sonarr app whose backup command 9 completes, and whose backup list grows by `after`.
+    /// The list route answers once with the pre-command list, then with `after` for every
+    /// later read (the post-command list, the prune list, and the status count).
+    async fn app_with_completed_command(after: serde_json::Value) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([backup_json("old.zip")])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(after))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v3/command"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/command/9"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "id": 9, "status": "completed" })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_completed_backup_is_reported_as_success() {
+        let server =
+            app_with_completed_command(json!([backup_json("old.zip"), backup_json("new.zip")]))
+                .await;
+        let api = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+        let kube_client = build_mock_client(&server.uri()).await;
+        let recorder = Recorder::new(
+            kube_client,
+            Reporter {
+                controller: "servarr-operator".into(),
+                instance: None,
+            },
+        );
+        let app = test_app();
+        let trigger = Trigger {
+            time_corrupted: false,
+            had_previous: false,
+            retention: 5,
+        };
+
+        let status = run(&api, &app, &trigger, &recorder, &dummy_obj_ref()).await;
+
+        assert_eq!(status.last_backup_result.as_deref(), Some("success"));
+        assert_eq!(status.backup_count, 2);
+        assert_eq!(status.pending_command_id, None);
+        assert!(status.last_backup_time.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_time_still_runs_the_backup_and_warns() {
+        let server =
+            app_with_completed_command(json!([backup_json("old.zip"), backup_json("new.zip")]))
+                .await;
+        let api = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+        let kube_client = build_mock_client(&server.uri()).await;
+        let recorder = Recorder::new(
+            kube_client,
+            Reporter {
+                controller: "servarr-operator".into(),
+                instance: None,
+            },
+        );
+        let app = test_app();
+        let trigger = Trigger {
+            time_corrupted: true,
+            had_previous: false,
+            retention: 5,
+        };
+
+        let status = run(&api, &app, &trigger, &recorder, &dummy_obj_ref()).await;
+
+        assert_eq!(status.last_backup_result.as_deref(), Some("success"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_backup_command_reports_the_error() {
+        let server = MockServer::start().await;
+        // The first list fails, so create_backup returns an error before the command runs.
+        Mock::given(method("GET"))
+            .and(path("/api/v3/system/backup"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let api = ServarrClient::new(&server.uri(), "key", AppKind::Sonarr).expect("client");
+        let kube_client = build_mock_client(&server.uri()).await;
+        let recorder = Recorder::new(
+            kube_client,
+            Reporter {
+                controller: "servarr-operator".into(),
+                instance: None,
+            },
+        );
+        let app = test_app();
+        let trigger = Trigger {
+            time_corrupted: false,
+            had_previous: true,
+            retention: 5,
+        };
+
+        let status = run(&api, &app, &trigger, &recorder, &dummy_obj_ref()).await;
+
+        let result = status.last_backup_result.expect("the error result");
+        assert!(result.starts_with("error: "), "unexpected result: {result}");
+        assert_eq!(status.backup_count, 0);
+        assert_eq!(status.pending_command_id, None);
+        // had_previous keeps the last backup time, so the schedule does not restart.
+        assert!(status.last_backup_time.is_some());
+    }
+
+    #[test]
+    fn a_backup_that_still_runs_reports_pending_with_its_command_id() {
+        let (result, reason, note, pending) = outcome(BackupRun::Running(9), "test-app", "sonarr");
+
+        assert_eq!(result, "pending: the app still runs the backup");
+        assert_eq!(reason, "BackupPending");
+        assert!(!note.is_empty());
+        assert_eq!(pending, Some(9));
+    }
+
+    #[test]
+    fn a_created_backup_reports_success_without_a_command_id() {
+        let backup = servarr_api::servarr_v3::Backup {
+            id: 1,
+            name: "new.zip".into(),
+            path: "/backup/manual/new.zip".into(),
+            size: 5,
+            time: String::new(),
+        };
+        let (result, reason, note, pending) =
+            outcome(BackupRun::Created(backup), "test-app", "sonarr");
+
+        assert_eq!(result, "success");
+        assert_eq!(reason, "BackupCompleted");
+        assert!(note.contains("1"));
+        assert_eq!(pending, None);
+    }
+}

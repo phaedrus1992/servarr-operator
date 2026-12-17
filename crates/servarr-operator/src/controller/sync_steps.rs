@@ -635,4 +635,185 @@ mod tests {
         let result = maybe_sync_houndarr(&client, &app, "test", None).await;
         assert!(result.is_none());
     }
+
+    // ---- Run paths (#977): the sync runs and reports a failed condition ----
+    //
+    // Each app has no credentials to read, so the sync fails at its first step and the
+    // step still returns a condition. The mock client points at a closed port, so a sync
+    // that reaches the network fails the same way.
+
+    /// The failed condition every sync run path builds: the spec's fail reason and a
+    /// False status.
+    fn assert_sync_failed(condition: Condition, condition_type: &str) {
+        assert_eq!(condition.condition_type, condition_type);
+        assert_eq!(condition.status, "False");
+        assert_eq!(condition.reason, "SyncFailed");
+    }
+
+    #[tokio::test]
+    async fn prowlarr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Prowlarr,
+                ..Default::default()
+            },
+        );
+        app.spec.prowlarr_sync = Some(ProwlarrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_prowlarr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::PROWLARR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn seerr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Seerr,
+                ..Default::default()
+            },
+        );
+        app.spec.seerr_sync = Some(SeerrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_seerr(&client, &app, "test", &recorder, &obj_ref, None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::SEERR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn bazarr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Bazarr,
+                ..Default::default()
+            },
+        );
+        app.spec.bazarr_sync = Some(BazarrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_bazarr(&client, &app, "test", None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::BAZARR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn subgen_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Subgen,
+                ..Default::default()
+            },
+        );
+        app.spec.subgen_sync = Some(SubgenSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_subgen(&client, &app, "test", None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::SUBGEN_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn maintainerr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Maintainerr,
+                ..Default::default()
+            },
+        );
+        app.spec.maintainerr_sync = Some(MaintainerrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_maintainerr(&client, &app, "test", None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::MAINTAINERR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn cleanuparr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let bootstrap = no_bootstrap();
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Cleanuparr,
+                ..Default::default()
+            },
+        );
+        app.spec.cleanuparr_sync = Some(CleanuparrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_cleanuparr(&client, &app, "test", &bootstrap, None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::CLEANUPARR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn cleanuparr_sync_waits_while_the_bootstrap_is_not_finished() {
+        let client = build_mock_client("http://localhost:1").await;
+        let blocking = cleanuparr_bootstrap::Outcome {
+            condition: Some(Condition::default()),
+            key_ready: false,
+            retry: None,
+        };
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Cleanuparr,
+                ..Default::default()
+            },
+        );
+        app.spec.cleanuparr_sync = Some(CleanuparrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_cleanuparr(&client, &app, "test", &blocking, None).await;
+        let condition = result.expect("the wait condition");
+        assert_eq!(
+            condition.condition_type,
+            condition_types::CLEANUPARR_SYNC_READY
+        );
+        assert_eq!(condition.status, "False");
+        assert_eq!(condition.reason, "WaitingForBootstrap");
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_runs_and_reports_a_failed_condition() {
+        let client = build_mock_client("http://localhost:1").await;
+        let mut app = ServarrApp::new(
+            "test-app",
+            servarr_crds::ServarrAppSpec {
+                app: AppType::Houndarr,
+                ..Default::default()
+            },
+        );
+        app.spec.houndarr_sync = Some(HoundarrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        let condition = result.expect("the sync ran");
+        assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);
+    }
 }
