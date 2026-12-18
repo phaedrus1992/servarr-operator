@@ -1,6 +1,6 @@
 # Unattended run report: 2026-12-18
 
-Branch: `unattended/local-main`. Base: `origin/release/1.x`. 64 commits, all signed with SSH/1Password.
+Branch: `unattended/local-main`. Base: `origin/release/1.x`. 65 commits, all signed with SSH/1Password.
 
 ## Rules of the run
 
@@ -88,6 +88,7 @@ Branch: `unattended/local-main`. Base: `origin/release/1.x`. 64 commits, all sig
 | #652 | Blocked | Owner decision: whether the four-crate split stays. Recommendation: keep the split. |
 | #609 | Blocked | Priority-tiered scheduling needs a design with real node numbers. |
 | #385 | Blocked | ErsatzTV needs a design. Recommendation: move it to a later milestone. |
+| #988 | Blocked | Security tooling gap: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag. Options and a recommendation are on the issue. |
 
 ## Review of the whole branch
 
@@ -134,6 +135,6 @@ The rubric fetch failed, because `gh` cannot reach `netboxlabs/applied-ai`. So `
 1. Unlock the signer (1Password or SSH agent).
 2. Run `scripts/signing.sh restore` and `scripts/resign.sh` to re-sign the commits.
 3. Push the branch and open one PR against `release/1.x`.
-4. Review the 17 blocked issues and make the owner decisions listed above.
+4. Review the 18 blocked issues and make the owner decisions listed above.
 5. Decide on the `controller.rs` split (out of scope for this run, but the file is 10x the project limit).
 6. Review #988: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag. The gap is between the two tools. Options and a recommendation are on the issue.
