@@ -46,6 +46,7 @@ mod cleanuparr_settings;
 mod cross_app;
 mod download_loops;
 mod health_throttle;
+mod houndarr_bootstrap;
 mod loop_analysis;
 mod observation;
 mod peer_blocklist;
@@ -953,6 +954,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     if cleanuparr_bootstrap::holds_route(&app) {
         // The first-run routes of Cleanuparr need no login (#785).
         tracing::debug!(%name, "holding the route until the Cleanuparr bootstrap is ready");
+    } else if houndarr_bootstrap::holds_route(&app) {
+        // The first-run routes of Houndarr need no login (#786).
+        tracing::debug!(%name, "holding the route until the Houndarr bootstrap is ready");
     } else if let Some(route) =
         servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)?
     {
@@ -1150,10 +1154,19 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
 
+    // Houndarr account bootstrap (#786). Sync waits for a working login.
+    let houndarr_bootstrap =
+        houndarr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
+
     // Houndarr cross-app sync (#977)
-    let houndarr_sync_condition =
-        sync_steps::maybe_sync_houndarr(client, &app, &ns, ctx.app_api_base_override.as_deref())
-            .await;
+    let houndarr_sync_condition = sync_steps::maybe_sync_houndarr(
+        client,
+        &app,
+        &ns,
+        &houndarr_bootstrap,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
@@ -1198,6 +1211,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             cleanuparr_bootstrap: cleanuparr_bootstrap.condition,
             cleanuparr_config: cleanuparr_config_condition,
             houndarr_sync: houndarr_sync_condition,
+            houndarr_bootstrap: houndarr_bootstrap.condition,
             restore: restore_condition,
             rpc_auth: rpc_auth_condition,
             transmission_settings: settings_condition,
@@ -1232,12 +1246,12 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
     let requeue = Duration::from_secs(requeue_secs);
-    // An unfinished Cleanuparr bootstrap sets its own wait.
-    Ok(Action::requeue(
-        cleanuparr_bootstrap
-            .retry
-            .map_or(requeue, |r| r.min(requeue)),
-    ))
+    // An unfinished bootstrap sets its own wait.
+    let requeue = cleanuparr_bootstrap
+        .retry
+        .map_or(requeue, |r| r.min(requeue));
+    let requeue = houndarr_bootstrap.retry.map_or(requeue, |r| r.min(requeue));
+    Ok(Action::requeue(requeue))
 }
 
 /// Refresh the `servarr_operator_managed_apps` gauge from a fresh list of ServarrApps.
@@ -2123,6 +2137,8 @@ struct StatusConditions {
     cleanuparr_config: Option<Condition>,
     /// Houndarr cross-app sync result (only set for Houndarr apps with sync enabled).
     houndarr_sync: Option<Condition>,
+    /// Houndarr account bootstrap result (only set when `adminCredentials` is set, #786).
+    houndarr_bootstrap: Option<Condition>,
     /// Backup restore result (only set when a restore was attempted this reconcile).
     restore: Option<Condition>,
     /// Download-client data health (only set for Transmission apps with health checking
@@ -2199,6 +2215,7 @@ async fn update_status(
         cleanuparr_bootstrap: cleanuparr_bootstrap_condition,
         cleanuparr_config: cleanuparr_config_condition,
         houndarr_sync: houndarr_sync_condition,
+        houndarr_bootstrap: houndarr_bootstrap_condition,
         restore: restore_condition,
         download_data: download_data_condition,
         peer_check,
@@ -2316,6 +2333,7 @@ async fn update_status(
         cleanuparr_bootstrap_condition,
         cleanuparr_config_condition,
         houndarr_sync_condition,
+        houndarr_bootstrap_condition,
         restore_condition,
         download_data_condition,
         queue_observed,
@@ -6504,6 +6522,7 @@ mod tests {
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
                 houndarr_sync: None,
+                houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
@@ -6594,6 +6613,7 @@ mod tests {
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
                 houndarr_sync: None,
+                houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,

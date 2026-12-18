@@ -109,6 +109,7 @@ spec:
 - **Cleanuparr setup** -- With `adminCredentials`, the operator makes the Cleanuparr account and stores its API key. With `appConfig.cleanuparr`, it turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker, and it sets the cleanup rules with defaults. While the first-run setup is not finished, the operator limits the first-run routes to its own pods with a NetworkPolicy.
 - **Download loop detection** -- Sonarr, Radarr, and Lidarr report the items that they download again and again. With `tagDetectedItems`, the operator adds a `looping` tag to the parent entity of each detected item.
 - **Houndarr sync** -- Houndarr automatically registers discovered *arr instances, using the admin credentials secret
+- **Houndarr setup** -- With `adminCredentials`, the operator makes the Houndarr admin account on first run and logs in to verify it. While the first-run setup is not finished, the operator limits the first-run setup routes to its own pods with a NetworkPolicy.
 - **Unpackerr config** -- Unpackerr writes its `unpackerr.conf` from the *arr instances listed in its app config
 - **App configuration** -- Transmission settings.json, SABnzbd host whitelist, Prowlarr custom indexers
 - **SSH bastion** -- jump host with per-user access modes (shell, sftp, scp, rsync, restricted-rsync)

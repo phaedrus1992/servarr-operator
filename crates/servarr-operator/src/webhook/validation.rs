@@ -8,8 +8,8 @@ use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_
 use settings::{
     validate_admin_credentials, validate_admin_secret_not_derived, validate_app_config_match,
     validate_backup_retention, validate_backup_schedule, validate_cleanuparr_config,
-    validate_download_loop_detection, validate_indexer_definition_names, validate_seerr_migration,
-    validate_transmission_settings,
+    validate_download_loop_detection, validate_houndarr_admin_credentials,
+    validate_indexer_definition_names, validate_seerr_migration, validate_transmission_settings,
 };
 use ssh::{
     validate_ssh_bastion_inputs, validate_ssh_security_context, validate_ssh_shell_override,
@@ -95,6 +95,9 @@ pub(super) async fn validate_spec(
 
     // Rule 11: adminCredentials.secretName must be non-empty when set
     validate_admin_credentials(&parsed, &mut errors);
+
+    // Rule 11a: the generic and legacy Houndarr admin references must agree (#786)
+    validate_houndarr_admin_credentials(&parsed, &mut errors);
 
     // Rule 11b: adminCredentials.secretName must not be the operator's derived rpc-password Secret
     let app_name = object.pointer("/metadata/name").and_then(|v| v.as_str());

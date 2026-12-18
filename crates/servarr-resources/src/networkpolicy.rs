@@ -102,7 +102,7 @@ fn build_ingress_rules(
 ) -> Vec<NetworkPolicyIngressRule> {
     let mut rules = Vec::new();
 
-    // Cleanuparr first-run: restrict ingress to operator pods only (#973).
+    // First-run bootstrap: restrict ingress to operator pods only (#973, #786).
     // The first-run routes need no login, so any pod that can reach the Service
     // could create the first account before the operator does.
     if app.bootstrap_pending() {
@@ -138,7 +138,7 @@ fn build_ingress_rules(
         // pods. Fall through to the normal rules (graceful degradation).
         tracing::warn!(
             app = %common::app_name(app),
-            "OPERATOR_NAMESPACE is not set; Cleanuparr first-run ingress is not restricted"
+            "OPERATOR_NAMESPACE is not set; first-run bootstrap ingress is not restricted"
         );
     }
 

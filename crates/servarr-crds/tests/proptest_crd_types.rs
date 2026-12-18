@@ -949,7 +949,7 @@ proptest::proptest! {
     fn houndarr_sync_spec_roundtrips(
         enabled in proptest::bool::ANY,
         namespace_scope in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
-        admin_credentials_secret in "[a-z][a-z0-9-]{0,30}",
+        admin_credentials_secret in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
         search_defaults in proptest::option::of(proptest::array::uniform3(proptest::bool::ANY)
             .prop_map(|[missing_enabled, cutoff_enabled, upgrade_enabled]| HoundarrSearchDefaults {
                 batch_size: missing_enabled.then_some(3),

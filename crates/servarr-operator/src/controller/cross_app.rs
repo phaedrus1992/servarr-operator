@@ -247,9 +247,11 @@ pub(super) async fn sync_cleanuparr_apps(
 /// Sync Sonarr and Radarr into Houndarr via its session/CSRF-protected settings form.
 ///
 /// Called on every reconcile when `houndarr_sync.enabled` is true. Houndarr has no
-/// JSON registration API (see `HoundarrClient`), so this logs in as
-/// `houndarr_sync.admin_credentials_secret`'s username/password on every reconcile
-/// rather than reusing a long-lived client.
+/// JSON registration API (see `HoundarrClient`), so this logs in as the admin
+/// account's username/password on every reconcile rather than reusing a
+/// long-lived client. The Secret comes from the generic
+/// `spec.adminCredentials.secretName`, or the legacy
+/// `houndarrSync.adminCredentialsSecret` when the generic reference is absent (#786).
 pub(super) async fn sync_houndarr_apps(
     client: &Client,
     houndarr: &ServarrApp,
@@ -259,14 +261,12 @@ pub(super) async fn sync_houndarr_apps(
     let houndarr_name = houndarr.name_any();
     let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
 
-    let creds_secret = houndarr
-        .spec
-        .houndarr_sync
-        .as_ref()
-        .map(|s| s.admin_credentials_secret.as_str())
-        .ok_or_else(|| {
-            TenantSafeMessage::new("houndarrSync is enabled but adminCredentialsSecret is not set")
-        })?;
+    let creds_secret = houndarr.spec.houndarr_admin_secret().ok_or_else(|| {
+        TenantSafeMessage::new(
+            "houndarrSync is enabled but no admin credentials Secret is set; \
+             set spec.adminCredentials.secretName",
+        )
+    })?;
     let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
         .await
         .map_err(|e| {

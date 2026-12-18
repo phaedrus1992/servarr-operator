@@ -149,6 +149,39 @@ pub struct ServarrAppSpec {
     pub admin_credentials: Option<AdminCredentialsSpec>,
 }
 
+impl ServarrAppSpec {
+    /// Resolve the admin-credentials Secret name that Houndarr sync logs in with.
+    ///
+    /// The generic `adminCredentials.secretName` wins. The legacy
+    /// `houndarrSync.adminCredentialsSecret` is the fallback for installations
+    /// that predate the generic reference (#786). Returns `None` when neither
+    /// reference is set, so the caller can report missing credentials instead of
+    /// attempting a login.
+    ///
+    /// The webhook rejects a spec that sets both references to different names,
+    /// so when both are present they are equal and the generic name is returned.
+    pub fn houndarr_admin_secret(&self) -> Option<&str> {
+        let generic = self
+            .admin_credentials
+            .as_ref()
+            .map(|credentials| credentials.secret_name.as_str());
+        let legacy = self
+            .houndarr_sync
+            .as_ref()
+            .and_then(|sync| sync.admin_credentials_secret.as_deref());
+        generic.or(legacy)
+    }
+
+    /// True when the generic admin-credentials reference is set.
+    ///
+    /// The Houndarr first-run bootstrap only accepts the generic reference, not
+    /// the legacy `houndarrSync.adminCredentialsSecret` (#786). An installation
+    /// with only the legacy reference authenticates sync but gets no bootstrap.
+    pub fn houndarr_bootstrap_available(&self) -> bool {
+        self.admin_credentials.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AppType {
     #[default]
@@ -313,13 +346,15 @@ pub(crate) fn nullable_app_config_schema(generator: &mut SchemaGenerator) -> Sch
 }
 
 impl ServarrApp {
-    /// True when the Cleanuparr first-run bootstrap has not finished yet.
+    /// True when a first-run bootstrap has not finished yet.
     ///
-    /// The first-run routes of Cleanuparr need no login, so the operator restricts
-    /// ingress to its own pods while this is true (#973). Any pod that can reach
-    /// the Service could create the first account before the operator does.
+    /// The first-run routes of Cleanuparr and Houndarr need no login, so the
+    /// operator restricts ingress to its own pods while this is true (#973, #786).
+    /// Any pod that can reach the Service could create the first account before
+    /// the operator does.
     pub fn bootstrap_pending(&self) -> bool {
-        if self.spec.app != AppType::Cleanuparr || self.spec.admin_credentials.is_none() {
+        let bootstrap_app = matches!(self.spec.app, AppType::Cleanuparr | AppType::Houndarr);
+        if !bootstrap_app || self.spec.admin_credentials.is_none() {
             return false;
         }
         let ready = self.status.as_ref().is_some_and(|status| {

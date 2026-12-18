@@ -29,7 +29,10 @@ pub use cleanuparr::{
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;
-pub use houndarr::{HoundarrClient, HoundarrSearchModes};
+pub use houndarr::{
+    HoundarrBootstrap, HoundarrClient, HoundarrCreateOutcome, HoundarrLoginOutcome,
+    HoundarrSearchModes, HoundarrSetupStatus, validate_account as validate_houndarr_account,
+};
 pub use jellyfin::JellyfinClient;
 pub use k8s::{SecretError, read_secret_key};
 pub use maintainerr::MaintainerrClient;

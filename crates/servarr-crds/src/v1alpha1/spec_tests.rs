@@ -111,14 +111,14 @@ fn prop_app_type_schema_is_idempotent() {
     );
 }
 
-/// `bootstrap_pending` gates the Cleanuparr first-run ingress restriction (#973).
-/// The network policy keeps ingress closed until the bootstrap Job finishes, so a
+/// `bootstrap_pending` gates the first-run ingress restriction (#973, #786).
+/// The network policy keeps ingress closed until the bootstrap finishes, so a
 /// wrong answer here opens or closes the wrong door. This test pins each branch:
-/// a non-Cleanuparr app is never pending, Cleanuparr without admin credentials is
-/// never pending, and Cleanuparr with credentials is pending until the
-/// `BootstrapReady` condition reports `True`.
+/// a non-bootstrap app is never pending, a bootstrap app without admin
+/// credentials is never pending, and a bootstrap app with credentials is pending
+/// until the `BootstrapReady` condition reports `True`.
 #[test]
-fn bootstrap_pending_tracks_cleanuparr_first_run() {
+fn bootstrap_pending_tracks_first_run() {
     use super::super::status::{Condition, condition_types};
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
@@ -142,7 +142,7 @@ fn bootstrap_pending_tracks_cleanuparr_first_run() {
         status,
     };
 
-    // A non-Cleanuparr app is never bootstrap-pending, even with credentials.
+    // A non-bootstrap app is never bootstrap-pending, even with credentials.
     assert!(
         !app(AppType::Sonarr, creds.clone(), None).bootstrap_pending(),
         "Sonarr must never be bootstrap-pending"
@@ -158,6 +158,12 @@ fn bootstrap_pending_tracks_cleanuparr_first_run() {
     assert!(
         app(AppType::Cleanuparr, creds.clone(), None).bootstrap_pending(),
         "Cleanuparr with credentials and no status must be bootstrap-pending"
+    );
+
+    // Houndarr with credentials and no status is bootstrap-pending.
+    assert!(
+        app(AppType::Houndarr, creds.clone(), None).bootstrap_pending(),
+        "Houndarr with credentials and no status must be bootstrap-pending"
     );
 
     // A BootstrapReady condition that is not True keeps it pending.
@@ -184,9 +190,51 @@ fn bootstrap_pending_tracks_cleanuparr_first_run() {
         ..Default::default()
     });
     assert!(
-        !app(AppType::Cleanuparr, creds, ready).bootstrap_pending(),
+        !app(AppType::Cleanuparr, creds.clone(), ready.clone()).bootstrap_pending(),
         "a BootstrapReady condition of True must clear bootstrap-pending"
     );
+
+    // Houndarr with a True condition clears the pending state.
+    assert!(
+        !app(AppType::Houndarr, creds, ready).bootstrap_pending(),
+        "Houndarr with a True condition must clear bootstrap-pending"
+    );
+}
+
+/// `houndarr_admin_secret` prefers the generic reference and falls back to the
+/// legacy one; `houndarr_bootstrap_available` is true only with the generic one (#786).
+#[test]
+fn houndarr_admin_secret_resolution() {
+    let spec = |generic: Option<&str>, legacy: Option<&str>| ServarrAppSpec {
+        admin_credentials: generic.map(|name| AdminCredentialsSpec {
+            secret_name: name.to_string(),
+        }),
+        houndarr_sync: Some(HoundarrSyncSpec {
+            admin_credentials_secret: legacy.map(str::to_string),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // Generic only: sync uses it, bootstrap is available.
+    let generic_only = spec(Some("generic-admin"), None);
+    assert_eq!(generic_only.houndarr_admin_secret(), Some("generic-admin"));
+    assert!(generic_only.houndarr_bootstrap_available());
+
+    // Legacy only: sync authenticates with it, but bootstrap is not available.
+    let legacy_only = spec(None, Some("legacy-admin"));
+    assert_eq!(legacy_only.houndarr_admin_secret(), Some("legacy-admin"));
+    assert!(!legacy_only.houndarr_bootstrap_available());
+
+    // Both set (the webhook rejects a mismatch, so they are equal): generic wins.
+    let both = spec(Some("shared-admin"), Some("shared-admin"));
+    assert_eq!(both.houndarr_admin_secret(), Some("shared-admin"));
+    assert!(both.houndarr_bootstrap_available());
+
+    // Neither set: no secret to log in with.
+    let neither = spec(None, None);
+    assert_eq!(neither.houndarr_admin_secret(), None);
+    assert!(!neither.houndarr_bootstrap_available());
 }
 
 /// `AppType::inline_schema` must return `true` so the enum is inlined into the spec schema

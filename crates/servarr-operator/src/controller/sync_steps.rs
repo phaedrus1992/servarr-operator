@@ -11,6 +11,7 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 use super::cleanuparr_bootstrap;
 use super::cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
+use super::houndarr_bootstrap;
 use super::prowlarr_sync::sync_prowlarr_apps;
 use super::seerr_sync::sync_seerr_servers;
 use super::{
@@ -223,8 +224,12 @@ pub(super) async fn maybe_sync_houndarr(
     client: &Client,
     app: &ServarrApp,
     ns: &str,
+    bootstrap: &houndarr_bootstrap::Outcome,
     base_url_override: Option<&str>,
 ) -> Option<Condition> {
+    if let Some(wait) = houndarr_bootstrap::sync_wait_condition(app, bootstrap) {
+        return Some(wait);
+    }
     if app.spec.app != AppType::Houndarr {
         return None;
     }
@@ -274,6 +279,14 @@ mod tests {
         cleanuparr_bootstrap::Outcome {
             condition: None,
             key_ready: false,
+            retry: None,
+        }
+    }
+
+    fn no_houndarr_bootstrap() -> houndarr_bootstrap::Outcome {
+        houndarr_bootstrap::Outcome {
+            condition: None,
+            login_ready: false,
             retry: None,
         }
     }
@@ -600,7 +613,8 @@ mod tests {
             },
         );
         app.spec.houndarr_sync = Some(HoundarrSyncSpec::default());
-        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        let result =
+            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
         assert!(result.is_none());
     }
 
@@ -614,7 +628,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        let result =
+            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
         assert!(result.is_none());
     }
 
@@ -632,7 +647,8 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        let result =
+            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
         assert!(result.is_none());
     }
 
@@ -812,7 +828,8 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        let result = maybe_sync_houndarr(&client, &app, "test", None).await;
+        let result =
+            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
         let condition = result.expect("the sync ran");
         assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);
     }

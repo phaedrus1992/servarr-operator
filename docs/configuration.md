@@ -1435,19 +1435,59 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 | `searchDefaults.batchSize` | `uint32`, 1 or more | Unset, so Houndarr uses its default |
 | `searchDefaults.hourlyCap` | `uint32` | Unset, so Houndarr uses its default |
 | `searchDefaults.sonarrSearchMode` | `episode` or `season_context` | Unset, so Houndarr uses its default |
-| `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
+| `adminCredentialsSecret` | `string` | Legacy fallback. Secret with `username`/`password` keys for Houndarr's own login |
+
+The operator reads the admin credentials from the generic `adminCredentials.secretName` when it is set.
+The legacy `adminCredentialsSecret` is the fallback for installations that predate the generic reference (#786).
+When both are set, they must name the same Secret; the webhook rejects a mismatch.
 
 ```yaml
 spec:
   app: Houndarr
+  adminCredentials:
+    secretName: houndarr-admin
   houndarrSync:
     enabled: true
-    adminCredentialsSecret: houndarr-admin
 ```
 
 `searchDefaults` applies only when the operator registers an instance.
 The operator does not change an instance that Houndarr already has.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
+
+#### Houndarr first-run setup
+
+A `Houndarr` app with `adminCredentials` gets its admin account from the operator (#786).
+The operator never edits the `adminCredentials` Secret.
+The `username` must have 3 to 32 characters, and the `password` must have at least 8 characters.
+
+The operator takes these steps on each reconcile:
+
+1. It reads the setup state of Houndarr. When no account exists, it makes one from the Secret.
+2. It logs in with the credentials. The `BootstrapReady` condition becomes `True` after login works.
+
+Sync waits until `BootstrapReady` is `True`.
+The Gateway route of the app is not made until `BootstrapReady` is `True`.
+An existing route stays in place.
+The first-run setup routes of Houndarr need no login.
+The operator sets a NetworkPolicy that limits these routes to the operator pods while `BootstrapReady` is not `True` (#786).
+The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
+When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
+
+The reasons of `BootstrapReady` when it is `False`:
+
+| Reason | Meaning |
+|---|---|
+| `AdminCredentialsMissing` | `adminCredentials` is not set. |
+| `AdminCredentialsSecretMissing` | The operator cannot read the Secret. |
+| `AdminCredentialsIncomplete` | The Secret has no `username` or `password` key. |
+| `BootstrapCredentialsInvalid` | The user name or password is outside the Houndarr limits. |
+| `BootstrapSetupRejected` | Houndarr rejects the setup form. |
+| `BootstrapCredentialsRejected` | Houndarr rejects the credentials of an existing account. |
+| `BootstrapRecoveryRequired` | Houndarr has an account that the operator did not make. Verify the credentials or reset the account. |
+| `BootstrapRateLimited` | Houndarr limits the login rate. The operator waits. |
+| `HoundarrUnreachable` | Houndarr gives no answer. |
+| `HoundarrUnexpectedResponse` | Houndarr gives an answer that the operator cannot use. |
+| `ServiceUnavailable` | The operator cannot build the Houndarr Service URL. |
 
 ---
 

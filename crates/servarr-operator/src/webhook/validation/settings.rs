@@ -16,6 +16,30 @@ pub(super) fn validate_admin_credentials(spec: &ServarrAppSpec, errors: &mut Vec
     }
 }
 
+/// The generic `adminCredentials.secretName` and the legacy
+/// `houndarrSync.adminCredentialsSecret` must name the same Secret when both are
+/// set (#786). A mismatch would leave sync and bootstrap reading different
+/// credentials, so admission rejects it.
+pub(super) fn validate_houndarr_admin_credentials(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    let generic = spec
+        .admin_credentials
+        .as_ref()
+        .map(|credentials| credentials.secret_name.as_str());
+    let legacy = spec
+        .houndarr_sync
+        .as_ref()
+        .and_then(|sync| sync.admin_credentials_secret.as_deref());
+    if let (Some(generic), Some(legacy)) = (generic, legacy)
+        && generic != legacy
+    {
+        errors.push(format!(
+            "adminCredentials.secretName '{}' and houndarrSync.adminCredentialsSecret '{}' \
+             must name the same Secret",
+            generic, legacy
+        ));
+    }
+}
+
 /// A Transmission app gets a derived Secret named `<app>-rpc-password`. If the admin Secret has
 /// that name, the operator would hash its own hash on each reconcile and lose the password.
 pub(super) fn validate_admin_secret_not_derived(
