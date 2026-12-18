@@ -1,6 +1,6 @@
 # Unattended run report: 2026-12-18
 
-Branch: `unattended/local-main`. Base: `origin/release/1.x`. 56 commits, all signed with SSH/1Password.
+Branch: `unattended/local-main`. Base: `origin/release/1.x`. 59 commits, all signed with SSH/1Password.
 
 ## Rules of the run
 
@@ -91,7 +91,31 @@ Branch: `unattended/local-main`. Base: `origin/release/1.x`. 56 commits, all sig
 
 ## Review of the whole branch
 
-*This section is filled after `nbl-dev:pre-pr-review` runs.*
+The review ran over the whole branch diff against `origin/release/1.x`.
+
+### Analyzers that ran
+
+- Semgrep over the diff, 19 rulesets. It found 10 findings.
+- A manual read of the high-risk code: #924 (Houndarr adoption), #975 (webhook path validation), #976 (transport error detail), #891 (Transmission RPC whitelist), #981 (Cleanuparr settings sync), and #980 (rule format validation).
+
+### Findings and outcomes
+
+Semgrep found 10 findings. All 10 are false positives.
+
+- 5 in `.github/smoke-test/smoke-test.sh`: unquoted command substitution and variable expansion. The script captures command output and expands variables on purpose.
+- 2 in `Dockerfile`: missing `USER`. The image runs as non-root. The distroless base image sets `User: 65532`, which I confirmed against the registry.
+- 2 in `docs/troubleshooting.md`: `http://` example URLs. They use placeholder in-cluster hostnames, not a real endpoint.
+- 1 in `cleanuparr_settings_tests.rs`: a panic in a function that returns `Result`. It is a `.expect` in a test helper, and tests may panic.
+
+The manual read found one real bug, in #981. The `sections::combine` function dropped a lone `ServiceUnavailable` failure and reported it as `ReadFailed` with an empty message. I fixed it and added three regression tests (commit `cb8317e`).
+
+The editorconfig gate caught 7 files that ended without a final newline. I fixed them (commit `34c5865`).
+
+I filed #988 for a tooling gap: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag.
+
+### Analyzers that did not run
+
+The rubric fetch failed, because `gh` cannot reach `netboxlabs/applied-ai`. So `process-findings.py` and `check-ledger.py` did not run. I triaged the Semgrep findings by hand instead.
 
 ## Lessons
 
