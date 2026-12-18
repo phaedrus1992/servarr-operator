@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
+- Sign every published image with cosign keyless signing, and attach an SBOM and a build provenance attestation to it. A verify step fails the release when the signature does not check out. Two Trivy scans watch the image: a pull request builds it and fails on a fixable HIGH or CRITICAL CVE, and a weekly workflow scans the published image. See `docs/image-verification.md` to verify an image yourself (#955).
+
 ### Fixed
 
 - Keys in `appConfig.transmission.settings` now replace only the operator default with the same name. Before, a `transmission` block dropped all the defaults. An app with its own `settings` now also gets the other defaults at each start (#888).

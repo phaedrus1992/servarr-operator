@@ -184,6 +184,7 @@ kubectl get pods
 - [Hardware Transcoding](docs/nfd-gpu-transcoding.md) -- enabling GPU transcoding for Jellyfin and Plex
 - [Backup and Restore](docs/backup-restore.md) -- API-driven and volume-level backups
 - [Admin Credentials](docs/admin-credentials.md) -- declarative admin account management
+- [Image Verification](docs/image-verification.md) -- verify the signature, SBOM, and provenance of a published image
 - [Troubleshooting](docs/troubleshooting.md) -- common issues and diagnosis
 - [Contributing](docs/contributing.md) -- development setup and CI commit message flags
 
