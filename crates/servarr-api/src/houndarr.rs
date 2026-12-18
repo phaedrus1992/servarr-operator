@@ -38,8 +38,13 @@ use serde::Deserialize;
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
+mod bootstrap;
 mod search_modes;
 
+pub use bootstrap::{
+    HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
+    validate_account,
+};
 pub use search_modes::HoundarrSearchModes;
 
 const SESSION_COOKIE_NAME: &str = "houndarr_session";

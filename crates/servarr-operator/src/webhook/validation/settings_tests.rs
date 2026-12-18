@@ -243,6 +243,58 @@ fn other_admin_secret_names_apps_and_missing_names_are_accepted() {
     assert!(errors.is_empty(), "got {errors:?}");
 }
 
+// ── validate_houndarr_admin_credentials ──
+
+fn spec_with_houndarr_refs(generic: Option<&str>, legacy: Option<&str>) -> ServarrAppSpec {
+    let mut spec = minimal_spec(AppType::Houndarr);
+    spec.admin_credentials = generic.map(|name| AdminCredentialsSpec {
+        secret_name: name.into(),
+    });
+    spec.houndarr_sync = Some(HoundarrSyncSpec {
+        admin_credentials_secret: legacy.map(str::to_owned),
+        ..Default::default()
+    });
+    spec
+}
+
+/// The generic and legacy Houndarr admin references must name the same Secret
+/// when both are set (#786). A mismatch would leave sync and bootstrap reading
+/// different credentials.
+#[test]
+fn houndarr_admin_refs_must_agree_when_both_set() {
+    let mut errors = Vec::new();
+    validate_houndarr_admin_credentials(
+        &spec_with_houndarr_refs(Some("houndarr-admin"), Some("old-houndarr-admin")),
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "got {errors:?}");
+    assert!(errors[0].contains("houndarr-admin"), "got {errors:?}");
+    assert!(errors[0].contains("old-houndarr-admin"), "got {errors:?}");
+}
+
+#[test]
+fn houndarr_admin_refs_agree_or_single_reference_is_accepted() {
+    let mut errors = Vec::new();
+    // Both set to the same name.
+    validate_houndarr_admin_credentials(
+        &spec_with_houndarr_refs(Some("houndarr-admin"), Some("houndarr-admin")),
+        &mut errors,
+    );
+    // Only the generic reference.
+    validate_houndarr_admin_credentials(
+        &spec_with_houndarr_refs(Some("houndarr-admin"), None),
+        &mut errors,
+    );
+    // Only the legacy reference.
+    validate_houndarr_admin_credentials(
+        &spec_with_houndarr_refs(None, Some("old-houndarr-admin")),
+        &mut errors,
+    );
+    // Neither reference.
+    validate_houndarr_admin_credentials(&spec_with_houndarr_refs(None, None), &mut errors);
+    assert!(errors.is_empty(), "got {errors:?}");
+}
+
 // ── validate_transmission_settings ──
 
 #[test]

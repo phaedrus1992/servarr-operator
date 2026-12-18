@@ -1095,10 +1095,13 @@ spec:
                 properties:
                   adminCredentialsSecret:
                     description: |-
-                      Secret holding Houndarr's own admin login (keys: `username`, `password`),
-                      needed for the session-cookie login `HoundarrClient` performs. Same
-                      Secret shape as the existing admin-credentials pattern
-                      (`docs/admin-credentials.md`).
+                      Legacy admin login Secret (keys: `username`, `password`) for the
+                      session-cookie login `HoundarrClient` performs. Same Secret shape as the
+                      admin-credentials pattern (`docs/admin-credentials.md`).
+
+                      Optional: the generic `spec.adminCredentials.secretName` is preferred
+                      when set (#786). Setting both to different names is a validation error.
+                    nullable: true
                     type: string
                   enabled:
                     default: false
@@ -1145,8 +1148,6 @@ spec:
                         description: Search for upgrades.
                         type: boolean
                     type: object
-                required:
-                - adminCredentialsSecret
                 type: object
               image:
                 nullable: true
