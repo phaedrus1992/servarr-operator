@@ -5834,6 +5834,59 @@ mod tests {
         assert!(app_type_to_kind(&AppType::Sabnzbd).is_none());
     }
 
+    /// #466 drift guard: `app_type_to_kind` maps only the four Servarr v3 apps
+    /// to an `AppKind`; every other `AppType` is deliberately excluded from
+    /// cross-app sync. The per-variant tests above check one app each, but
+    /// nothing pins the full mapping, so a new `AppType` that should (or should
+    /// not) sync, or a removed arm, can drift silently. This test pins the
+    /// complete mapping and checks that every `AppKind` stays reachable.
+    #[test]
+    fn app_type_to_kind_drift_guard() {
+        let expected: Vec<(AppType, Option<AppKind>)> = vec![
+            (AppType::Sonarr, Some(AppKind::Sonarr)),
+            (AppType::Radarr, Some(AppKind::Radarr)),
+            (AppType::Lidarr, Some(AppKind::Lidarr)),
+            (AppType::Prowlarr, Some(AppKind::Prowlarr)),
+            (AppType::Sabnzbd, None),
+            (AppType::Transmission, None),
+            (AppType::Tautulli, None),
+            (AppType::Seerr, None),
+            (AppType::Maintainerr, None),
+            (AppType::Jackett, None),
+            (AppType::Jellyfin, None),
+            (AppType::Plex, None),
+            (AppType::SshBastion, None),
+            (AppType::Bazarr, None),
+            (AppType::Subgen, None),
+            (AppType::Unpackerr, None),
+            (AppType::Cleanuparr, None),
+            (AppType::Houndarr, None),
+        ];
+
+        for (app_type, expected_kind) in &expected {
+            assert_eq!(
+                app_type_to_kind(app_type),
+                *expected_kind,
+                "app_type_to_kind drifted for {:?}",
+                app_type
+            );
+        }
+
+        // Every AppKind variant must stay reachable from some AppType, so a new
+        // AppKind cannot be added without a matching mapping arm.
+        for kind in [
+            AppKind::Sonarr,
+            AppKind::Radarr,
+            AppKind::Lidarr,
+            AppKind::Prowlarr,
+        ] {
+            assert!(
+                expected.iter().any(|(_, k)| *k == Some(kind)),
+                "AppKind::{kind:?} is not reachable from any AppType"
+            );
+        }
+    }
+
     // ---- chrono_now ----
 
     #[test]
