@@ -1103,6 +1103,14 @@ spec:
                       when set (#786). Setting both to different names is a validation error.
                     nullable: true
                     type: string
+                  adoptExistingRegistrations:
+                    default: false
+                    description: |-
+                      Take over Houndarr instances that exist by name but that the operator did not
+                      create (#924). When false, such instances stay unmanaged and the operator
+                      reports `ExistingRegistrationUnmanaged`. Adoption also needs an exact
+                      name/type/URL match and a unique upstream instance ID.
+                    type: boolean
                   enabled:
                     default: false
                     description: Enable Houndarr cross-app sync.

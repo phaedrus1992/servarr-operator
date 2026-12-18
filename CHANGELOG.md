@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
 - Add `defaultConfigStorageClass` and the `PvcVolume.allowClusterDefault` field. A protected config claim for Cleanuparr, Houndarr or Unpackerr now resolves its StorageClass explicitly, and the ServarrApp reports a `ConfigStorageReady` condition when it cannot (#820).
+- Add `houndarrSync.adoptExistingRegistrations` and the `ExistingRegistrationUnmanaged` condition. The operator keeps a mapping from the source app UID to the Houndarr instance ID, and applies `searchDefaults` to instances that it already manages. When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match (#924).
 
 ### Changed
 

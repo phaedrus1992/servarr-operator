@@ -31,7 +31,8 @@ pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;
 pub use houndarr::{
     HoundarrBootstrap, HoundarrClient, HoundarrCreateOutcome, HoundarrLoginOutcome,
-    HoundarrSearchModes, HoundarrSetupStatus, validate_account as validate_houndarr_account,
+    HoundarrSearchModes, HoundarrSetupStatus, InstanceForm, RegisteredInstance, SearchModeFlags,
+    validate_account as validate_houndarr_account,
 };
 pub use jellyfin::JellyfinClient;
 pub use k8s::{SecretError, read_secret_key};

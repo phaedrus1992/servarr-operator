@@ -220,28 +220,35 @@ pub(super) async fn maybe_sync_cleanuparr(
 }
 
 /// Run the Houndarr cross-app sync when the app is a Houndarr with sync enabled.
+///
+/// Returns the sync condition plus the adoption report (#924): an
+/// `ExistingRegistrationUnmanaged` condition that names the instances the
+/// operator does not manage. The bootstrap wait condition takes precedence:
+/// sync does not run until the first-run account setup finishes (#786).
 pub(super) async fn maybe_sync_houndarr(
     client: &Client,
     app: &ServarrApp,
     ns: &str,
     bootstrap: &houndarr_bootstrap::Outcome,
     base_url_override: Option<&str>,
-) -> Option<Condition> {
+) -> Vec<Condition> {
     if let Some(wait) = houndarr_bootstrap::sync_wait_condition(app, bootstrap) {
-        return Some(wait);
+        return vec![wait];
     }
     if app.spec.app != AppType::Houndarr {
-        return None;
+        return Vec::new();
     }
-    let sync_spec = app.spec.houndarr_sync.as_ref()?;
+    let Some(sync_spec) = app.spec.houndarr_sync.as_ref() else {
+        return Vec::new();
+    };
     if !sync_spec.enabled {
-        return None;
+        return Vec::new();
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
-    let result = sync_houndarr_apps(client, app, target_ns, base_url_override).await;
-    Some(result_to_condition(
-        result,
+    let sync_result = sync_houndarr_apps(client, app, target_ns, base_url_override).await;
+    let sync_condition = result_to_condition(
+        sync_result.as_ref().map(|_| ()).map_err(|e| e.clone()),
         ConditionSpec {
             condition_type: condition_types::HOUNDARR_SYNC_READY,
             ok_reason: "SyncComplete",
@@ -251,7 +258,28 @@ pub(super) async fn maybe_sync_houndarr(
         },
         &app.name_any(),
         &now,
-    ))
+    );
+    let adoption_condition = match sync_result {
+        Ok(unmanaged) if unmanaged.is_empty() => Condition::ok(
+            condition_types::EXISTING_REGISTRATION_UNMANAGED,
+            "AllManaged",
+            TenantSafeMessage::new("Every discovered instance is managed"),
+            &now,
+        ),
+        Ok(unmanaged) => Condition::ok(
+            condition_types::EXISTING_REGISTRATION_UNMANAGED,
+            "InstancesUnmanaged",
+            TenantSafeMessage::new(format!("Not managed: {}", unmanaged.join(", "))),
+            &now,
+        ),
+        Err(_) => Condition::unknown(
+            condition_types::EXISTING_REGISTRATION_UNMANAGED,
+            "SyncNotRun",
+            TenantSafeMessage::new("The Houndarr sync did not run"),
+            &now,
+        ),
+    };
+    vec![sync_condition, adoption_condition]
 }
 
 #[cfg(test)]
@@ -615,7 +643,7 @@ mod tests {
         app.spec.houndarr_sync = Some(HoundarrSyncSpec::default());
         let result =
             maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
-        assert!(result.is_none());
+        assert!(result.is_empty());
     }
 
     #[tokio::test]
@@ -630,7 +658,7 @@ mod tests {
         );
         let result =
             maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
-        assert!(result.is_none());
+        assert!(result.is_empty());
     }
 
     #[tokio::test]
@@ -649,7 +677,7 @@ mod tests {
         });
         let result =
             maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
-        assert!(result.is_none());
+        assert!(result.is_empty());
     }
 
     // ---- Run paths (#977): the sync runs and reports a failed condition ----
@@ -828,9 +856,10 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        let result =
+        let conditions =
             maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
-        let condition = result.expect("the sync ran");
+        assert!(!conditions.is_empty(), "the sync ran");
+        let condition = conditions[0].clone();
         assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);
     }
 }
