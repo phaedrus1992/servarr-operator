@@ -103,6 +103,10 @@ pub mod condition_types {
     pub const CLEANUPARR_CONFIG_READY: &str = "CleanuparrConfigReady";
     /// Cross-app sync health for Houndarr (True = last sync OK, False = last sync failed).
     pub const HOUNDARR_SYNC_READY: &str = "HoundarrSyncReady";
+    /// True when a Houndarr instance matches an app by name but the operator did not create
+    /// it and could not adopt it, so its settings stay unmanaged (#924). False when every
+    /// matched instance is managed.
+    pub const EXISTING_REGISTRATION_UNMANAGED: &str = "ExistingRegistrationUnmanaged";
     /// Backup restore result (True = restore succeeded, False = restore failed).
     pub const RESTORE_READY: &str = "RestoreReady";
     /// Transmission refuses an RPC request that has no credentials (#942).

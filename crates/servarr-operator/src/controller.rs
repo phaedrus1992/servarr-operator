@@ -46,6 +46,7 @@ mod cleanuparr_settings;
 mod cross_app;
 mod download_loops;
 mod health_throttle;
+mod houndarr_adopt;
 mod houndarr_bootstrap;
 mod loop_analysis;
 mod observation;
@@ -2135,8 +2136,11 @@ struct StatusConditions {
     cleanuparr_bootstrap: Option<Condition>,
     /// Cleanuparr feature settings result (only set with `appConfig.cleanuparr`, #792).
     cleanuparr_config: Option<Condition>,
-    /// Houndarr cross-app sync result (only set for Houndarr apps with sync enabled).
-    houndarr_sync: Option<Condition>,
+    /// Houndarr cross-app sync result, plus the adoption report (only set for
+    /// Houndarr apps with sync enabled). The sync condition comes first; the
+    /// `ExistingRegistrationUnmanaged` condition follows when instances stay
+    /// unmanaged (#924).
+    houndarr_sync: Vec<Condition>,
     /// Houndarr account bootstrap result (only set when `adminCredentials` is set, #786).
     houndarr_bootstrap: Option<Condition>,
     /// Backup restore result (only set when a restore was attempted this reconcile).
@@ -2332,7 +2336,6 @@ async fn update_status(
         cleanuparr_sync_condition,
         cleanuparr_bootstrap_condition,
         cleanuparr_config_condition,
-        houndarr_sync_condition,
         houndarr_bootstrap_condition,
         restore_condition,
         download_data_condition,
@@ -2340,6 +2343,7 @@ async fn update_status(
     ]
     .into_iter()
     .flatten()
+    .chain(houndarr_sync_condition)
     .chain(download_loops)
     {
         status.set_condition(cond);
@@ -2771,6 +2775,9 @@ async fn try_restore(
 #[derive(Debug)]
 pub(crate) struct DiscoveredApp {
     name: String,
+    /// The Kubernetes UID of the app. The Houndarr adoption path keys its
+    /// registration mapping on this UID, so it stays stable across a rename (#924).
+    uid: String,
     app_type: AppType,
     /// Hostname component (e.g. `"sonarr.default.svc"`).
     host: String,
@@ -2868,6 +2875,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
         discovered.push(DiscoveredApp {
             name: app.name_any(),
+            uid: app.uid().map(|u| u.to_string()).unwrap_or_default(),
             app_type: app.spec.app.clone(),
             host,
             port,
@@ -6521,7 +6529,7 @@ mod tests {
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
-                houndarr_sync: None,
+                houndarr_sync: Vec::new(),
                 houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
@@ -6612,7 +6620,7 @@ mod tests {
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
-                houndarr_sync: None,
+                houndarr_sync: Vec::new(),
                 houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
@@ -8093,6 +8101,7 @@ mod tests {
     fn discovered_sonarr(name: &str, host: &str, port: i32, api_key: &str) -> DiscoveredApp {
         DiscoveredApp {
             name: name.to_string(),
+            uid: format!("uid-{name}"),
             app_type: AppType::Sonarr,
             host: host.to_string(),
             port,
@@ -8104,6 +8113,7 @@ mod tests {
     fn discovered_radarr(name: &str, host: &str, port: i32, api_key: &str) -> DiscoveredApp {
         DiscoveredApp {
             name: name.to_string(),
+            uid: format!("uid-{name}"),
             app_type: AppType::Radarr,
             host: host.to_string(),
             port,

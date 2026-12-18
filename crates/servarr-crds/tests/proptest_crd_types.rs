@@ -960,18 +960,21 @@ proptest::proptest! {
                 cutoff_enabled,
                 upgrade_enabled,
             })),
+        adopt_existing_registrations in proptest::bool::ANY,
     ) {
         let spec = HoundarrSyncSpec {
             enabled,
             namespace_scope: namespace_scope.clone(),
             admin_credentials_secret: admin_credentials_secret.clone(),
             search_defaults: search_defaults.clone(),
+            adopt_existing_registrations,
         };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: HoundarrSyncSpec = serde_json::from_str(&json).expect("deserialize");
         proptest::prop_assert_eq!(back.enabled, enabled);
         proptest::prop_assert_eq!(back.namespace_scope, namespace_scope);
         proptest::prop_assert_eq!(back.admin_credentials_secret, admin_credentials_secret);
+        proptest::prop_assert_eq!(back.adopt_existing_registrations, adopt_existing_registrations);
     }
 
     // proptest: UnpackerrArrInstance and UnpackerrConfig roundtrip through serde for

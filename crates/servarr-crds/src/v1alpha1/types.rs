@@ -705,6 +705,12 @@ pub struct HoundarrSyncSpec {
     /// Search modes of newly registered instances. All modes are on when absent.
     #[serde(default)]
     pub search_defaults: Option<super::HoundarrSearchDefaults>,
+    /// Take over Houndarr instances that exist by name but that the operator did not
+    /// create (#924). When false, such instances stay unmanaged and the operator
+    /// reports `ExistingRegistrationUnmanaged`. Adoption also needs an exact
+    /// name/type/URL match and a unique upstream instance ID.
+    #[serde(default)]
+    pub adopt_existing_registrations: bool,
 }
 
 /// Reference to a user-created Kubernetes Secret containing admin credentials.
