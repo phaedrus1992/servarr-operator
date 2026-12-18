@@ -14,10 +14,7 @@ mod status;
 mod types;
 
 pub use app_config::*;
-pub use cleanuparr_config::{
-    CLEANUPARR_BLOCKLIST_PERMISSIVE, CLEANUPARR_BLOCKLIST_STRICT, CleanuparrConfig,
-    CleanuparrOrphanedFiles,
-};
+pub use cleanuparr_config::{CleanuparrConfig, CleanuparrOrphanedFiles};
 pub use cleanuparr_downloads::CleanuparrDownloadClientsSpec;
 pub use cleanuparr_rules::{
     CleanuparrArrStrikes, CleanuparrDeadTorrent, CleanuparrDownloadCleaner, CleanuparrFailedImport,

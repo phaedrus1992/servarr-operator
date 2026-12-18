@@ -17,8 +17,8 @@ pub struct JellyfinClient {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct JellyfinUser {
-    pub id: String,
-    pub name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 /// Jellyfin auth response.

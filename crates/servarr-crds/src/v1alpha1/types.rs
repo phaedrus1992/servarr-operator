@@ -242,7 +242,7 @@ impl SecurityProfile {
         }
     }
 
-    pub fn non_root(user: i64, group: i64) -> Self {
+    pub(crate) fn non_root(user: i64, group: i64) -> Self {
         Self {
             profile_type: SecurityProfileType::NonRoot,
             user,
