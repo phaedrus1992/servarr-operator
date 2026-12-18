@@ -122,6 +122,89 @@ fn app_config_match_mismatch() {
     assert!(errors[0].contains("does not match app type"));
 }
 
+/// #466 drift guard: `validate_app_config_match` hardcodes the valid
+/// `(AppType, AppConfig)` pairs with no compile-time link to the `AppConfig`
+/// enum, so a new variant or a changed match arm can drift silently. This test
+/// pins every valid pair (accepted) and checks that a non-matching app type is
+/// rejected for each config.
+#[test]
+fn app_config_match_drift_guard() {
+    let valid_pairs: Vec<(AppType, AppConfig)> = vec![
+        (
+            AppType::Transmission,
+            AppConfig::Transmission(TransmissionConfig::default()),
+        ),
+        (
+            AppType::Sabnzbd,
+            AppConfig::Sabnzbd(SabnzbdConfig::default()),
+        ),
+        (
+            AppType::Prowlarr,
+            AppConfig::Prowlarr(ProwlarrConfig::default()),
+        ),
+        (
+            AppType::SshBastion,
+            AppConfig::SshBastion(SshBastionConfig::default()),
+        ),
+        (AppType::Seerr, AppConfig::Seerr(Box::default())),
+        (AppType::Lidarr, AppConfig::Lidarr(LidarrConfig::default())),
+        (
+            AppType::Unpackerr,
+            AppConfig::Unpackerr(UnpackerrConfig::default()),
+        ),
+        (
+            AppType::Cleanuparr,
+            AppConfig::Cleanuparr(CleanuparrConfig::default()),
+        ),
+    ];
+
+    // Each valid pair is accepted with no error.
+    for (app_type, config) in &valid_pairs {
+        let mut spec = minimal_spec(app_type.clone());
+        spec.app_config = Some(config.clone());
+        let mut errors = Vec::new();
+        validate_app_config_match(&spec, &mut errors);
+        assert!(
+            errors.is_empty(),
+            "valid pair ({:?}, {}) was rejected: {:?}",
+            app_type,
+            config_variant_name(config),
+            errors
+        );
+    }
+
+    // Sonarr matches no AppConfig variant, so every config is a mismatch.
+    for (app_type, config) in &valid_pairs {
+        let mut spec = minimal_spec(AppType::Sonarr);
+        spec.app_config = Some(config.clone());
+        let mut errors = Vec::new();
+        validate_app_config_match(&spec, &mut errors);
+        assert_eq!(
+            errors.len(),
+            1,
+            "mismatch ({:?}, {}) was not rejected",
+            app_type,
+            config_variant_name(config)
+        );
+    }
+}
+
+/// A stable name for the active `AppConfig` variant, for drift-guard failure
+/// messages. A free function, because the orphan rule blocks an inherent impl
+/// on a type from another crate.
+fn config_variant_name(config: &AppConfig) -> &'static str {
+    match config {
+        AppConfig::Transmission(_) => "Transmission",
+        AppConfig::Sabnzbd(_) => "Sabnzbd",
+        AppConfig::Prowlarr(_) => "Prowlarr",
+        AppConfig::SshBastion(_) => "SshBastion",
+        AppConfig::Seerr(_) => "Seerr",
+        AppConfig::Lidarr(_) => "Lidarr",
+        AppConfig::Unpackerr(_) => "Unpackerr",
+        AppConfig::Cleanuparr(_) => "Cleanuparr",
+    }
+}
+
 // ── validate_admin_secret_not_derived ──
 
 fn spec_with_admin_secret(app: AppType, secret_name: &str) -> ServarrAppSpec {
