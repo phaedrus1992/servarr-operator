@@ -158,6 +158,37 @@ jobs:
           chmod +x /usr/local/bin/hadolint
           hadolint --ignore DL3008 Dockerfile
 
+  # Builds the shipping image from the PR's code and scans it, so a dependency
+  # change that introduces a fixable HIGH/CRITICAL CVE fails the PR (#955).
+  # The scheduled twin of this scan lives in image-scan.yaml and watches the
+  # published image instead.
+  image-scan:
+    needs: [fmt, actionlint, zizmor, pre-commit-config-lint]
+    runs-on: ubuntu-latest
+    # The Dockerfile compiles the whole workspace inside the builder stage.
+    # 30m gives a cold build headroom without a hung run blocking the queue.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        # Plain `docker build` compiles for the host arch; the scan only needs
+        # one arch to surface the dependency CVEs the release image would carry.
+        run: docker build -t servarr-operator:ci .
+
+      - name: Scan the image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: servarr-operator:ci
+          version: 'v0.77.0'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'true'
+          exit-code: '1'
+
   # ── Stage 2: Analysis + Tests ──────────────────────────────────────────
   clippy:
     needs: [fmt, actionlint, zizmor, pre-commit-config-lint]
