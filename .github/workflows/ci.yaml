@@ -51,7 +51,8 @@ jobs:
         uses: zizmorcore/zizmor-action@3dc1ecc9bcb9e94e9b2c709687979e1298497054 # v0.6.2
         with:
           advanced-security: false
-          # zizmor 1.30 reports the workspace-relative uses: ./... lines in release.yaml.
+          # zizmor 1.30 reports the workspace-relative uses: ./... lines in release.yaml,
+          # and the same audit fires on the local action references in ci.yaml and _ci.yaml.
           # actionlint rejects the $/... replacement, so stay on the last audited release
           # that accepts the current syntax.
           version: 1.29.0
@@ -90,6 +91,19 @@ jobs:
           helm template test charts/servarr-operator/ > /dev/null
           helm template test charts/servarr-operator/ --set watchAllNamespaces=true > /dev/null
 
+      - name: Validate rendered manifests with kubeconform
+        run: |
+          KUBECONFORM_VERSION="0.8.0"
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz -C /usr/local/bin kubeconform
+          helm template test charts/servarr-crds/ --set operatorNamespace=servarr | kubeconform -strict -kubernetes-version 1.29.0 -
+          helm template test charts/servarr-operator/ | kubeconform -strict -kubernetes-version 1.29.0 -
+
+      - name: Lint charts with chart-testing
+        uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
+        with:
+          command: lint
+          config: .ct.yaml
+
       - name: Test the CRD generation script
         run: bash scripts/generate-crds_test.sh
 
@@ -106,6 +120,74 @@ jobs:
 
       - name: Check image defaults are in sync
         run: bash scripts/sync-image-defaults.sh && git diff --exit-code charts/servarr-operator/values.yaml docs/installation.md
+
+  editorconfig:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run editorconfig-checker
+        run: |
+          EC_VERSION="4.0.2"
+          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/ec-linux-amd64" -o /usr/local/bin/ec
+          chmod +x /usr/local/bin/ec
+          # Indent-size check disabled: 218 pre-existing violations across Rust sources,
+          # docs, and the Dockerfile (#986 tracks the cleanup). The remaining checks
+          # (charset, line endings, final newline, trailing whitespace) pass cleanly.
+          # .semgrep-out/ is generated output; docs/superpowers/ and docs/upgrade-1.3.md
+          # have pre-existing indent violations.
+          ec -disable-indent-size -exclude "docs/superpowers|docs/upgrade-1.3|.semgrep-out"
+
+  hadolint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run hadolint
+        # hadolint v2.16.1 — pinned by commit SHA + version comment per project rules.
+        # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
+        # from the rust image's apt repo, which does not carry stable version numbers.
+        run: |
+          curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64" -o /usr/local/bin/hadolint
+          chmod +x /usr/local/bin/hadolint
+          hadolint --ignore DL3008 Dockerfile
+
+  # Builds the shipping image from the PR's code and scans it, so a dependency
+  # change that introduces a fixable HIGH/CRITICAL CVE fails the PR (#955).
+  # The scheduled twin of this scan lives in image-scan.yaml and watches the
+  # published image instead.
+  image-scan:
+    needs: [fmt, actionlint, zizmor, pre-commit-config-lint]
+    runs-on: ubuntu-latest
+    # The Dockerfile compiles the whole workspace inside the builder stage.
+    # 30m gives a cold build headroom without a hung run blocking the queue.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        # Plain `docker build` compiles for the host arch; the scan only needs
+        # one arch to surface the dependency CVEs the release image would carry.
+        run: docker build -t servarr-operator:ci .
+
+      - name: Scan the image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: servarr-operator:ci
+          version: 'v0.77.0'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'true'
+          exit-code: '1'
 
   # ── Stage 2: Analysis + Tests ──────────────────────────────────────────
   clippy:
@@ -309,57 +391,9 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fcf5432d9f50d67e37ee6e29bdb7a224ff67b4a7 # v2.86.8
-        with:
-          tool: cargo-llvm-cov
-
-      - name: Check the coverage gate script
-        run: bash scripts/check-coverage_test.sh
-
-      - name: Run tests with coverage
-        run: |
-          set -euo pipefail
-          mkdir -p .tmp
-          cargo llvm-cov --workspace --json --output-path .tmp/coverage.json
-
-      # Separate from the coverage run above, which is the only other test command in this
-      # workflow. `cargo llvm-cov` skips doctests unless it is given --doctests, and that flag
-      # is unstable. Without this step the compile_fail doctests never run in CI. Those
-      # doctests are the guard that a raw &str cannot satisfy `impl Into<TenantSafeMessage>`,
-      # so a From<&str> impl added later would defeat every tenant-safe Condition message with
-      # nothing to catch it. (#744)
-      - name: Run doctests
-        run: cargo test --doc --workspace
-
-      # Enforces the aggregate threshold and the per-file floors from the report above, so
-      # coverage is measured once. Its exit status is the step's status — no pipe, no tee.
-      - name: Enforce coverage gates
-        run: |
-          # pipefail is required, not decorative: without it the tee masks the gate's exit
-          # code and the whole check becomes a no-op, which is what #70 had to fix.
-          set -euo pipefail
-          bash scripts/check-coverage.sh .tmp/coverage.json | tee .tmp/coverage-summary.txt
-
-      # --lcov and --json cannot share one invocation, so this step exports lcov from the
-      # profile data of the run above. It runs after the gates so an export failure cannot
-      # hide a gate result.
-      - name: Export lcov report
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          cargo llvm-cov report --lcov --output-path .tmp/lcov.info
-          test -s .tmp/lcov.info
-
-      - name: Upload coverage reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-${{ runner.os }}
-          path: |
-            .tmp/coverage.json
-            .tmp/lcov.info
-          if-no-files-found: error
+      # The coverage steps live in one composite action shared with _ci.yaml (#968).
+      - name: Run coverage
+        uses: ./.github/actions/coverage
 
       - name: Post coverage summary
         if: always()

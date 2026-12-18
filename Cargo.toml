@@ -32,3 +32,8 @@ servarr-crds = { path = "crates/servarr-crds" }
 servarr-resources = { path = "crates/servarr-resources" }
 wiremock = "=0.6.5"
 proptest = "=1.11.0"
+# Houndarr has no JSON API for instance settings, so the operator reads and
+# writes its edit form as HTML (#924). scraper is the maintained high-level
+# parser over html5ever; it is the only way to preserve the unmodeled form
+# fields without hand-rolling a fragile HTML tokenizer.
+scraper = "=0.29.0"

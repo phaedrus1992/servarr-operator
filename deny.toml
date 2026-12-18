@@ -128,6 +128,16 @@ exceptions = [
     { allow = ["GPL-3.0"], crate = "radarr" },
     { allow = ["GPL-3.0"], crate = "lidarr" },
     { allow = ["GPL-3.0"], crate = "prowlarr" },
+    # scraper (ISC) parses the Houndarr instance edit form, which has no JSON
+    # API (#924). Its CSS selector engine pulls in cssparser, cssparser-macros,
+    # selectors, and dtoa-short, all MPL-2.0. MPL-2.0 is weak, file-level
+    # copyleft: used as an unmodified dependency it adds no obligation to this
+    # operator. Scoped here so an unrelated MPL-2.0 dependency does not slip in
+    # unnoticed.
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,

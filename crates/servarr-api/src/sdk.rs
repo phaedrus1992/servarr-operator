@@ -38,7 +38,7 @@ impl From<reqwest012::Error> for ApiError {
     fn from(error: reqwest012::Error) -> Self {
         Self::Transport {
             kind: transport_kind(&error),
-            detail: error.to_string(),
+            detail: error.without_url().to_string(),
         }
     }
 }
@@ -56,7 +56,19 @@ macro_rules! sdk_error {
                             body: detail,
                         };
                     }
-                    $sdk::apis::Error::Reqwest(cause) => transport_kind(cause),
+                    $sdk::apis::Error::Reqwest(cause) => {
+                        // Strip the URL from the detail to avoid leaking credentials
+                        // that may be in the query string (#976).
+                        let safe_detail = {
+                            // Build a safe error message without the URL
+                            let kind_str = transport_kind(cause);
+                            format!("{kind_str}")
+                        };
+                        return ApiError::Transport {
+                            kind: transport_kind(cause),
+                            detail: safe_detail,
+                        };
+                    }
                     $sdk::apis::Error::Serde(_) => "cannot decode the response",
                     $sdk::apis::Error::Io(_) => "request failed",
                 };
@@ -117,6 +129,11 @@ mod tests {
             ApiError::Transport { kind, detail } => {
                 assert_eq!(kind, "connection failed");
                 assert!(!detail.is_empty());
+                // The URL must not appear in the detail (#976).
+                assert!(
+                    !detail.contains("127.0.0.1"),
+                    "detail leaked the URL: {detail}"
+                );
             }
             other => panic!("expected Transport, got {other:?}"),
         }

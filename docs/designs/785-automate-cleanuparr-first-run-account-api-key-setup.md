@@ -42,6 +42,9 @@ It changes an operator-owned key Secret with a merge patch that carries the `res
 The status step `BootstrapInProgress` is a status patch that only records the step.
 No later step reads it, because the recovery rule must not trust local progress.
 
-The exposure rules are partly done.
+The exposure rules are done.
 The Gateway route is held until `BootstrapReady` is `True`, and the Service stays ClusterIP.
-The operator does not make a NetworkPolicy that limits the first-run routes to the operator.
+The operator makes a NetworkPolicy that limits the first-run routes to the operator pods (#973).
+The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
+It uses a pod selector for `app.kubernetes.io/name: servarr-operator` to identify operator pods.
+When `OPERATOR_NAMESPACE` is not set, the restriction degrades to the normal ingress rules and logs a warning.

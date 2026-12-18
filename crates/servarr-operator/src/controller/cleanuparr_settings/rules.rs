@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 use servarr_api::RuleKind;
-use servarr_crds::{
-    CleanuparrConfig, CleanuparrPatternMode, CleanuparrPrivacy, CleanuparrQueueCleaner,
-};
+use servarr_crds::{CleanuparrConfig, CleanuparrPrivacy, CleanuparrQueueCleaner};
 
 /// The rule state of Cleanuparr that the plan reads.
 pub(super) struct RuleState {
@@ -56,7 +54,7 @@ pub(super) enum RuleOp {
 }
 
 /// The enum value in the form that Cleanuparr already uses: a number or a name.
-fn enum_like(existing: Option<&Value>, names: &[&str], name: &str) -> Value {
+pub(super) fn enum_like(existing: Option<&Value>, names: &[&str], name: &str) -> Value {
     match (existing, names.iter().position(|n| *n == name)) {
         (Some(Value::Number(_)), Some(index)) => json!(index),
         _ => json!(name),
@@ -72,40 +70,6 @@ fn privacy_name(privacy: CleanuparrPrivacy) -> &'static str {
         CleanuparrPrivacy::Private => "Private",
         CleanuparrPrivacy::Both => "Both",
     }
-}
-
-/// A copy of the queue cleaner document with the failed-import settings and the metadata strikes
-/// of the spec. `None` when the document holds them.
-pub(super) fn queue_document(doc: &Value, queue: &CleanuparrQueueCleaner) -> Option<Value> {
-    let mut copy = doc.clone();
-    let root = copy.as_object_mut()?;
-    let failed = root
-        .entry("failedImport")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !failed.is_object() {
-        *failed = Value::Object(Map::new());
-    }
-    let fields = failed.as_object_mut()?;
-    let spec = &queue.failed_import;
-    let mode = match spec.pattern_mode {
-        CleanuparrPatternMode::Exclude => "Exclude",
-        CleanuparrPatternMode::Include => "Include",
-    };
-    let mode = enum_like(fields.get("patternMode"), &["Exclude", "Include"], mode);
-    fields.insert("maxStrikes".into(), json!(spec.max_strikes));
-    fields.insert("patternMode".into(), mode);
-    fields.insert("patterns".into(), json!(spec.patterns));
-    fields.insert("ignorePrivate".into(), json!(spec.ignore_private));
-    fields.insert("deletePrivate".into(), json!(spec.delete_private));
-    fields.insert(
-        "skipIfNotFoundInClient".into(),
-        json!(spec.skip_if_not_found_in_client),
-    );
-    root.insert(
-        "downloadingMetadataMaxStrikes".into(),
-        json!(queue.downloading_metadata_max_strikes),
-    );
-    (copy != *doc).then_some(copy)
 }
 
 /// `true` when Cleanuparr holds `want` for a field. An empty value equals a missing one.
@@ -181,7 +145,12 @@ fn object(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
     pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
 
-fn queue_writes(queue: &CleanuparrQueueCleaner, state: &RuleState, writes: &mut Vec<RuleWrite>) {
+fn queue_writes(
+    queue: &CleanuparrQueueCleaner,
+    stall: &Value,
+    slow: &Value,
+    writes: &mut Vec<RuleWrite>,
+) {
     for rule in queue.stall_rules_or_default() {
         let owned = object(vec![
             ("name", json!(rule.name)),
@@ -202,7 +171,7 @@ fn queue_writes(queue: &CleanuparrQueueCleaner, state: &RuleState, writes: &mut 
             ),
             ("minimumProgress", json!(rule.minimum_progress)),
         ]);
-        push_queue(RuleKind::Stall, &state.stall, &rule.name, owned, writes);
+        push_queue(RuleKind::Stall, stall, &rule.name, owned, writes);
     }
     for rule in queue.slow_rules_or_default() {
         let owned = object(vec![
@@ -226,7 +195,7 @@ fn queue_writes(queue: &CleanuparrQueueCleaner, state: &RuleState, writes: &mut 
             ("maxTimeHours", json!(rule.max_time_hours)),
             ("ignoreAboveSize", json!(rule.ignore_above_size)),
         ]);
-        push_queue(RuleKind::Slow, &state.slow, &rule.name, owned, writes);
+        push_queue(RuleKind::Slow, slow, &rule.name, owned, writes);
     }
 }
 
@@ -256,7 +225,7 @@ fn push_queue(
 fn download_writes(
     cfg: &CleanuparrConfig,
     ids: &BTreeMap<String, String>,
-    state: &RuleState,
+    seeding: &BTreeMap<String, Value>,
     download: &Value,
     writes: &mut Vec<RuleWrite>,
 ) {
@@ -275,7 +244,7 @@ fn download_writes(
             ("maxSeedTime", json!(rule.max_seed_time_hours)),
             ("deleteSourceFiles", json!(rule.delete_source_files)),
         ]);
-        let list = state.seeding.get(client_id).unwrap_or(&empty);
+        let list = seeding.get(client_id).unwrap_or(&empty);
         if let Some(step) = plan_rule(list, owned) {
             writes.push(RuleWrite {
                 name: format!("seedingRule/{}/{}", rule.transmission_ref, rule.name),
@@ -357,7 +326,7 @@ fn holds(download: &Value, client_id: &str, field: &str, want: &Value) -> bool {
     })
 }
 
-fn arr_writes(cfg: &CleanuparrConfig, state: &RuleState, writes: &mut Vec<RuleWrite>) {
+fn arr_writes(cfg: &CleanuparrConfig, arr: &BTreeMap<String, Value>, writes: &mut Vec<RuleWrite>) {
     let strikes = &cfg.arr_failed_import_max_strikes;
     for (kind, want) in [
         ("sonarr", strikes.sonarr),
@@ -365,8 +334,7 @@ fn arr_writes(cfg: &CleanuparrConfig, state: &RuleState, writes: &mut Vec<RuleWr
         ("lidarr", strikes.lidarr),
     ] {
         let Some(want) = want else { continue };
-        let current = state
-            .arr
+        let current = arr
             .get(kind)
             .and_then(|doc| doc.get("failedImportMaxStrikes"))
             .and_then(Value::as_i64);
@@ -382,6 +350,33 @@ fn arr_writes(cfg: &CleanuparrConfig, state: &RuleState, writes: &mut Vec<RuleWr
     }
 }
 
+/// The queue cleaner rule writes: the stall and slow rules, and the Arr failed-import strikes.
+pub(super) fn plan_queue(
+    cfg: &CleanuparrConfig,
+    state: &super::rule_sync::QueueRuleState,
+) -> Vec<RuleWrite> {
+    let mut writes = Vec::new();
+    if cfg.queue_cleaner_enabled {
+        queue_writes(&cfg.queue_cleaner, &state.stall, &state.slow, &mut writes);
+        arr_writes(cfg, &state.arr, &mut writes);
+    }
+    writes
+}
+
+/// The download cleaner rule writes: the seeding rules, dead-torrent, and unlinked.
+pub(super) fn plan_download(
+    cfg: &CleanuparrConfig,
+    ids: &BTreeMap<String, String>,
+    seeding: &BTreeMap<String, Value>,
+    download: &Value,
+) -> Vec<RuleWrite> {
+    let mut writes = Vec::new();
+    if cfg.download_cleaner_enabled {
+        download_writes(cfg, ids, seeding, download, &mut writes);
+    }
+    writes
+}
+
 /// The rule writes that bring Cleanuparr to the spec. A feature that the spec turns off gets none.
 ///
 /// `ids` maps each resolved `transmissionRef` to its download client id.
@@ -393,11 +388,11 @@ pub(super) fn plan(
 ) -> Vec<RuleWrite> {
     let mut writes = Vec::new();
     if cfg.queue_cleaner_enabled {
-        queue_writes(&cfg.queue_cleaner, state, &mut writes);
-        arr_writes(cfg, state, &mut writes);
+        queue_writes(&cfg.queue_cleaner, &state.stall, &state.slow, &mut writes);
+        arr_writes(cfg, &state.arr, &mut writes);
     }
     if cfg.download_cleaner_enabled {
-        download_writes(cfg, ids, state, download, &mut writes);
+        download_writes(cfg, ids, &state.seeding, download, &mut writes);
     }
     writes
 }

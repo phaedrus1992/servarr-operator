@@ -18,7 +18,8 @@ const CLEANUPARR_KINDS: Kinds = &[
     (AppType::Lidarr, "lidarr"),
 ];
 
-const HOUNDARR_KINDS: Kinds = &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
+pub(super) const HOUNDARR_KINDS: Kinds =
+    &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
 /// Outcome of [`sync_cross_app`]: how many instances were newly registered per
 /// *arr kind, and how many operations (list or register) failed.
@@ -247,26 +248,26 @@ pub(super) async fn sync_cleanuparr_apps(
 /// Sync Sonarr and Radarr into Houndarr via its session/CSRF-protected settings form.
 ///
 /// Called on every reconcile when `houndarr_sync.enabled` is true. Houndarr has no
-/// JSON registration API (see `HoundarrClient`), so this logs in as
-/// `houndarr_sync.admin_credentials_secret`'s username/password on every reconcile
-/// rather than reusing a long-lived client.
+/// JSON registration API (see `HoundarrClient`), so this logs in as the admin
+/// account's username/password on every reconcile rather than reusing a
+/// long-lived client. The Secret comes from the generic
+/// `spec.adminCredentials.secretName`, or the legacy
+/// `houndarrSync.adminCredentialsSecret` when the generic reference is absent (#786).
 pub(super) async fn sync_houndarr_apps(
     client: &Client,
     houndarr: &ServarrApp,
     target_ns: &str,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let houndarr_name = houndarr.name_any();
     let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
 
-    let creds_secret = houndarr
-        .spec
-        .houndarr_sync
-        .as_ref()
-        .map(|s| s.admin_credentials_secret.as_str())
-        .ok_or_else(|| {
-            TenantSafeMessage::new("houndarrSync is enabled but adminCredentialsSecret is not set")
-        })?;
+    let creds_secret = houndarr.spec.houndarr_admin_secret().ok_or_else(|| {
+        TenantSafeMessage::new(
+            "houndarrSync is enabled but no admin credentials Secret is set; \
+             set spec.adminCredentials.secretName",
+        )
+    })?;
     let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
         .await
         .map_err(|e| {
@@ -305,28 +306,15 @@ pub(super) async fn sync_houndarr_apps(
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;
-    let counts = sync_cross_app(
-        &houndarr_client,
-        &houndarr_name,
-        HOUNDARR_KINDS,
-        &discovery.apps,
-    )
-    .await;
-    let unreadable = unreadable_names(HOUNDARR_KINDS, &discovery.unreadable);
-    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
-    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
+    let unmanaged =
+        super::houndarr_adopt::adopt_existing(client, houndarr, &houndarr_client, &discovery.apps)
+            .await?;
 
     info!(houndarr = %houndarr_name,
-        sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
-        radarr_registered = counts.registered.get("radarr").copied().unwrap_or(0),
-        failures, "Houndarr sync complete");
+        unmanaged_count = unmanaged.len(),
+        "Houndarr sync complete");
 
-    if failures > 0 {
-        let message = failure_message(failures, "Houndarr", &failed);
-        return Err(TenantSafeMessage::new(message));
-    }
-
-    Ok(())
+    Ok(unmanaged)
 }
 
 #[cfg(test)]
@@ -340,6 +328,7 @@ mod tests {
     fn discovered(name: &str, app_type: AppType) -> DiscoveredApp {
         DiscoveredApp {
             name: name.into(),
+            uid: format!("uid-{name}"),
             app_type,
             host: format!("{name}.media.svc"),
             port: 8686,
@@ -503,53 +492,82 @@ mod tests {
         assert!(error.as_ref().starts_with("1 app(s) failed"), "{error:?}");
     }
 
-    #[tokio::test]
-    async fn houndarr_sync_registers_with_the_search_modes_of_the_spec() {
-        let server = MockServer::start().await;
-        mount_apps(&server).await;
-        mount_secret(&server, "houndarr-admin").await;
+    /// A Houndarr app with sync enabled and a legacy admin-credentials Secret.
+    fn houndarr_app() -> ServarrApp {
+        let mut app = companion("houndarr", AppType::Houndarr);
+        app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+            enabled: true,
+            admin_credentials_secret: Some("houndarr-admin".into()),
+            ..Default::default()
+        });
+        app
+    }
+
+    async fn mount_houndarr_login(server: &MockServer) {
         Mock::given(method("POST"))
             .and(path("/login"))
             .respond_with(
                 ResponseTemplate::new(303)
-                    .append_header("Set-Cookie", "houndarr_session=s; Path=/")
-                    .append_header("Set-Cookie", "houndarr_csrf=c; Path=/"),
+                    .insert_header("Location", "/")
+                    .append_header("Set-Cookie", "houndarr_session=sess; Path=/; HttpOnly")
+                    .append_header("Set-Cookie", "houndarr_csrf=csrf; Path=/"),
             )
-            .mount(&server)
+            .mount(server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/api/status"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_logs_in_and_reports_no_unmanaged_apps() {
+        let server = MockServer::start().await;
+        mount_secret(&server, "houndarr-admin").await;
+        // Discovery finds no *arr apps, so adoption has nothing to register.
         mount(
             &server,
             "GET",
-            "/api/status",
-            json!({ "instances": [{ "name": "sonarr", "type": "sonarr" }] }),
+            "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps",
+            json!({ "apiVersion": "v1", "kind": "List", "metadata": {}, "items": [] }),
         )
         .await;
-        Mock::given(method("POST"))
-            .and(path("/settings/instances"))
-            .and(wiremock::matchers::body_string_contains(
-                "cutoff_enabled=on",
-            ))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
+        // The registration ConfigMap is absent, so the mapping starts empty.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/media/configmaps"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                "reason": "NotFound", "code": 404,
+            })))
             .mount(&server)
             .await;
-        let mut houndarr = companion("houndarr", AppType::Houndarr);
-        houndarr.spec.houndarr_sync = serde_json::from_value(json!({
-            "enabled": true,
-            "adminCredentialsSecret": "houndarr-admin",
-            "searchDefaults": { "missingEnabled": false },
-        }))
-        .expect("spec");
+        mount_houndarr_login(&server).await;
+        // Houndarr reports no instances, so there is nothing to adopt or update.
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+            .mount(&server)
+            .await;
+
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let unmanaged = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&server.uri()))
+            .await
+            .expect("sync ok");
+        assert!(unmanaged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_reports_missing_admin_credentials() {
+        let server = MockServer::start().await;
+        let mut app = companion("houndarr", AppType::Houndarr);
+        app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
         let client = crate::testutils::build_mock_client(&server.uri()).await;
 
-        sync_houndarr_apps(&client, &houndarr, "media", Some(&server.uri()))
+        let error = sync_houndarr_apps(&client, &app, "media", Some(&server.uri()))
             .await
-            .expect("Lidarr is not a Houndarr kind, so its Secret does not count");
+            .expect_err("no admin credentials Secret is set");
+        assert!(
+            error.as_ref().contains("admin credentials Secret"),
+            "{error:?}"
+        );
     }
 }

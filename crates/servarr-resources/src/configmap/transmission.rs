@@ -32,7 +32,7 @@ fn default_transmission_settings() -> serde_json::Value {
         "seed-queue-enabled": true,
         "seed-queue-size": 10,
         "rpc-host-whitelist-enabled": false,
-        "rpc-whitelist-enabled": false,
+        "rpc-whitelist-enabled": true,
         "rpc-whitelist": "127.0.0.1,::1,10.*,172.*,192.168.*",
         "cache-size-mb": 4,
         "umask": "002",
@@ -101,7 +101,7 @@ if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; the
   jq -n \
     --rawfile user /run/secrets/admin/username \
     --rawfile pass /run/secrets/admin/password \
-    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n"))}}' \
+    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n")), "rpc-whitelist-enabled": false}}' \
     > "$AUTH_FILE"
 fi
 

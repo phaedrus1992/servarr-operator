@@ -149,6 +149,39 @@ pub struct ServarrAppSpec {
     pub admin_credentials: Option<AdminCredentialsSpec>,
 }
 
+impl ServarrAppSpec {
+    /// Resolve the admin-credentials Secret name that Houndarr sync logs in with.
+    ///
+    /// The generic `adminCredentials.secretName` wins. The legacy
+    /// `houndarrSync.adminCredentialsSecret` is the fallback for installations
+    /// that predate the generic reference (#786). Returns `None` when neither
+    /// reference is set, so the caller can report missing credentials instead of
+    /// attempting a login.
+    ///
+    /// The webhook rejects a spec that sets both references to different names,
+    /// so when both are present they are equal and the generic name is returned.
+    pub fn houndarr_admin_secret(&self) -> Option<&str> {
+        let generic = self
+            .admin_credentials
+            .as_ref()
+            .map(|credentials| credentials.secret_name.as_str());
+        let legacy = self
+            .houndarr_sync
+            .as_ref()
+            .and_then(|sync| sync.admin_credentials_secret.as_deref());
+        generic.or(legacy)
+    }
+
+    /// True when the generic admin-credentials reference is set.
+    ///
+    /// The Houndarr first-run bootstrap only accepts the generic reference, not
+    /// the legacy `houndarrSync.adminCredentialsSecret` (#786). An installation
+    /// with only the legacy reference authenticates sync but gets no bootstrap.
+    pub fn houndarr_bootstrap_available(&self) -> bool {
+        self.admin_credentials.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AppType {
     #[default]
@@ -312,41 +345,28 @@ pub(crate) fn nullable_app_config_schema(generator: &mut SchemaGenerator) -> Sch
     schema
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Regression guard for #540: `LEGACY_APP_TYPE_ALIASES` is a hand-maintained mirror of
-    /// the `#[serde(alias = "...")]` attributes on `AppType`'s variants (schemars can't see
-    /// serde aliases, so this list exists to fold them into the generated schema). A typo'd
-    /// or stale entry would make the CRD schema *accept* a value the operator's Deserialize
-    /// then rejects -- the exact failure mode #540 was about, inverted.
-    #[test]
-    fn every_legacy_app_type_alias_deserializes() {
-        for alias in LEGACY_APP_TYPE_ALIASES {
-            let parsed: Result<AppType, _> = serde_json::from_value(serde_json::json!(alias));
-            assert!(
-                parsed.is_ok(),
-                "LEGACY_APP_TYPE_ALIASES entry {alias:?} does not deserialize to a valid \
-                 AppType -- the schema would accept a value the operator rejects"
-            );
+impl ServarrApp {
+    /// True when a first-run bootstrap has not finished yet.
+    ///
+    /// The first-run routes of Cleanuparr and Houndarr need no login, so the
+    /// operator restricts ingress to its own pods while this is true (#973, #786).
+    /// Any pod that can reach the Service could create the first account before
+    /// the operator does.
+    pub fn bootstrap_pending(&self) -> bool {
+        let bootstrap_app = matches!(self.spec.app, AppType::Cleanuparr | AppType::Houndarr);
+        if !bootstrap_app || self.spec.admin_credentials.is_none() {
+            return false;
         }
-    }
-
-    /// Guards against the schema silently growing extra or duplicate entries: it must
-    /// contain exactly one value per current variant plus one per legacy alias, no more.
-    #[test]
-    fn schema_enum_length_matches_all_variants_plus_legacy_aliases() {
-        let schema = schemars::schema_for!(AppType);
-        let enum_len = schema
-            .get("enum")
-            .and_then(|v| v.as_array())
-            .expect("AppType schema should have an enum array")
-            .len();
-        assert_eq!(
-            enum_len,
-            AppType::ALL.len() + LEGACY_APP_TYPE_ALIASES.len(),
-            "schema enum length drifted from AppType::ALL + LEGACY_APP_TYPE_ALIASES"
-        );
+        let ready = self.status.as_ref().is_some_and(|status| {
+            status.conditions.iter().any(|c| {
+                c.condition_type == super::status::condition_types::BOOTSTRAP_READY
+                    && c.status == "True"
+            })
+        });
+        !ready
     }
 }
+
+#[cfg(test)]
+#[path = "spec_tests.rs"]
+mod tests;

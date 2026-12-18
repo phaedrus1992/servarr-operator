@@ -38,8 +38,15 @@ use serde::Deserialize;
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
+mod bootstrap;
+mod edit_form;
 mod search_modes;
 
+pub use bootstrap::{
+    HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
+    validate_account,
+};
+pub use edit_form::{InstanceForm, SearchModeFlags};
 pub use search_modes::HoundarrSearchModes;
 
 const SESSION_COOKIE_NAME: &str = "houndarr_session";
@@ -77,9 +84,35 @@ struct StatusEnvelope {
 
 #[derive(Deserialize)]
 struct StatusInstance {
+    /// The upstream instance ID. Houndarr always reports it; the default only
+    /// keeps an older or trimmed status payload from failing the whole read.
+    #[serde(default)]
+    id: i64,
     name: String,
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    missing_enabled: bool,
+    #[serde(default)]
+    cutoff_enabled: bool,
+    #[serde(default)]
+    upgrade_enabled: bool,
+}
+
+/// A registered instance as `/api/status` reports it (#924).
+///
+/// The status endpoint gives the upstream ID, the name, the kind, and the
+/// three search modes, but not the URL. The URL comes from the edit form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredInstance {
+    /// The upstream instance ID.
+    pub id: i64,
+    /// The instance name.
+    pub name: String,
+    /// The *arr kind (`sonarr`, `radarr`, ...).
+    pub kind: String,
+    /// The three search modes the instance currently runs.
+    pub modes: SearchModeFlags,
 }
 
 /// Extract a cookie's plain value from a list of raw `Set-Cookie` header
@@ -222,15 +255,14 @@ impl HoundarrClient {
             })
         }
     }
-}
 
-impl CrossAppSync for HoundarrClient {
+    /// Fetch `/api/status` and return the instances it reports.
+    ///
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
-    /// supports. See [`ApiError`] for other failure modes.
-    async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
-        Self::validate_kind(kind)?;
+    /// Returns [`ApiError::Request`] when the request fails, and
+    /// [`ApiError::ApiResponse`] for a non-success status.
+    async fn status_instances(&self) -> Result<Vec<StatusInstance>, ApiError> {
         let resp = self
             .client
             .get(format!("{}/api/status", self.base_url))
@@ -249,8 +281,187 @@ impl CrossAppSync for HoundarrClient {
         }
 
         let envelope: StatusEnvelope = resp.bounded_json().await?;
-        Ok(envelope
-            .instances
+        Ok(envelope.instances)
+    }
+
+    /// List the registered instances of one kind, with their IDs and search
+    /// modes (#924).
+    ///
+    /// `/api/status` does not report the URL. The caller that needs the URL
+    /// reads the edit form with [`HoundarrClient::get_instance_form`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::OperationFailed`] if `kind` is not one Houndarr
+    /// supports. See [`ApiError`] for other failure modes.
+    pub async fn list_instances(&self, kind: &str) -> Result<Vec<RegisteredInstance>, ApiError> {
+        Self::validate_kind(kind)?;
+        Ok(self
+            .status_instances()
+            .await?
+            .into_iter()
+            .filter(|i| i.kind == kind)
+            .map(|i| RegisteredInstance {
+                id: i.id,
+                name: i.name,
+                kind: i.kind,
+                modes: SearchModeFlags {
+                    missing: i.missing_enabled,
+                    cutoff: i.cutoff_enabled,
+                    upgrade: i.upgrade_enabled,
+                },
+            })
+            .collect())
+    }
+
+    /// Read and validate the edit form of one instance (#924).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::ApiResponse`] for a non-success status (404 when
+    /// the instance is gone), and [`ApiError::OperationFailed`] when the page
+    /// is not the expected edit form. See [`crate::edit_form`] for the
+    /// validation rules.
+    pub async fn get_instance_form(&self, instance_id: i64) -> Result<InstanceForm, ApiError> {
+        let resp = self
+            .client
+            .get(format!(
+                "{}/settings/instances/{instance_id}/edit",
+                self.base_url
+            ))
+            .header(reqwest::header::COOKIE, &self.cookie_header)
+            .send()
+            .await
+            .map_err(ApiError::Request)?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
+                tracing::debug!(error = %e, "failed to read Houndarr error response body");
+                String::new()
+            });
+            return Err(ApiError::ApiResponse { status, body });
+        }
+
+        let html = resp.bounded_text().await?;
+        edit_form::parse_edit_form(&html, instance_id)
+    }
+
+    /// Set the three search modes of one instance, changing nothing else
+    /// (#924).
+    ///
+    /// Reads the edit form, compares its modes with `desired`, and writes the
+    /// form back only when they differ. The write preserves every unmodeled
+    /// control, keeps the stored API key, and sets `connection_verified`.
+    /// After the write it reads `/api/status` back and checks the three
+    /// booleans, so a success status alone is not proof.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::OperationFailed`] when the session expired, the
+    /// page is not the expected edit form, or the readback disagrees. See
+    /// [`ApiError`] for other failure modes.
+    pub async fn update_instance_search_modes(
+        &self,
+        instance_id: i64,
+        desired: SearchModeFlags,
+    ) -> Result<(), ApiError> {
+        let form = self.get_instance_form(instance_id).await?;
+        if form.modes() == desired {
+            tracing::debug!(
+                instance_id,
+                "Houndarr instance already has the desired search modes"
+            );
+            return Ok(());
+        }
+
+        let resp = self
+            .client
+            .post(format!(
+                "{}/settings/instances/{instance_id}",
+                self.base_url
+            ))
+            .header(reqwest::header::COOKIE, &self.cookie_header)
+            .header("X-CSRF-Token", self.csrf_token.as_str())
+            .form(&form.update_body(desired))
+            .send()
+            .await
+            .map_err(ApiError::Request)?;
+
+        let status = resp.status();
+        if status.is_redirection() {
+            // A redirect back to /login means the session expired or the CSRF
+            // token rotated mid-sync. The client never follows the redirect,
+            // so this must not pass as a success.
+            let redirects_to_login = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|location| location.contains("/login"));
+            if redirects_to_login {
+                return Err(ApiError::OperationFailed {
+                    message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
+                });
+            }
+        } else if !status.is_success() {
+            let status = status.as_u16();
+            let body = resp.bounded_text().await.unwrap_or_else(|e| {
+                tracing::debug!(error = %e, "failed to read Houndarr error response body");
+                String::new()
+            });
+            return Err(ApiError::ApiResponse { status, body });
+        }
+
+        self.confirm_instance_modes(instance_id, desired).await
+    }
+
+    /// Read the instance back and check that the three modes took effect.
+    async fn confirm_instance_modes(
+        &self,
+        instance_id: i64,
+        desired: SearchModeFlags,
+    ) -> Result<(), ApiError> {
+        let instance = self
+            .status_instances()
+            .await?
+            .into_iter()
+            .find(|i| i.id == instance_id)
+            .ok_or_else(|| ApiError::OperationFailed {
+                message: format!(
+                    "Houndarr accepted the update but instance {instance_id} is gone from /api/status"
+                ),
+            })?;
+        let actual = SearchModeFlags {
+            missing: instance.missing_enabled,
+            cutoff: instance.cutoff_enabled,
+            upgrade: instance.upgrade_enabled,
+        };
+        if actual == desired {
+            Ok(())
+        } else {
+            tracing::warn!(
+                instance_id,
+                "Houndarr accepted the update but the search modes did not change"
+            );
+            Err(ApiError::OperationFailed {
+                message: format!(
+                    "Houndarr accepted the update but instance {instance_id} still reports different search modes"
+                ),
+            })
+        }
+    }
+}
+
+impl CrossAppSync for HoundarrClient {
+    /// # Errors
+    ///
+    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
+    /// supports. See [`ApiError`] for other failure modes.
+    async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
+        Self::validate_kind(kind)?;
+        Ok(self
+            .status_instances()
+            .await?
             .into_iter()
             .filter(|i| i.kind == kind)
             .map(|i| i.name)
@@ -746,6 +957,356 @@ mod tests {
         let err = client.register("plex", &instance).await.unwrap_err();
         match err {
             ApiError::OperationFailed { message } => assert!(message.contains("plex")),
+            other => panic!("expected OperationFailed, got: {other}"),
+        }
+    }
+
+    /// The edit-form HTML the mock serves for `GET /settings/instances/{id}/edit`.
+    fn edit_form_html(id: i64, missing: bool, cutoff: bool, upgrade: bool) -> String {
+        let checkbox = |name: &str, checked: bool| {
+            if checked {
+                format!(r#"<input type="checkbox" name="{name}" value="on" checked />"#)
+            } else {
+                format!(r#"<input type="checkbox" name="{name}" value="on" />"#)
+            }
+        };
+        format!(
+            r##"<form id="edit-form-{id}" data-form-mode="edit" hx-post="/settings/instances/{id}">
+  <input type="hidden" name="connection_verified" value="false" />
+  <input name="name" type="text" value="Sonarr1" />
+  <select name="type"><option value="sonarr" selected>Sonarr</option></select>
+  <input name="url" type="url" value="http://sonarr:8989" />
+  <input name="api_key" type="password" value="__UNCHANGED__" />
+  {}
+  {}
+  {}
+  <input type="number" name="batch_size" value="10" />
+  <input type="hidden" name="instance_id" value="{id}" />
+</form>"##,
+            checkbox("missing_enabled", missing),
+            checkbox("cutoff_enabled", cutoff),
+            checkbox("upgrade_enabled", upgrade),
+        )
+    }
+
+    /// The `/api/status` body for one instance with the three mode booleans.
+    fn status_body(id: i64, missing: bool, cutoff: bool, upgrade: bool) -> serde_json::Value {
+        serde_json::json!({
+            "instances": [{
+                "id": id,
+                "name": "Sonarr1",
+                "type": "sonarr",
+                "missing_enabled": missing,
+                "cutoff_enabled": cutoff,
+                "upgrade_enabled": upgrade,
+            }]
+        })
+    }
+
+    #[tokio::test]
+    async fn list_instances_reports_id_and_modes() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(status_body(7, true, false, true)),
+            )
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let instances = client.list_instances("sonarr").await.expect("should list");
+
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].id, 7);
+        assert_eq!(instances[0].name, "Sonarr1");
+        assert_eq!(instances[0].kind, "sonarr");
+        assert_eq!(
+            instances[0].modes,
+            SearchModeFlags {
+                missing: true,
+                cutoff: false,
+                upgrade: true
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn list_instances_filters_by_kind() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "instances": [
+                    {"id": 1, "name": "Sonarr1", "type": "sonarr"},
+                    {"id": 2, "name": "Radarr1", "type": "radarr"},
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let instances = client.list_instances("radarr").await.expect("should list");
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].id, 2);
+    }
+
+    #[tokio::test]
+    async fn get_instance_form_reads_the_edit_page() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/7/edit"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(edit_form_html(7, true, false, true)),
+            )
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let form = client.get_instance_form(7).await.expect("should read form");
+        assert_eq!(form.instance_id(), 7);
+        assert_eq!(
+            form.modes(),
+            SearchModeFlags {
+                missing: true,
+                cutoff: false,
+                upgrade: true
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn get_instance_form_reports_a_missing_instance() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/9/edit"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Not found"))
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let err = client.get_instance_form(9).await.unwrap_err();
+        match err {
+            ApiError::ApiResponse { status, .. } => assert_eq!(status, 404),
+            other => panic!("expected ApiResponse, got: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn update_instance_search_modes_writes_only_when_the_modes_differ() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/7/edit"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(edit_form_html(7, false, false, false)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances/7"))
+            .and(header("X-CSRF-Token", "csrf-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<tr>...</tr>"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(status_body(7, true, false, true)),
+            )
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        client
+            .update_instance_search_modes(
+                7,
+                SearchModeFlags {
+                    missing: true,
+                    cutoff: false,
+                    upgrade: true,
+                },
+            )
+            .await
+            .expect("should update");
+
+        let requests = server.received_requests().await.unwrap();
+        let posted = requests
+            .iter()
+            .filter(|r| {
+                r.url.path() == "/settings/instances/7" && r.method == reqwest::Method::POST
+            })
+            .count();
+        assert_eq!(posted, 1, "the update must write exactly once");
+
+        // The write keeps the stored key, forces the connection flag, and
+        // changes only the two modes the caller wants on.
+        let body = String::from_utf8(
+            requests
+                .iter()
+                .find(|r| {
+                    r.url.path() == "/settings/instances/7" && r.method == reqwest::Method::POST
+                })
+                .expect("the update posted")
+                .body
+                .clone(),
+        )
+        .expect("form body is UTF-8");
+        assert!(body.contains("missing_enabled=on"), "{body}");
+        assert!(body.contains("upgrade_enabled=on"), "{body}");
+        // The mode the caller wants off is left out entirely; a substring check
+        // would match `missing_enabled` or `upgrade_enabled` instead.
+        assert!(
+            !body
+                .split('&')
+                .any(|pair| pair.starts_with("cutoff_enabled")),
+            "{body}"
+        );
+        assert!(body.contains("api_key=__UNCHANGED__"), "{body}");
+        assert!(body.contains("connection_verified=true"), "{body}");
+        assert!(body.contains("batch_size=10"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn update_instance_search_modes_skips_the_write_when_the_modes_already_match() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/7/edit"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(edit_form_html(7, true, false, true)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances/7"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        client
+            .update_instance_search_modes(
+                7,
+                SearchModeFlags {
+                    missing: true,
+                    cutoff: false,
+                    upgrade: true,
+                },
+            )
+            .await
+            .expect("should skip");
+
+        let posted = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.url.path() == "/settings/instances/7" && r.method == reqwest::Method::POST
+            })
+            .count();
+        assert_eq!(posted, 0, "a matching form must not write");
+    }
+
+    #[tokio::test]
+    async fn update_instance_search_modes_fails_when_the_readback_disagrees() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/7/edit"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(edit_form_html(7, false, false, false)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<tr>...</tr>"))
+            .mount(&server)
+            .await;
+        // The status still reports the old modes: the write did not take.
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(status_body(7, false, false, false)),
+            )
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let err = client
+            .update_instance_search_modes(
+                7,
+                SearchModeFlags {
+                    missing: true,
+                    cutoff: false,
+                    upgrade: true,
+                },
+            )
+            .await
+            .unwrap_err();
+        match err {
+            ApiError::OperationFailed { message } => {
+                assert!(message.contains("still reports"), "got: {message}");
+            }
+            other => panic!("expected OperationFailed, got: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn update_instance_search_modes_treats_a_login_redirect_as_expiry() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/settings/instances/7/edit"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(edit_form_html(7, false, false, false)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances/7"))
+            .respond_with(ResponseTemplate::new(303).insert_header("Location", "/login"))
+            .mount(&server)
+            .await;
+
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let err = client
+            .update_instance_search_modes(
+                7,
+                SearchModeFlags {
+                    missing: true,
+                    cutoff: false,
+                    upgrade: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        match err {
+            ApiError::OperationFailed { message } => {
+                assert!(message.contains("session"), "got: {message}");
+            }
             other => panic!("expected OperationFailed, got: {other}"),
         }
     }

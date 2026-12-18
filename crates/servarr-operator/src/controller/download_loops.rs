@@ -14,7 +14,7 @@ use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::runtime::events::{EventType, Recorder};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
-use servarr_api::{ServarrClient, TenantSafeMessage};
+use servarr_api::{LOOPING_TAG_LABEL, ServarrClient, TenantSafeMessage};
 use servarr_crds::{AppType, Condition, DownloadLoopDetectionSpec, ServarrApp, condition_types};
 use servarr_resources::common;
 use tracing::warn;
@@ -45,6 +45,8 @@ pub(super) struct LoopStatus {
     pub(super) conditions: Vec<Condition>,
     /// One note for all the new items, because Kubernetes merges Events of one reason.
     pub(super) announcement: Option<String>,
+    /// The error from a tag write, when tagging is on and a write failed (#933).
+    pub(super) tagging_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -75,6 +77,15 @@ pub(super) async fn check_and_announce(
             type_: EventType::Warning,
             reason: "DownloadLoopDetected",
             note: TenantSafeMessage::new(note),
+            action: "CheckDownloadLoops",
+        };
+        publish_event(recorder, obj_ref, event).await;
+    }
+    if let Some(err) = status.tagging_error {
+        let event = TenantEvent {
+            type_: EventType::Warning,
+            reason: "DownloadLoopTagFailed",
+            note: TenantSafeMessage::new(err),
             action: "CheckDownloadLoops",
         };
         publish_event(recorder, obj_ref, event).await;
@@ -148,6 +159,7 @@ fn previous(app: &ServarrApp) -> LoopStatus {
         .filter_map(|t| current(app, t).cloned())
         .collect(),
         announcement: None,
+        tagging_error: None,
     }
 }
 
@@ -165,6 +177,7 @@ fn failed(app: &ServarrApp, cause: &str, now: &str) -> LoopStatus {
     LoopStatus {
         conditions,
         announcement: None,
+        tagging_error: None,
     }
 }
 
@@ -198,12 +211,80 @@ async fn poll(
         write_report(client, app, &name, &report).await?;
     }
 
+    // Tag the parent entities when tagging is on (#933). A tag failure does not erase the
+    // detection result; the error is reported through the status.
+    let tagging_error = if spec.tag_detected_items && !entries.is_empty() {
+        tag_looping_items(api, app.spec.app.clone(), &entries)
+            .await
+            .err()
+    } else {
+        None
+    };
+
     publish_counts(app, &entries);
     record(app, true);
     Ok(LoopStatus {
         conditions: conditions(entries.len(), &name, &now.to_string()),
         announcement,
+        tagging_error,
     })
+}
+
+/// Add the `looping` tag to the parent entity of each detected item (#933).
+///
+/// Sonarr tags the series, Radarr the movie, Lidarr the artist. The tag is added once per
+/// unique parent, and every existing tag is kept.
+async fn tag_looping_items(
+    api: &ServarrClient,
+    app_type: AppType,
+    entries: &[LoopEntry],
+) -> Result<(), String> {
+    let tag_id = api
+        .ensure_tag(LOOPING_TAG_LABEL)
+        .await
+        .map_err(|e| e.log_summary())?;
+
+    match app_type {
+        AppType::Sonarr => {
+            let mut series_ids = BTreeSet::new();
+            for entry in entries {
+                let series_id = api
+                    .episode_series_id(entry.content_id)
+                    .await
+                    .map_err(|e| e.log_summary())?;
+                series_ids.insert(series_id);
+            }
+            for series_id in series_ids {
+                api.add_tag_to_series(series_id, tag_id)
+                    .await
+                    .map_err(|e| e.log_summary())?;
+            }
+        }
+        AppType::Radarr => {
+            for entry in entries {
+                api.add_tag_to_movie(entry.content_id, tag_id)
+                    .await
+                    .map_err(|e| e.log_summary())?;
+            }
+        }
+        AppType::Lidarr => {
+            let mut artist_ids = BTreeSet::new();
+            for entry in entries {
+                let artist_id = api
+                    .album_artist_id(entry.content_id)
+                    .await
+                    .map_err(|e| e.log_summary())?;
+                artist_ids.insert(artist_id);
+            }
+            for artist_id in artist_ids {
+                api.add_tag_to_artist(artist_id, tag_id)
+                    .await
+                    .map_err(|e| e.log_summary())?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The Event note for the items that the last report did not hold.
@@ -424,6 +505,7 @@ async fn forget(client: &Client, app: &ServarrApp, now: &str) -> LoopStatus {
             now,
         )],
         announcement: None,
+        tagging_error: None,
     }
 }
 
