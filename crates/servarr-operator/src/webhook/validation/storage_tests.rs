@@ -1,0 +1,212 @@
+use servarr_crds::*;
+
+use super::super::testhelpers::minimal_spec;
+use super::*;
+
+// ── require_defaults (#716) ──
+
+#[test]
+fn require_defaults_ok_returns_defaults_no_error() {
+    let mut errors = Vec::new();
+    let defaults = AppDefaults::try_for_app(&AppType::Sonarr).unwrap();
+    let result = require_defaults(Ok(defaults), &AppType::Sonarr, "persistence", &mut errors);
+    assert!(result.is_some());
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn require_defaults_err_pushes_error_and_returns_none() {
+    let mut errors = Vec::new();
+    let result = require_defaults(
+        Err("no image defaults for app: bogus".to_string()),
+        &AppType::Sonarr,
+        "persistence",
+        &mut errors,
+    );
+    assert!(result.is_none());
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("persistence"), "got: {}", errors[0]);
+    assert!(
+        errors[0].contains(&AppType::Sonarr.to_string()),
+        "got: {}",
+        errors[0]
+    );
+}
+
+// ── validate_persistence_collisions ──
+
+#[test]
+fn persistence_collisions_unique_names_and_paths_ok() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![
+            PvcVolume {
+                name: "config".into(),
+                mount_path: "/config".into(),
+                ..Default::default()
+            },
+            PvcVolume {
+                name: "data".into(),
+                mount_path: "/data".into(),
+                ..Default::default()
+            },
+        ],
+        nfs_mounts: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn persistence_collisions_duplicate_volume_name_rejected() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![
+            PvcVolume {
+                name: "config".into(),
+                mount_path: "/config".into(),
+                ..Default::default()
+            },
+            PvcVolume {
+                name: "config".into(),
+                mount_path: "/config2".into(),
+                ..Default::default()
+            },
+        ],
+        nfs_mounts: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("duplicate volume name: 'config'"));
+}
+
+#[test]
+fn persistence_collisions_duplicate_nfs_name_rejected() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![],
+        nfs_mounts: vec![
+            NfsMount {
+                name: "media".into(),
+                server: "nas".into(),
+                path: "/media".into(),
+                mount_path: "/media".into(),
+                ..Default::default()
+            },
+            NfsMount {
+                name: "media".into(),
+                server: "nas".into(),
+                path: "/media2".into(),
+                mount_path: "/media2".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("duplicate nfsMount name"));
+}
+
+/// A volume *name* matching one the operator reserves for itself must be rejected at
+/// admission time, not only surfaced later as a reconcile-time error (#485, #486).
+#[test]
+fn persistence_collisions_reserved_volume_name_rejected() {
+    let mut spec = minimal_spec(AppType::Transmission);
+    spec.admin_credentials = Some(AdminCredentialsSpec {
+        secret_name: "transmission-admin".into(),
+    });
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![PvcVolume {
+            name: "admin-credentials".into(),
+            mount_path: "/unrelated".into(),
+            ..Default::default()
+        }],
+        nfs_mounts: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("reserved by the operator"));
+}
+
+/// A mountPath colliding with an operator-reserved mount must be rejected at admission
+/// time — previously this only surfaced at reconcile time (#486).
+#[test]
+fn persistence_collisions_reserved_mount_path_rejected() {
+    let mut spec = minimal_spec(AppType::Transmission);
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![PvcVolume {
+            name: "override".into(),
+            mount_path: "/watch".into(),
+            ..Default::default()
+        }],
+        nfs_mounts: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("reserved by the operator"));
+}
+
+/// A `..` segment in a mountPath must be rejected at admission time, matching the
+/// reconcile-time behavior added by #487.
+#[test]
+fn persistence_collisions_parent_segment_rejected() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        volumes: vec![PvcVolume {
+            name: "scratch".into(),
+            mount_path: "/config/../scratch".into(),
+            ..Default::default()
+        }],
+        nfs_mounts: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_persistence_collisions(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("must not contain '..'"));
+}
+
+// ── validate_removed_default_volumes ──
+
+#[test]
+fn removed_default_volumes_valid_name_ok() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        removed_default_volumes: vec!["downloads".into()],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_removed_default_volumes(&spec, &mut errors);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn removed_default_volumes_typo_rejected() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.persistence = Some(PersistenceSpec {
+        removed_default_volumes: vec!["download".into()],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_removed_default_volumes(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("download"));
+}
+
+#[test]
+fn removed_default_volumes_empty_ok() {
+    let spec = minimal_spec(AppType::Sonarr);
+    let mut errors = Vec::new();
+    validate_removed_default_volumes(&spec, &mut errors);
+    assert!(errors.is_empty());
+}
