@@ -1,0 +1,143 @@
+use proptest::prelude::*;
+use serde_json::json;
+use servarr_crds::*;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::testhelpers::{arb_malformed_spec_json, minimal_spec, wrap_spec_as_object};
+use super::*;
+use crate::testutils::build_mock_client;
+
+// ── validate_identity_immutable ──
+
+#[test]
+fn identity_immutable_no_old_object() {
+    let spec = minimal_spec(AppType::Sonarr);
+    let mut errors = Vec::new();
+    validate_identity_immutable(&spec, None, &mut errors);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn identity_immutable_same_type_and_instance() {
+    let old_spec = minimal_spec(AppType::Sonarr);
+    let new_spec = minimal_spec(AppType::Sonarr);
+    let old_obj = wrap_spec_as_object(&old_spec);
+    let mut errors = Vec::new();
+    validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn identity_immutable_different_app_type() {
+    let old_spec = minimal_spec(AppType::Sonarr);
+    let mut new_spec = minimal_spec(AppType::Radarr);
+    new_spec.instance = None;
+    let old_obj = wrap_spec_as_object(&old_spec);
+    let mut errors = Vec::new();
+    validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("immutable"));
+    assert!(errors[0].contains("app"));
+}
+
+#[test]
+fn identity_immutable_different_instance() {
+    let mut old_spec = minimal_spec(AppType::Sonarr);
+    old_spec.instance = Some("default".into());
+    let mut new_spec = minimal_spec(AppType::Sonarr);
+    new_spec.instance = Some("4k".into());
+    let old_obj = wrap_spec_as_object(&old_spec);
+    let mut errors = Vec::new();
+    validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("immutable"));
+    assert!(errors[0].contains("instance"));
+}
+
+#[test]
+fn identity_immutable_malformed_old_spec_rejects() {
+    // #720: `old_object.spec` present but failing to deserialize as `ServarrAppSpec` (e.g. a
+    // stored object from an incompatible version) must not silently skip the immutability
+    // check -- that's a fail-open on the one layer whose job is to reject it.
+    let new_spec = minimal_spec(AppType::Sonarr);
+    let old_obj = serde_json::json!({ "spec": {} }); // missing required `app` field
+    let mut errors = Vec::new();
+    validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+    assert_eq!(errors.len(), 1, "got {errors:?}");
+    assert!(errors[0].contains("identity"), "got {errors:?}");
+}
+
+#[test]
+fn identity_immutable_old_object_without_spec_key_rejects() {
+    // Security-audit follow-up on #720: the fail-closed branch only fired when
+    // `old_object.spec` was *present but unparseable*. An `old_object` present without a
+    // `spec` key at all fell through to `old_spec_value.is_some() == false`, silently
+    // skipping the check exactly like #720 was meant to close. `validate_identity_immutable`
+    // is only called on UPDATE (the dispatch in validation.rs), where `old_object` is always
+    // present, so a present-but-spec-less old object is as ambiguous as an unparseable one.
+    let new_spec = minimal_spec(AppType::Sonarr);
+    let old_obj = serde_json::json!({}); // old_object present, no "spec" key at all
+    let mut errors = Vec::new();
+    validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+    assert_eq!(errors.len(), 1, "got {errors:?}");
+    assert!(errors[0].contains("identity"), "got {errors:?}");
+}
+
+proptest! {
+    #[test]
+    fn identity_immutable_rejects_whenever_old_spec_fails_to_parse(
+        bad_spec in arb_malformed_spec_json()
+    ) {
+        // Property-test-gap-finder follow-up on #720: for any JSON shape that fails to
+        // deserialize as `ServarrAppSpec`, the immutability check must reject rather than
+        // silently pass through -- covering arbitrary malformed shapes, not just the two
+        // hand-picked cases above.
+        let new_spec = minimal_spec(AppType::Sonarr);
+        let old_obj = serde_json::json!({ "spec": bad_spec.clone() });
+        let mut errors = Vec::new();
+        validate_identity_immutable(&new_spec, Some(&old_obj), &mut errors);
+
+        let parses = serde_json::from_value::<ServarrAppSpec>(bad_spec).is_ok();
+        if !parses {
+            prop_assert!(!errors.is_empty(), "old spec failed to parse but no error was raised");
+        }
+    }
+}
+
+// ── validate_no_duplicate_instance (admission-rejection message sanitization) ──
+
+#[tokio::test]
+async fn validate_spec_duplicate_check_error_sanitizes_message() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+
+    // The list call fails with a 403 whose message echoes a service-account name — must not
+    // leak into the admission-webhook rejection message shown to whoever ran `kubectl apply`.
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "apiVersion": "v1",
+            "kind": "Status",
+            "metadata": {},
+            "status": "Failure",
+            "message": "forbidden: User \"system:serviceaccount:test:leaked-sa\" cannot list",
+            "reason": "Forbidden",
+            "code": 403
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let object = json!({ "spec": { "app": "Sonarr" } });
+
+    let result = validate_spec(&object, None, "CREATE", "test", &client).await;
+
+    let err = result.expect_err("expected the duplicate-check API failure to surface as an error");
+    assert!(err.contains("403"), "should keep the status code: {err}");
+    assert!(
+        !err.contains("leaked-sa"),
+        "must not leak the raw API server message: {err}"
+    );
+}
