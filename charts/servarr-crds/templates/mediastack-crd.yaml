@@ -992,6 +992,15 @@ spec:
                           maximum: 100.0
                           minimum: 1.0
                           type: integer
+                        tagDetectedItems:
+                          default: false
+                          description: |-
+                            Add a `looping` tag to the series, movie, or artist of a detected item.
+
+                            This is the only write that detection makes to the app. It keeps every existing tag
+                            and never removes one. A tag write failure is visible and does not remove the
+                            detection result (#933).
+                          type: boolean
                         windowDays:
                           default: 7
                           description: Days of history that each read covers, 1 to 30.
