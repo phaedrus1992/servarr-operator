@@ -491,4 +491,83 @@ mod tests {
 
         assert!(error.as_ref().starts_with("1 app(s) failed"), "{error:?}");
     }
+
+    /// A Houndarr app with sync enabled and a legacy admin-credentials Secret.
+    fn houndarr_app() -> ServarrApp {
+        let mut app = companion("houndarr", AppType::Houndarr);
+        app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+            enabled: true,
+            admin_credentials_secret: Some("houndarr-admin".into()),
+            ..Default::default()
+        });
+        app
+    }
+
+    async fn mount_houndarr_login(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/login"))
+            .respond_with(
+                ResponseTemplate::new(303)
+                    .insert_header("Location", "/")
+                    .append_header("Set-Cookie", "houndarr_session=sess; Path=/; HttpOnly")
+                    .append_header("Set-Cookie", "houndarr_csrf=csrf; Path=/"),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_logs_in_and_reports_no_unmanaged_apps() {
+        let server = MockServer::start().await;
+        mount_secret(&server, "houndarr-admin").await;
+        // Discovery finds no *arr apps, so adoption has nothing to register.
+        mount(
+            &server,
+            "GET",
+            "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps",
+            json!({ "apiVersion": "v1", "kind": "List", "metadata": {}, "items": [] }),
+        )
+        .await;
+        // The registration ConfigMap is absent, so the mapping starts empty.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/media/configmaps"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                "reason": "NotFound", "code": 404,
+            })))
+            .mount(&server)
+            .await;
+        mount_houndarr_login(&server).await;
+        // Houndarr reports no instances, so there is nothing to adopt or update.
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+            .mount(&server)
+            .await;
+
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let unmanaged = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&server.uri()))
+            .await
+            .expect("sync ok");
+        assert!(unmanaged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn houndarr_sync_reports_missing_admin_credentials() {
+        let server = MockServer::start().await;
+        let mut app = companion("houndarr", AppType::Houndarr);
+        app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+            enabled: true,
+            ..Default::default()
+        });
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+        let error = sync_houndarr_apps(&client, &app, "media", Some(&server.uri()))
+            .await
+            .expect_err("no admin credentials Secret is set");
+        assert!(
+            error.as_ref().contains("admin credentials Secret"),
+            "{error:?}"
+        );
+    }
 }

@@ -1,0 +1,522 @@
+//! Tests for the Houndarr adoption and registration sync (#924).
+//!
+//! One wiremock server serves both the Kubernetes API (the registration
+//! ConfigMap) and the Houndarr API (login, status, edit form), because
+//! `adopt_existing` drives both clients against the same base URL.
+
+use super::*;
+use serde_json::{Value, json};
+use servarr_crds::{HoundarrSearchDefaults, HoundarrSyncSpec, ServarrAppSpec};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const NS: &str = "media";
+const APP_UID: &str = "houndarr-uid";
+/// `child_name(app, "registrations")` for an app named `houndarr`.
+const MAP_NAME: &str = "houndarr-registrations";
+const CONFIGMAPS: &str = "/api/v1/namespaces/media/configmaps";
+
+fn app(adopt: bool, search_defaults: Option<HoundarrSearchDefaults>) -> ServarrApp {
+    let mut app = ServarrApp::new(
+        "houndarr",
+        ServarrAppSpec {
+            app: AppType::Houndarr,
+            houndarr_sync: Some(HoundarrSyncSpec {
+                enabled: true,
+                adopt_existing_registrations: adopt,
+                search_defaults,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    app.metadata.namespace = Some(NS.into());
+    app.metadata.uid = Some(APP_UID.into());
+    app
+}
+
+fn discovered(name: &str, app_type: AppType) -> DiscoveredApp {
+    DiscoveredApp {
+        name: name.into(),
+        uid: format!("uid-{name}"),
+        app_type,
+        host: format!("{name}.media.svc"),
+        port: 8989,
+        api_key: "key".into(),
+        instance: None,
+    }
+}
+
+fn defaults(missing: bool, cutoff: bool, upgrade: bool) -> HoundarrSearchDefaults {
+    HoundarrSearchDefaults {
+        missing_enabled: missing,
+        cutoff_enabled: cutoff,
+        upgrade_enabled: upgrade,
+        batch_size: None,
+        hourly_cap: None,
+        sonarr_search_mode: None,
+    }
+}
+
+/// The edit form of one instance, in the shape Houndarr v1.13.3 serves.
+fn form_html(
+    name: &str,
+    kind: &str,
+    url: &str,
+    id: i64,
+    missing: bool,
+    cutoff: bool,
+    upgrade: bool,
+) -> String {
+    let checkbox = |field: &str, checked: bool| {
+        if checked {
+            format!(r#"<input type="checkbox" name="{field}" value="on" checked />"#)
+        } else {
+            format!(r#"<input type="checkbox" name="{field}" value="on" />"#)
+        }
+    };
+    // The select submits the selected option's value, so the option that
+    // carries `selected` is the one whose value is the instance kind.
+    let option = |value: &str, label: &str| {
+        let selected = if value == kind { " selected" } else { "" };
+        format!(r#"<option value="{value}"{selected}>{label}</option>"#)
+    };
+    format!(
+        r##"<div id="edit-instance-form-shell-{id}">
+  <form id="edit-form-{id}" data-form-mode="edit" data-instance-name="{name}"
+        hx-post="/settings/instances/{id}" hx-target="#instance-row-{id}" hx-swap="outerHTML">
+    <input type="hidden" id="instance-connection-verified" name="connection_verified" value="false" />
+    <input id="f-name" name="name" type="text" required value="{name}" />
+    <select id="f-type" name="type" required>
+      {}
+      {}
+    </select>
+    <input id="f-url" name="url" type="url" required value="{url}" />
+    <input id="f-api-key" name="api_key" type="password" required value="__UNCHANGED__" />
+    {}
+    {}
+    {}
+    <input type="number" name="batch_size" value="10" />
+    <input type="hidden" name="instance_id" value="{id}" />
+    <button id="instance-submit-btn" type="submit">Save Changes</button>
+  </form>
+</div>"##,
+        option("sonarr", "Sonarr"),
+        option("radarr", "Radarr"),
+        checkbox("missing_enabled", missing),
+        checkbox("cutoff_enabled", cutoff),
+        checkbox("upgrade_enabled", upgrade),
+    )
+}
+
+/// A ConfigMap list body holding one owned registration map.
+fn configmap_list(entries: Value) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "ConfigMapList",
+        "metadata": {},
+        "items": [{
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": MAP_NAME,
+                "namespace": NS,
+                "ownerReferences": [{
+                    "apiVersion": "servarr.dev/v1alpha1",
+                    "kind": "ServarrApp",
+                    "name": "houndarr",
+                    "uid": APP_UID,
+                }],
+            },
+            "data": { "registrations.json": entries.to_string() },
+        }],
+    })
+}
+
+/// Log in and build a Houndarr client against the mock server.
+async fn houndarr_client(server: &MockServer) -> HoundarrClient {
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(303)
+                .insert_header("Location", "/")
+                .append_header("Set-Cookie", "houndarr_session=sess; Path=/; HttpOnly")
+                .append_header("Set-Cookie", "houndarr_csrf=csrf; Path=/"),
+        )
+        .mount(server)
+        .await;
+    HoundarrClient::new(&server.uri(), "operator", "hunter2hunter2")
+        .await
+        .expect("houndarr client")
+}
+
+async fn mount_configmap_not_found(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(CONFIGMAPS))
+        .respond_with(ResponseTemplate::new(404).set_body_json(
+            json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+                 "reason": "NotFound", "code": 404}),
+        ))
+        .mount(server)
+        .await;
+}
+
+async fn mount_configmap_list(server: &MockServer, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(CONFIGMAPS))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+async fn mount_configmap_patch_ok(server: &MockServer) {
+    let patch_path = format!("{CONFIGMAPS}/{MAP_NAME}");
+    Mock::given(method("PATCH"))
+        .and(path(patch_path.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": { "name": MAP_NAME, "namespace": NS },
+        })))
+        .mount(server)
+        .await;
+}
+
+async fn mount_status(server: &MockServer, instances: Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "instances": instances,
+        })))
+        .mount(server)
+        .await;
+}
+
+async fn mount_edit_form(server: &MockServer, id: i64, html: String) {
+    let form_path = format!("/settings/instances/{id}/edit");
+    Mock::given(method("GET"))
+        .and(path(form_path.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(html))
+        .mount(server)
+        .await;
+}
+
+async fn mount_register_ok(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/settings/instances"))
+        .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings/instances"))
+        .mount(server)
+        .await;
+}
+
+async fn mount_update_ok(server: &MockServer, id: i64) {
+    let update_path = format!("/settings/instances/{id}");
+    Mock::given(method("POST"))
+        .and(path(update_path.as_str()))
+        .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings/instances"))
+        .mount(server)
+        .await;
+}
+
+#[test]
+fn map_name_is_the_app_name_with_the_registrations_suffix() {
+    let app = app(false, None);
+    assert_eq!(map_name(&app), "houndarr-registrations");
+}
+
+#[test]
+fn desired_flags_is_none_without_sync_or_defaults() {
+    let mut no_sync = app(false, None);
+    no_sync.spec.houndarr_sync = None;
+    assert!(desired_flags(&no_sync).is_none());
+
+    let no_defaults = app(false, None);
+    assert!(desired_flags(&no_defaults).is_none());
+}
+
+#[test]
+fn desired_flags_maps_the_search_defaults() {
+    let app = app(false, Some(defaults(true, false, true)));
+    assert_eq!(
+        desired_flags(&app),
+        Some(SearchModeFlags {
+            missing: true,
+            cutoff: false,
+            upgrade: true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn read_map_treats_a_missing_configmap_as_empty() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let map = read_map(&client, &app(false, None))
+        .await
+        .expect("empty map");
+    assert!(map.entries.is_empty());
+}
+
+#[tokio::test]
+async fn read_map_rejects_a_configmap_the_app_does_not_own() {
+    let server = MockServer::start().await;
+    let mut body = configmap_list(json!({ "entries": {} }));
+    body["items"][0]["metadata"]["ownerReferences"] = json!([{
+        "apiVersion": "servarr.dev/v1alpha1",
+        "kind": "ServarrApp",
+        "name": "other",
+        "uid": "someone-else",
+    }]);
+    mount_configmap_list(&server, body).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let err = read_map(&client, &app(false, None))
+        .await
+        .expect_err("a map another owner made is an error");
+    assert!(err.contains("does not own it"), "{err}");
+}
+
+#[tokio::test]
+async fn read_map_replaces_unparseable_json_with_an_empty_map() {
+    let server = MockServer::start().await;
+    mount_configmap_list(&server, configmap_list(json!("not json"))).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let map = read_map(&client, &app(false, None))
+        .await
+        .expect("empty map");
+    assert!(map.entries.is_empty());
+}
+
+#[tokio::test]
+async fn read_map_reads_a_valid_map() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let map = read_map(&client, &app(false, None)).await.expect("map");
+    assert_eq!(map.entries.get("uid-sonarr-1"), Some(&42));
+}
+
+#[tokio::test]
+async fn write_map_saves_the_map_with_server_side_apply() {
+    let server = MockServer::start().await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+    let mut map = RegistrationMap::default();
+    map.entries.insert("uid-sonarr-1".into(), 42);
+    write_map(&client, &app(false, None), &map)
+        .await
+        .expect("patch ok");
+
+    let requests = server.received_requests().await.expect("requests");
+    assert!(
+        requests.iter().any(|r| r.method.as_str() == "PATCH"),
+        "expected a PATCH"
+    );
+}
+
+#[tokio::test]
+async fn adopt_existing_registers_a_new_instance() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    // The first /api/status read reports no instance, so the operator registers
+    // one. The reads after the register report the new instance, so the confirm
+    // and the ID read-back both succeed.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "instances": [{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                            "missing_enabled": true, "cutoff_enabled": true,
+                            "upgrade_enabled": true }],
+        })))
+        .mount(&server)
+        .await;
+    mount_register_ok(&server).await;
+    mount_configmap_patch_ok(&server).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let unmanaged = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+    assert!(unmanaged.is_empty());
+
+    let requests = server.received_requests().await.expect("requests");
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.method.as_str() == "POST" && r.url.path() == "/settings/instances"),
+        "expected a register POST"
+    );
+}
+
+#[tokio::test]
+async fn adopt_existing_adopts_a_name_only_instance() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    // The name-only instance already exists in Houndarr.
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                                   "missing_enabled": false, "cutoff_enabled": false,
+                                   "upgrade_enabled": false }]),
+    )
+    .await;
+    mount_edit_form(
+        &server,
+        42,
+        form_html(
+            "sonarr-1",
+            "sonarr",
+            "http://sonarr-1.media.svc:8989",
+            42,
+            false,
+            false,
+            false,
+        ),
+    )
+    .await;
+    mount_configmap_patch_ok(&server).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+    assert!(
+        unmanaged.is_empty(),
+        "the instance is adopted, not unmanaged"
+    );
+
+    let requests = server.received_requests().await.expect("requests");
+    assert!(
+        requests.iter().any(|r| r.method.as_str() == "PATCH"),
+        "the mapping is written before the settings write"
+    );
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_an_unmanaged_instance_when_adopt_is_off() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                                   "missing_enabled": false, "cutoff_enabled": false,
+                                   "upgrade_enabled": false }]),
+    )
+    .await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let unmanaged = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+    assert_eq!(unmanaged, vec!["sonarr-1".to_string()]);
+}
+
+#[tokio::test]
+async fn adopt_existing_updates_the_modes_of_a_mapped_instance() {
+    let server = MockServer::start().await;
+    // The mapping already points at instance 42.
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    // The first read reports the old modes, so the operator writes the form.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "instances": [{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                            "missing_enabled": false, "cutoff_enabled": false,
+                            "upgrade_enabled": false }],
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // The read after the write reports the desired modes, so the confirm passes.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "instances": [{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                            "missing_enabled": true, "cutoff_enabled": false,
+                            "upgrade_enabled": true }],
+        })))
+        .mount(&server)
+        .await;
+    mount_edit_form(
+        &server,
+        42,
+        form_html(
+            "sonarr-1",
+            "sonarr",
+            "http://sonarr-1.media.svc:8989",
+            42,
+            false,
+            false,
+            false,
+        ),
+    )
+    .await;
+    mount_update_ok(&server, 42).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    // Desired: missing on, cutoff off, upgrade on — differs from the form.
+    let app = app(false, Some(defaults(true, false, true)));
+
+    let unmanaged = adopt_existing(&client, &app, &houndarr, &apps)
+        .await
+        .expect("sync ok");
+    assert!(unmanaged.is_empty());
+
+    let requests = server.received_requests().await.expect("requests");
+    assert!(
+        requests
+            .iter()
+            .any(|r| { r.method.as_str() == "POST" && r.url.path() == "/settings/instances/42" }),
+        "expected a mode update POST"
+    );
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_a_failed_list_for_a_kind() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    // /api/status fails, so listing instances for a kind fails.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .mount(&server)
+        .await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let err = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect_err("a failed list aborts the sync");
+    assert!(err.as_ref().contains("failed to sync"), "{err:?}");
+}

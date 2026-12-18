@@ -375,3 +375,7 @@ pub(super) async fn adopt_existing(
     }
     Ok(context.unmanaged)
 }
+
+#[cfg(test)]
+#[path = "houndarr_adopt_tests.rs"]
+mod tests;
