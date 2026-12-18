@@ -1,6 +1,6 @@
 # Unattended run report: 2026-12-18
 
-Branch: `unattended/local-main`. Base: `origin/release/1.x`. 59 commits, all signed with SSH/1Password.
+Branch: `unattended/local-main`. Base: `origin/release/1.x`. 63 commits, all signed with SSH/1Password.
 
 ## Rules of the run
 
@@ -96,6 +96,7 @@ The review ran over the whole branch diff against `origin/release/1.x`.
 ### Analyzers that ran
 
 - Semgrep over the diff, 19 rulesets. It found 10 findings.
+- zizmor over the workflow files. It found 1 finding.
 - A manual read of the high-risk code: #924 (Houndarr adoption), #975 (webhook path validation), #976 (transport error detail), #891 (Transmission RPC whitelist), #981 (Cleanuparr settings sync), and #980 (rule format validation).
 
 ### Findings and outcomes
@@ -110,6 +111,10 @@ Semgrep found 10 findings. All 10 are false positives.
 The manual read found one real bug, in #981. The `sections::combine` function dropped a lone `ServiceUnavailable` failure and reported it as `ReadFailed` with an empty message. I fixed it and added three regression tests (commit `cb8317e`).
 
 The editorconfig gate caught 7 files that ended without a final newline. I fixed them (commit `34c5865`).
+
+zizmor found 1 finding: a `cache-poisoning` warning in `forward-merge-release.yml`. The verify-merge job is read-only and never runs cargo; the write credentials live in the forward-merge job. I added a `zizmor: ignore` comment with the reason (commit `5c682a5`).
+
+The coverage gate flagged two files below their floor: `houndarr_adopt.rs` at 0% and `cross_app.rs` at 77.6%. I added 13 tests for the adoption module and 2 tests for the Houndarr sync path (commit `e754e89`). Both files now pass: 83.2% and 88.4%.
 
 I filed #988 for a tooling gap: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag.
 
