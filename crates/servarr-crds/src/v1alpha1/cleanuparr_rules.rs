@@ -53,11 +53,11 @@ pub struct CleanuparrQueueCleaner {
     /// Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
     /// The operator never deletes or turns off a rule that it made before.
     #[serde(default)]
-    pub stall_rules: Option<Vec<CleanuparrStallRule>>,
+    pub(crate) stall_rules: Option<Vec<CleanuparrStallRule>>,
     /// Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
     /// The operator never deletes or turns off a rule that it made before.
     #[serde(default)]
-    pub slow_rules: Option<Vec<CleanuparrSlowRule>>,
+    pub(crate) slow_rules: Option<Vec<CleanuparrSlowRule>>,
 }
 
 impl Default for CleanuparrQueueCleaner {

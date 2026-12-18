@@ -16,7 +16,7 @@ use super::{
 impl CleanuparrQueueCleaner {
     /// Check the settings. Returns one sentence for each problem.
     #[must_use]
-    pub fn validate(&self, label: &str) -> Vec<String> {
+    pub(crate) fn validate(&self, label: &str) -> Vec<String> {
         let mut errors = Vec::new();
         errors.extend(
             self.failed_import
@@ -118,7 +118,7 @@ impl CleanuparrFailedImport {
 impl CleanuparrDownloadCleaner {
     /// Check the settings. Returns one sentence for each problem.
     #[must_use]
-    pub fn validate(&self, label: &str) -> Vec<String> {
+    pub(crate) fn validate(&self, label: &str) -> Vec<String> {
         let mut errors = Vec::new();
         let mut seen = BTreeSet::new();
         for (index, rule) in self.seeding_rules.iter().enumerate() {
@@ -215,7 +215,7 @@ impl CleanuparrSeedingRule {
 impl CleanuparrArrStrikes {
     /// Check the values. Returns one sentence for each problem.
     #[must_use]
-    pub fn validate(&self, label: &str) -> Vec<String> {
+    pub(crate) fn validate(&self, label: &str) -> Vec<String> {
         [
             ("sonarr", self.sonarr),
             ("radarr", self.radarr),
