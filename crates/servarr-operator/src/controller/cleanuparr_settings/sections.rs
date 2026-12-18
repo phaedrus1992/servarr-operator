@@ -42,12 +42,18 @@ impl Section {
 }
 
 /// The reason order of the combined message. The first reason that appears wins.
-const REASON_ORDER: [&str; 5] = [
+///
+/// `ServiceUnavailable` is last: it is the operator failing to resolve the app's
+/// own storage, so a more specific reason from a section wins when both appear.
+/// It must still be listed, or a lone `ServiceUnavailable` failure falls through
+/// to the `ReadFailed` fallback with an empty message and loses its detail.
+const REASON_ORDER: [&str; 6] = [
     "ApplyFailed",
     "ConfigurationRequired",
     "ReadFailed",
     "PrerequisiteMissing",
     "CompetingCleanupOwner",
+    "ServiceUnavailable",
 ];
 
 /// One failure of each reason, with the messages of one reason joined.
@@ -295,4 +301,45 @@ fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
         .chain(quarantine)
         .find(|dir| !inside(dir))
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_service_unavailable_keeps_its_reason_and_message() {
+        // The orphaned section reports ServiceUnavailable when the app's storage
+        // cannot be resolved. It must not fall through to the ReadFailed fallback
+        // with an empty message (#981 review).
+        let combined = combine(vec![failure(
+            "ServiceUnavailable",
+            "orphanedFiles: failed to resolve the volumes: mount collision",
+        )]);
+        assert_eq!(combined.reason, "ServiceUnavailable");
+        assert!(combined.message.contains("mount collision"));
+    }
+
+    #[test]
+    fn a_more_specific_reason_wins_over_service_unavailable() {
+        let combined = combine(vec![
+            failure("ServiceUnavailable", "failed to resolve the volumes"),
+            failure("ConfigurationRequired", "downloadCleaner: unmatched ref"),
+        ]);
+        assert_eq!(combined.reason, "ConfigurationRequired");
+        assert!(combined.message.contains("unmatched ref"));
+    }
+
+    #[test]
+    fn messages_of_one_reason_are_joined() {
+        let combined = combine(vec![
+            failure("ReadFailed", "queueCleaner: read failed"),
+            failure("ReadFailed", "downloadCleaner: read failed"),
+        ]);
+        assert_eq!(combined.reason, "ReadFailed");
+        assert_eq!(
+            combined.message,
+            "queueCleaner: read failed; downloadCleaner: read failed"
+        );
+    }
 }
