@@ -1,6 +1,6 @@
 # Unattended run report: 2026-12-18
 
-Branch: `unattended/local-main`. Base: `origin/release/1.x`. 63 commits, all signed with SSH/1Password.
+Branch: `unattended/local-main`. Base: `origin/release/1.x`. 64 commits, all signed with SSH/1Password.
 
 ## Rules of the run
 
@@ -108,13 +108,13 @@ Semgrep found 10 findings. All 10 are false positives.
 - 2 in `docs/troubleshooting.md`: `http://` example URLs. They use placeholder in-cluster hostnames, not a real endpoint.
 - 1 in `cleanuparr_settings_tests.rs`: a panic in a function that returns `Result`. It is a `.expect` in a test helper, and tests may panic.
 
-The manual read found one real bug, in #981. The `sections::combine` function dropped a lone `ServiceUnavailable` failure and reported it as `ReadFailed` with an empty message. I fixed it and added three regression tests (commit `cb8317e`).
+The manual read found one real bug, in #981. The `sections::combine` function dropped a lone `ServiceUnavailable` failure and reported it as `ReadFailed` with an empty message. I fixed it and added three regression tests (commit `06a74ec`).
 
-The editorconfig gate caught 7 files that ended without a final newline. I fixed them (commit `34c5865`).
+The editorconfig gate caught 7 files that ended without a final newline. I fixed them (commit `5e144f3`).
 
-zizmor found 1 finding: a `cache-poisoning` warning in `forward-merge-release.yml`. The verify-merge job is read-only and never runs cargo; the write credentials live in the forward-merge job. I added a `zizmor: ignore` comment with the reason (commit `5c682a5`).
+zizmor found 1 finding: a `cache-poisoning` warning in `forward-merge-release.yml`. The verify-merge job is read-only and never runs cargo; the write credentials live in the forward-merge job. I added a `zizmor: ignore` comment with the reason (commit `8d02479`).
 
-The coverage gate flagged two files below their floor: `houndarr_adopt.rs` at 0% and `cross_app.rs` at 77.6%. I added 13 tests for the adoption module and 2 tests for the Houndarr sync path (commit `e754e89`). Both files now pass: 83.2% and 88.4%.
+The coverage gate flagged two files below their floor: `houndarr_adopt.rs` at 0% and `cross_app.rs` at 77.6%. I added 13 tests for the adoption module and 2 tests for the Houndarr sync path (commit `bcd990a`). Both files now pass: 83.2% and 88.4%.
 
 I filed #988 for a tooling gap: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag.
 
