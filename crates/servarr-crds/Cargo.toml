@@ -17,7 +17,7 @@ servarr-api = { path = "../servarr-api" }
 
 [build-dependencies]
 toml = "=1.2.3"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 
 [dev-dependencies]
 serde_yaml.workspace = true
