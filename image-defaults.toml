@@ -43,7 +43,7 @@ downloads = false
 
 [sabnzbd]
 repository = "linuxserver/sabnzbd"
-tag = "5.1.2"
+tag = "5.1.3"
 port = 8080
 security = "linuxserver"
 downloads = true
@@ -83,7 +83,7 @@ downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.118"
+tag = "0.25.143"
 port = 9117
 security = "linuxserver"
 downloads = false
