@@ -14,123 +14,19 @@
 //! the app exactly. This module never logs a form payload, an API key, a
 //! password, a cookie, or a CSRF value (design #794).
 
-use std::collections::{BTreeMap, HashMap};
-
-use k8s_openapi::api::core::v1::ConfigMap;
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::{Client, ResourceExt};
-use serde::{Deserialize, Serialize};
 use servarr_api::{
     ApiError, CrossAppSync, HoundarrClient, InstanceForm, RegisteredArrInstance,
     RegisteredInstance, SearchModeFlags, TenantSafeMessage,
 };
 use servarr_crds::{AppType, ServarrApp};
-use servarr_resources::common;
 use tracing::warn;
 
+use super::DiscoveredApp;
 use super::cross_app::{HOUNDARR_KINDS, failure_message, record_failure};
-use super::{DiscoveredApp, FIELD_MANAGER, kube_err_public_summary};
 
-/// The ConfigMap key that holds the registration mapping.
-const MAP_KEY: &str = "registrations.json";
-
-/// The registration mapping: source app UID to Houndarr instance ID (#924).
-///
-/// One entry per managed instance. The operator writes an entry when it
-/// registers a new instance or adopts a name-only one, and reads it to find
-/// the instance to update on a later reconcile.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct RegistrationMap {
-    /// The Kubernetes UID of each source app, mapped to its Houndarr ID.
-    #[serde(default)]
-    entries: BTreeMap<String, i64>,
-}
-
-/// The ConfigMap name of this app's registration mapping.
-fn map_name(app: &ServarrApp) -> String {
-    common::child_name(app, "registrations")
-}
-
-/// Read the registration mapping. A map that another owner made is an error.
-/// A map that does not parse is replaced with an empty one, so the instances
-/// are announced again instead of the sync failing forever.
-async fn read_map(client: &Client, app: &ServarrApp) -> Result<RegistrationMap, String> {
-    let name = map_name(app);
-    // The operator has `list` on ConfigMaps, not `get`.
-    let maps = match Api::<ConfigMap>::namespaced(client.clone(), &common::app_namespace(app))
-        .list(&ListParams::default().fields(&format!("metadata.name={name}")))
-        .await
-    {
-        Ok(maps) => maps,
-        Err(e) => {
-            // A 404 means the ConfigMap does not exist, which is not an error.
-            if let kube::Error::Api(api_err) = &e
-                && api_err.code == 404
-            {
-                return Ok(RegistrationMap::default());
-            }
-            return Err(format!(
-                "cannot read the registration map: {}",
-                kube_err_public_summary(&e)
-            ));
-        }
-    };
-    let Some(map) = maps.items.into_iter().find(|m| m.name_any() == name) else {
-        return Ok(RegistrationMap::default());
-    };
-    let uid = app.uid();
-    let owned = map
-        .owner_references()
-        .iter()
-        .any(|o| Some(&o.uid) == uid.as_ref());
-    if !owned {
-        return Err(format!(
-            "ConfigMap {name} exists and this app does not own it"
-        ));
-    }
-    let json = map.data.and_then(|mut data| data.remove(MAP_KEY));
-    Ok(json
-        .and_then(|j| {
-            serde_json::from_str(&j)
-                .inspect_err(|e| warn!(app = %app.name_any(), error = %e, "bad registration map"))
-                .ok()
-        })
-        .unwrap_or_default())
-}
-
-/// Write the registration mapping with a server-side apply, so a hand edit
-/// does not block it. The caller checked the owner.
-async fn write_map(client: &Client, app: &ServarrApp, map: &RegistrationMap) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    let namespace = common::app_namespace(app);
-    let name = map_name(app);
-    let config = ConfigMap {
-        metadata: ObjectMeta {
-            name: Some(name.clone()),
-            namespace: Some(namespace.clone()),
-            labels: Some(common::labels(app)),
-            owner_references: Some(vec![common::owner_reference(app)]),
-            ..Default::default()
-        },
-        data: Some(BTreeMap::from([(MAP_KEY.to_string(), json)])),
-        ..Default::default()
-    };
-    Api::<ConfigMap>::namespaced(client.clone(), &namespace)
-        .patch(
-            &name,
-            &PatchParams::apply(FIELD_MANAGER).force(),
-            &Patch::Apply(&config),
-        )
-        .await
-        .map(drop)
-        .map_err(|e| {
-            format!(
-                "cannot save the registration map: {}",
-                kube_err_public_summary(&e)
-            )
-        })
-}
+mod registration_map;
+use registration_map::{RegistrationMap, read_map, write_map};
 
 /// The three search modes the operator wants on a managed instance, or `None`
 /// when the spec sets no `searchDefaults` (#924). A `None` leaves the modes of
@@ -183,11 +79,8 @@ impl SyncContext<'_> {
                 return;
             }
         };
-        let by_name: HashMap<&str, &RegisteredInstance> =
-            instances.iter().map(|i| (i.name.as_str(), i)).collect();
         for app in self.discovered.iter().filter(|a| a.app_type == app_type) {
-            self.manage_app(app, kind, by_name.get(app.name.as_str()).copied())
-                .await;
+            self.manage_app(app, kind, &instances).await;
         }
     }
 
@@ -197,11 +90,20 @@ impl SyncContext<'_> {
         &mut self,
         app: &DiscoveredApp,
         kind: &str,
-        existing: Option<&RegisteredInstance>,
+        instances: &[RegisteredInstance],
     ) {
+        let existing = instances.iter().find(|i| i.name == app.name);
         if let Some(instance_id) = self.map.entries.get(&app.uid).copied() {
-            self.update_modes(app, instance_id).await;
-            return;
+            // A deleted instance, or a reset Houndarr database, leaves a stale entry. A
+            // rename keeps the ID while no other instance holds the app name.
+            let live = instances
+                .iter()
+                .any(|i| i.id == instance_id && (i.name == app.name || existing.is_none()));
+            if live {
+                self.update_modes(app, instance_id).await;
+                return;
+            }
+            self.map.entries.remove(&app.uid);
         }
         match existing {
             Some(instance) => self.adopt_name_only(app, kind, instance).await,
@@ -220,7 +122,8 @@ impl SyncContext<'_> {
         kind: &str,
         instance: &RegisteredInstance,
     ) {
-        if !self.adopt {
+        // A pending UID marks a registration of the operator that lost its mapping.
+        if !self.adopt && !self.map.pending.contains(&app.uid) {
             self.unmanaged.push(app.name.clone());
             return;
         }
@@ -258,6 +161,12 @@ impl SyncContext<'_> {
             base_url: app.base_url(),
             api_key: app.api_key.clone(),
         };
+        // Saved before the create call, so a lost read-back or write is recovered.
+        self.map.pending.insert(app.uid.clone());
+        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
+            self.failed.push(format!("{kind} {}: {e}", app.name));
+            return;
+        }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
             record_failure(&mut self.failed, "register", &app.name, Some(e));
             return;
@@ -303,6 +212,7 @@ impl SyncContext<'_> {
 
     /// Record one UID to instance ID in the mapping and write it out (#924).
     async fn record(&mut self, uid: String, instance_id: i64) -> Result<(), String> {
+        self.map.pending.remove(&uid);
         self.map.entries.insert(uid, instance_id);
         write_map(self.kube, self.app, &self.map).await
     }
