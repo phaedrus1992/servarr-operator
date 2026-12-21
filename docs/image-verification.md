@@ -38,10 +38,10 @@ repository, or issuer is rejected.
 cosign verify \
   --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  ghcr.io/phaedrus1992/servarr-operator:v1.5.0
+  ghcr.io/phaedrus1992/servarr-operator:1.5.0
 ```
 
-Replace `v1.5.0` with the tag you deploy. The command prints the signed image digest
+Replace `1.5.0` with the tag you deploy. The command prints the signed image digest
 and the certificate details, then exits `0` when the signature is valid.
 
 ### What the identity pin means
@@ -79,25 +79,22 @@ signature you verified above covers the index, and the index references the
 attestations, so a valid signature means the attestations are the ones the publish
 workflow produced.
 
-`crane manifest` prints any manifest by digest. First print the index to list the
-attestation digests:
+`docker buildx imagetools inspect` reads both attestations from the image index.
+Print the build provenance:
 
 ```sh
-crane manifest ghcr.io/phaedrus1992/servarr-operator:v1.5.0 | jq '.manifests[] | {digest, mediaType}'
+docker buildx imagetools inspect ghcr.io/phaedrus1992/servarr-operator:1.5.0 \
+  --format '{{ json .Provenance }}'
 ```
 
-The index lists one manifest per platform plus the attestation manifests. The
-attestations carry an in-toto media type. Fetch one by its digest:
+Print the SBOM:
 
 ```sh
-crane manifest ghcr.io/phaedrus1992/servarr-operator@sha256:<attestation-digest> | jq .
+docker buildx imagetools inspect ghcr.io/phaedrus1992/servarr-operator:1.5.0 \
+  --format '{{ json .SBOM }}'
 ```
 
-The result is an in-toto statement. Its `predicateType` field names what it is:
-
-- An SLSA provenance type — the build provenance. Its `predicate` records the
-  build definition, the source repository, and the revision.
-- An SPDX or CycloneDX type — the SBOM. Its `predicate` lists the image contents.
+The output has one entry for each platform.
 
 The image is distroless with a static binary, so the SBOM is small: it lists the base
 image layers and the operator binary, not an OS package set.
@@ -113,7 +110,7 @@ it before merge (`.github/workflows/ci.yaml`, `image-scan` job).
 To scan the image yourself:
 
 ```sh
-trivy image ghcr.io/phaedrus1992/servarr-operator:v1.5.0
+trivy image ghcr.io/phaedrus1992/servarr-operator:1.5.0
 ```
 
 The image is distroless with a static binary, so it carries no shell and no package

@@ -902,9 +902,11 @@ The table in [Houndarr first-run setup](configuration.md#houndarr-first-run-setu
 
 ### Fix
 
-1. `AdminCredentialsMissing`, `AdminCredentialsSecretMissing`, or `AdminCredentialsIncomplete`: set `adminCredentials` to a Secret that has the `username` and `password` keys.
+1. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: set `adminCredentials` to a Secret that has the `username` and `password` keys.
 2. `BootstrapCredentialsInvalid`: the user name must have 3 to 32 characters, and the password must have at least 8 characters.
 3. `BootstrapRecoveryRequired` or `BootstrapCredentialsRejected`: Houndarr has an account that the operator did not make. Verify the credentials, or reset the account in the Houndarr UI.
+   While `BootstrapReady` is not `True`, only the operator can reach the Service.
+   Open the UI with `kubectl port-forward`.
 4. `BootstrapSetupRejected`: Houndarr refused the setup form. Check the Houndarr pod log.
 5. `BootstrapRateLimited`: Houndarr limits the login rate. The operator waits and tries again.
 

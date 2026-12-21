@@ -1033,6 +1033,7 @@ The first-run setup routes of Cleanuparr need no login.
 The operator sets a NetworkPolicy that limits these routes to the operator pods while `BootstrapReady` is not `True` (#973).
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
+The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1451,7 +1452,9 @@ spec:
     enabled: true
 ```
 
-`searchDefaults` applies when the operator registers an instance, and also to instances that the operator already manages (#924).
+`searchDefaults` applies when the operator registers an instance (#924).
+For an instance that the operator already manages, only the three search modes apply.
+`batchSize`, `hourlyCap`, and `sonarrSearchMode` do not change on an existing instance.
 The operator keeps a mapping from the source app UID to the Houndarr instance ID in a ConfigMap owned by the Houndarr CR.
 When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match the discovered app.
 When `adoptExistingRegistrations` is `false`, or when the identity does not match, the instance stays unmanaged and the `ExistingRegistrationUnmanaged` condition names it.
@@ -1475,12 +1478,12 @@ The first-run setup routes of Houndarr need no login.
 The operator sets a NetworkPolicy that limits these routes to the operator pods while `BootstrapReady` is not `True` (#786).
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
+The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
 
 The reasons of `BootstrapReady` when it is `False`:
 
 | Reason | Meaning |
 |---|---|
-| `AdminCredentialsMissing` | `adminCredentials` is not set. |
 | `AdminCredentialsSecretMissing` | The operator cannot read the Secret. |
 | `AdminCredentialsIncomplete` | The Secret has no `username` or `password` key. |
 | `BootstrapCredentialsInvalid` | The user name or password is outside the Houndarr limits. |
