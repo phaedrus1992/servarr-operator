@@ -24,35 +24,16 @@
     },
     "resources": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
         "limits": {
           "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "cpu": {
-              "type": "string",
-              "description": "CPU limit."
-            },
-            "memory": {
-              "type": "string",
-              "description": "Memory limit."
-            }
-          }
+          "additionalProperties": { "type": ["string", "number"] },
+          "description": "Resource limits, such as cpu and memory."
         },
         "requests": {
           "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "cpu": {
-              "type": "string",
-              "description": "CPU request."
-            },
-            "memory": {
-              "type": "string",
-              "description": "Memory request."
-            }
-          }
+          "additionalProperties": { "type": ["string", "number"] },
+          "description": "Resource requests, such as cpu and memory."
         }
       }
     },
@@ -71,6 +52,14 @@
         "port": {
           "type": "integer",
           "description": "Port the webhook server listens on."
+        },
+        "certIssuer": {
+          "type": "string",
+          "description": "Name of the cert-manager issuer of the webhook certificate."
+        },
+        "certIssuerKind": {
+          "type": "string",
+          "description": "Kind of the cert-manager issuer."
         }
       }
     },

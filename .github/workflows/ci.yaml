@@ -90,6 +90,9 @@ jobs:
           helm template test charts/servarr-crds/ --set webhook.enabled=false > /dev/null
           helm template test charts/servarr-operator/ > /dev/null
           helm template test charts/servarr-operator/ --set watchAllNamespaces=true > /dev/null
+          # The values schema must accept what the templates and docs name.
+          helm template test charts/servarr-operator/ --set webhook.certIssuer=ca \
+            --set webhook.certIssuerKind=Issuer --set resources.limits.cpu=1 > /dev/null
 
       - name: Validate rendered manifests with kubeconform
         run: |
