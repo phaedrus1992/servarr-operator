@@ -11,7 +11,7 @@ use servarr_resources::common;
 
 use super::queue_doc;
 use super::rules::{self, RuleOp};
-use super::{Failure, Snapshot, TRANSMISSION, failure};
+use super::{Failure, Snapshot, TRANSMISSION, Target, failure, plan};
 use crate::controller::cleanuparr_downloads::read_ids;
 
 const ARR_KINDS: [&str; 3] = ["sonarr", "radarr", "lidarr"];
@@ -57,6 +57,56 @@ pub(super) fn find_client(
         (Some(found), None) => Ok(Some(found.id.clone())),
         (None, _) => Ok(None),
     }
+}
+
+/// Match each `orphanedFiles` entry to its saved Transmission download client.
+/// A duplicate name gives `None`, and the orphaned section reports it (#981).
+pub(super) fn resolve_targets<'a>(
+    cfg: &'a CleanuparrConfig,
+    ids: &std::collections::BTreeMap<String, String>,
+    saved: &[SavedDownloadClient],
+    snap: &Snapshot,
+) -> Vec<Target<'a>> {
+    cfg.orphaned_files
+        .iter()
+        .map(|entry| {
+            let client_id = find_client(ids, saved, &entry.transmission_ref)
+                .ok()
+                .flatten();
+            let existing = client_id
+                .as_deref()
+                .and_then(|id| plan::existing_orphaned(&snap.download, id))
+                .cloned();
+            Target {
+                entry,
+                client_id,
+                existing,
+            }
+        })
+        .collect()
+}
+
+/// The client ID of each cleaner ref, and one message for each ref with no client.
+///
+/// The apply step and the readback both use this map, so they cover the same clients.
+pub(super) fn match_cleaner_refs(
+    cfg: &CleanuparrConfig,
+    ids: &BTreeMap<String, String>,
+    saved: &[SavedDownloadClient],
+) -> Result<(BTreeMap<String, String>, Vec<String>), Failure> {
+    let mut matched = BTreeMap::new();
+    let mut unmatched = Vec::new();
+    for name in cleaner_refs(cfg) {
+        match find_client(ids, saved, name)? {
+            Some(id) => {
+                matched.insert(name.to_owned(), id);
+            }
+            None => unmatched.push(format!(
+                "{name}: no saved Transmission download client with this name"
+            )),
+        }
+    }
+    Ok((matched, unmatched))
 }
 
 /// Every `transmissionRef` that the download cleaner rules use: seeding, dead-torrent, unlinked.

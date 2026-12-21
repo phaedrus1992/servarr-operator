@@ -144,19 +144,10 @@ pub(super) async fn download(
 ) -> Section {
     // Resolve each cleaner ref to a client id. A duplicate name or an unmatched ref
     // fails this section only (#981).
-    let mut matched = std::collections::BTreeMap::new();
-    let mut unmatched = Vec::new();
-    for name in rule_sync::cleaner_refs(cfg) {
-        match rule_sync::find_client(ids, saved, name) {
-            Ok(Some(id)) => {
-                matched.insert(name.to_owned(), id);
-            }
-            Ok(None) => unmatched.push(format!(
-                "{name}: no saved Transmission download client with this name"
-            )),
-            Err(f) => return Section::failed(vec![prefix("downloadCleaner", f)]),
-        }
-    }
+    let (matched, unmatched) = match rule_sync::match_cleaner_refs(cfg, ids, saved) {
+        Ok(found) => found,
+        Err(f) => return Section::failed(vec![prefix("downloadCleaner", f)]),
+    };
     if !unmatched.is_empty() {
         return Section::failed(vec![failure(
             "ConfigurationRequired",

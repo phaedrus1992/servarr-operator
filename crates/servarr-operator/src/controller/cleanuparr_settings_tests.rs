@@ -606,57 +606,6 @@ async fn a_section_that_is_not_an_object_is_a_read_failure() {
     assert!(puts(&server).await.is_empty());
 }
 
-#[tokio::test]
-async fn two_clients_with_one_name_are_not_guessed() {
-    let server = MockServer::start().await;
-    let mut fake = Fake::new();
-    fake.clients = json!({"clients": [
-        {"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true},
-        {"id": "abc", "name": "transmission", "typeName": "Transmission", "enabled": true}
-    ]});
-    fake.mount(&server).await;
-    mount_cluster(&server, json!([]), &[]).await;
-    let cfg = CleanuparrConfig {
-        orphaned_files: vec![orphaned(&["/downloads/c"], "/downloads/.q")],
-        ..Default::default()
-    };
-
-    let result = run_case(&server, &cfg).await;
-
-    assert_eq!(reason(&result), "ConfigurationRequired");
-    assert!(
-        result
-            .expect_err("failure")
-            .message
-            .contains("no saved Transmission download client with this name")
-    );
-    assert!(puts(&server).await.is_empty());
-}
-
-#[tokio::test]
-async fn an_entry_that_matches_no_client_is_named_when_the_scans_are_off() {
-    let server = MockServer::start().await;
-    let mut fake = Fake::new();
-    fake.clients = json!({"clients": []});
-    fake.mount(&server).await;
-    mount_cluster(&server, json!([]), &[]).await;
-    let cfg = CleanuparrConfig {
-        queue_cleaner_enabled: false,
-        download_cleaner_enabled: false,
-        orphaned_files_enabled: false,
-        content_blocker_enabled: false,
-        orphaned_files: vec![orphaned(&["/downloads/c"], "/downloads/.q")],
-        ..Default::default()
-    };
-
-    let summary = run_case(&server, &cfg).await.expect("applied");
-
-    assert!(
-        summary.contains("1 orphanedFiles entries match no download client"),
-        "{summary}"
-    );
-}
-
 fn key_secret(value: &str) -> Value {
     let secret = k8s_openapi::api::core::v1::Secret {
         metadata: kube::api::ObjectMeta {
@@ -999,3 +948,6 @@ async fn a_rule_list_that_is_not_a_list_stops_the_run_before_any_write() {
     assert_eq!(reason(&result), "ReadFailed");
     assert!(puts(&server).await.is_empty(), "no copy of a rule is made");
 }
+
+#[path = "cleanuparr_settings_tests/client_names.rs"]
+mod client_names;

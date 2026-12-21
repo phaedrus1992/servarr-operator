@@ -4,7 +4,7 @@
 
 use kube::{Client, ResourceExt};
 use serde_json::Value;
-use servarr_api::{CleanuparrClient, ConfigSection, SavedDownloadClient, TenantSafeMessage};
+use servarr_api::{CleanuparrClient, ConfigSection, TenantSafeMessage};
 use servarr_crds::{
     AppConfig, AppType, CleanuparrConfig, CleanuparrOrphanedFiles, Condition, ServarrApp,
     condition_types,
@@ -152,7 +152,7 @@ async fn reconcile(
         )
     })?;
     let ids = rule_sync::read_client_ids(client, app).await?;
-    let targets = resolve_targets(cfg, &ids, &saved, &snap);
+    let targets = rule_sync::resolve_targets(cfg, &ids, &saved, &snap);
 
     // An explicit false is always actionable, whatever the other prerequisites say.
     let disables = disable_writes(cfg, &snap, &targets);
@@ -183,6 +183,11 @@ async fn reconcile(
         config.extend(section.config);
         enable.extend(section.enable);
     }
+    // A scan that the spec turns off must not be skipped without a message.
+    if !cfg.orphaned_files_enabled {
+        let refs = cfg.orphaned_files.iter().map(|e| &e.transmission_ref);
+        failures.extend(refs.filter_map(|r| rule_sync::find_client(&ids, &saved, r).err()));
+    }
     if (!config.is_empty() || !enable.is_empty())
         && let Err(f) = prerequisites::check(client, app, cfg, api, &saved).await
     {
@@ -201,7 +206,8 @@ async fn reconcile(
     if !failures.is_empty() {
         return Err(sections::combine(failures));
     }
-    verify::verify(api, cfg, &targets, &ids).await
+    let (matched, _) = rule_sync::match_cleaner_refs(cfg, &ids, &saved)?;
+    verify::verify(api, cfg, &targets, &matched).await
 }
 
 #[derive(Default)]
@@ -270,33 +276,6 @@ async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
         download: read(ConfigSection::DownloadCleaner).await?,
         malware: read(ConfigSection::MalwareBlocker).await?,
     })
-}
-
-/// Match each `orphanedFiles` entry to its saved Transmission download client.
-/// A duplicate name gives `None`, and the orphaned section reports it (#981).
-fn resolve_targets<'a>(
-    cfg: &'a CleanuparrConfig,
-    ids: &std::collections::BTreeMap<String, String>,
-    saved: &[SavedDownloadClient],
-    snap: &Snapshot,
-) -> Vec<Target<'a>> {
-    cfg.orphaned_files
-        .iter()
-        .map(|entry| {
-            let client_id = rule_sync::find_client(ids, saved, &entry.transmission_ref)
-                .ok()
-                .flatten();
-            let existing = client_id
-                .as_deref()
-                .and_then(|id| plan::existing_orphaned(&snap.download, id))
-                .cloned();
-            Target {
-                entry,
-                client_id,
-                existing,
-            }
-        })
-        .collect()
 }
 
 fn disable_writes(cfg: &CleanuparrConfig, snap: &Snapshot, targets: &[Target<'_>]) -> Vec<Write> {
