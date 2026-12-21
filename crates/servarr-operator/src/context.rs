@@ -349,6 +349,8 @@ mod tests {
             [
                 ("WATCH_ALL_NAMESPACES", Some("false")),
                 ("WATCH_NAMESPACE", Some("media")),
+                ("OPERATOR_NAMESPACE", Some("  operators ")),
+                ("DEFAULT_CONFIG_STORAGE_CLASS", Some(" fast ")),
                 ("DEFAULT_IMAGE_SEERR_REPO", None),
                 ("DEFAULT_IMAGE_SEERR_TAG", None),
                 ("DEFAULT_IMAGE_OVERSEERR_REPO", Some("local/overseerr")),
@@ -358,9 +360,32 @@ mod tests {
                 let ctx = tracing::subscriber::with_default(subscriber, || Context::new(client))
                     .expect("valid namespace and legacy image");
                 assert_eq!(ctx.watch_namespace.as_deref(), Some("media"));
+                assert_eq!(ctx.operator_namespace.as_deref(), Some("operators"));
+                assert_eq!(ctx.default_config_storage_class.as_deref(), Some("fast"));
                 assert!(ctx.legacy_image_override_apps.contains("seerr"));
                 assert_eq!(ctx.image_overrides["seerr"].repository, "local/overseerr");
                 assert_eq!(ctx.image_overrides["seerr"].tag, "1.35.0");
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_startup_settings_fall_back_to_defaults() {
+        let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+        temp_env::with_vars(
+            [
+                ("WATCH_ALL_NAMESPACES", Some("false")),
+                ("WATCH_NAMESPACE", Some("")),
+                ("OPERATOR_NAMESPACE", Some("  ")),
+                ("DEFAULT_CONFIG_STORAGE_CLASS", Some("  ")),
+            ],
+            || {
+                let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+                let ctx = tracing::subscriber::with_default(subscriber, || Context::new(client))
+                    .expect("blank settings are optional");
+                assert!(ctx.watch_namespace.is_none());
+                assert!(ctx.operator_namespace.is_none());
+                assert!(ctx.default_config_storage_class.is_none());
             },
         );
     }
