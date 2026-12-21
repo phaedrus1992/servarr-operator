@@ -3,6 +3,8 @@
 //! The report is a ConfigMap that the app owns. It also remembers which items were looping,
 //! so that an Event is published only for a new one. A failed read keeps the last report.
 
+mod tagging;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -82,6 +84,7 @@ pub(super) async fn check_and_announce(
         publish_event(recorder, obj_ref, event).await;
     }
     if let Some(err) = status.tagging_error {
+        tracing::warn!(error = %err, "download loop tagging did not finish");
         let event = TenantEvent {
             type_: EventType::Warning,
             reason: "DownloadLoopTagFailed",
@@ -214,7 +217,7 @@ async fn poll(
     // Tag the parent entities when tagging is on (#933). A tag failure does not erase the
     // detection result; the error is reported through the status.
     let tagging_error = if spec.tag_detected_items && !entries.is_empty() {
-        tag_looping_items(api, app.spec.app.clone(), &entries)
+        tagging::tag_looping_items(api, app.spec.app.clone(), &entries)
             .await
             .err()
     } else {
@@ -228,63 +231,6 @@ async fn poll(
         announcement,
         tagging_error,
     })
-}
-
-/// Add the `looping` tag to the parent entity of each detected item (#933).
-///
-/// Sonarr tags the series, Radarr the movie, Lidarr the artist. The tag is added once per
-/// unique parent, and every existing tag is kept.
-async fn tag_looping_items(
-    api: &ServarrClient,
-    app_type: AppType,
-    entries: &[LoopEntry],
-) -> Result<(), String> {
-    let tag_id = api
-        .ensure_tag(LOOPING_TAG_LABEL)
-        .await
-        .map_err(|e| e.log_summary())?;
-
-    match app_type {
-        AppType::Sonarr => {
-            let mut series_ids = BTreeSet::new();
-            for entry in entries {
-                let series_id = api
-                    .episode_series_id(entry.content_id)
-                    .await
-                    .map_err(|e| e.log_summary())?;
-                series_ids.insert(series_id);
-            }
-            for series_id in series_ids {
-                api.add_tag_to_series(series_id, tag_id)
-                    .await
-                    .map_err(|e| e.log_summary())?;
-            }
-        }
-        AppType::Radarr => {
-            for entry in entries {
-                api.add_tag_to_movie(entry.content_id, tag_id)
-                    .await
-                    .map_err(|e| e.log_summary())?;
-            }
-        }
-        AppType::Lidarr => {
-            let mut artist_ids = BTreeSet::new();
-            for entry in entries {
-                let artist_id = api
-                    .album_artist_id(entry.content_id)
-                    .await
-                    .map_err(|e| e.log_summary())?;
-                artist_ids.insert(artist_id);
-            }
-            for artist_id in artist_ids {
-                api.add_tag_to_artist(artist_id, tag_id)
-                    .await
-                    .map_err(|e| e.log_summary())?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 /// The Event note for the items that the last report did not hold.
