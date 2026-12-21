@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use servarr_api::{CleanuparrClient, CrossAppSync};
+use servarr_crds::HoundarrSonarrSearchMode;
 use wiremock::matchers::{body_partial_json, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -285,4 +286,50 @@ async fn houndarr_sync_reports_missing_admin_credentials() {
         error.as_ref().contains("admin credentials Secret"),
         "{error:?}"
     );
+}
+
+#[test]
+fn search_modes_follow_the_search_defaults() {
+    let mut app = houndarr_app();
+    for (mode, text) in [
+        (HoundarrSonarrSearchMode::Episode, "episode"),
+        (HoundarrSonarrSearchMode::SeasonContext, "season_context"),
+    ] {
+        let sync = app.spec.houndarr_sync.as_mut().expect("sync");
+        sync.search_defaults = Some(servarr_crds::HoundarrSearchDefaults {
+            missing_enabled: true,
+            cutoff_enabled: false,
+            upgrade_enabled: true,
+            batch_size: Some(3),
+            hourly_cap: Some(5),
+            sonarr_search_mode: Some(mode),
+        });
+
+        let modes = search_modes(&app);
+
+        assert_eq!(
+            (modes.missing, modes.cutoff, modes.upgrade),
+            (true, false, true)
+        );
+        assert_eq!((modes.batch_size, modes.hourly_cap), (Some(3), Some(5)));
+        assert_eq!(modes.sonarr_search_mode, Some(text));
+    }
+}
+
+#[tokio::test]
+async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
+    let server = MockServer::start().await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let url = server.uri();
+
+    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))
+        .await
+        .expect_err("the admin Secret is absent");
+    assert!(error.as_ref().contains("admin username"), "{error:?}");
+
+    mount_secret(&server, "houndarr-admin").await;
+    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))
+        .await
+        .expect_err("Houndarr refuses the login");
+    assert!(error.as_ref().contains("log in to Houndarr"), "{error:?}");
 }

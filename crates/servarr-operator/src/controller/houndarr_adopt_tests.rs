@@ -591,3 +591,59 @@ async fn adopt_existing_maps_a_pending_registration_without_the_adopt_flag() {
 
     assert!(unmanaged.is_empty(), "{unmanaged:?}");
 }
+
+/// Run a sync with no mapping and give back its failure message.
+async fn failed_sync(server: &MockServer, adopt: bool) -> String {
+    mount_configmap_not_found(server).await;
+    mount_configmap_patch_ok(server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    adopt_existing(&client, &app(adopt, None), &houndarr, &apps)
+        .await
+        .expect_err("the sync fails")
+        .as_ref()
+        .to_string()
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_a_refused_registration() {
+    let server = MockServer::start().await;
+    mount_status(&server, json!([])).await;
+
+    let error = failed_sync(&server, false).await;
+
+    assert!(error.contains("sonarr-1"), "{error}");
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_a_registration_that_leaves_two_instances() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let twin = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([twin, twin])).await;
+    mount_register_ok(&server).await;
+
+    let error = failed_sync(&server, false).await;
+
+    assert!(error.contains("sonarr-1"), "{error}");
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_an_unreadable_edit_form() {
+    let server = MockServer::start().await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr" }]),
+    )
+    .await;
+
+    let error = failed_sync(&server, true).await;
+
+    assert!(error.contains("edit form"), "{error}");
+}
