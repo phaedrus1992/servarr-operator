@@ -181,26 +181,23 @@ impl ServarrClient {
     pub async fn add_tag_to_series(&self, series_id: i32, tag_id: i32) -> Result<(), ApiError> {
         match self.kind {
             AppKind::Sonarr => {
-                let series = sonarr::apis::series_api::get_series_by_id(
+                let mut series = sonarr::apis::series_api::get_series_by_id(
                     &self.sonarr_config,
                     series_id,
                     None,
                 )
                 .await
                 .map_err(ApiError::from)?;
-                let mut tags = series.tags.and_then(|t| t).unwrap_or_default();
-                if !tags.contains(&tag_id) {
-                    tags.push(tag_id);
-                }
-                let resource = sonarr::models::SeriesResource {
-                    tags: Some(Some(tags)),
-                    ..Default::default()
+                let Some(tags) = with_tag(series.tags.as_ref(), tag_id) else {
+                    return Ok(());
                 };
+                // The PUT replaces the whole resource, so it carries every field of the read.
+                series.tags = Some(Some(tags));
                 sonarr::apis::series_api::update_series(
                     &self.sonarr_config,
                     &series_id.to_string(),
                     None,
-                    Some(resource),
+                    Some(series),
                 )
                 .await
                 .map_err(ApiError::from)?;
@@ -221,22 +218,20 @@ impl ServarrClient {
     pub async fn add_tag_to_movie(&self, movie_id: i32, tag_id: i32) -> Result<(), ApiError> {
         match self.kind {
             AppKind::Radarr => {
-                let movie = radarr::apis::movie_api::get_movie_by_id(&self.radarr_config, movie_id)
-                    .await
-                    .map_err(ApiError::from)?;
-                let mut tags = movie.tags.and_then(|t| t).unwrap_or_default();
-                if !tags.contains(&tag_id) {
-                    tags.push(tag_id);
-                }
-                let resource = radarr::models::MovieResource {
-                    tags: Some(Some(tags)),
-                    ..Default::default()
+                let mut movie =
+                    radarr::apis::movie_api::get_movie_by_id(&self.radarr_config, movie_id)
+                        .await
+                        .map_err(ApiError::from)?;
+                let Some(tags) = with_tag(movie.tags.as_ref(), tag_id) else {
+                    return Ok(());
                 };
+                // The PUT replaces the whole resource, so it carries every field of the read.
+                movie.tags = Some(Some(tags));
                 radarr::apis::movie_api::update_movie(
                     &self.radarr_config,
                     &movie_id.to_string(),
                     None,
-                    Some(resource),
+                    Some(movie),
                 )
                 .await
                 .map_err(ApiError::from)?;
@@ -257,23 +252,20 @@ impl ServarrClient {
     pub async fn add_tag_to_artist(&self, artist_id: i32, tag_id: i32) -> Result<(), ApiError> {
         match self.kind {
             AppKind::Lidarr => {
-                let artist =
+                let mut artist =
                     lidarr::apis::artist_api::get_artist_by_id(&self.lidarr_config, artist_id)
                         .await
                         .map_err(ApiError::from)?;
-                let mut tags = artist.tags.and_then(|t| t).unwrap_or_default();
-                if !tags.contains(&tag_id) {
-                    tags.push(tag_id);
-                }
-                let resource = lidarr::models::ArtistResource {
-                    tags: Some(Some(tags)),
-                    ..Default::default()
+                let Some(tags) = with_tag(artist.tags.as_ref(), tag_id) else {
+                    return Ok(());
                 };
+                // The PUT replaces the whole resource, so it carries every field of the read.
+                artist.tags = Some(Some(tags));
                 lidarr::apis::artist_api::update_artist(
                     &self.lidarr_config,
                     &artist_id.to_string(),
                     None,
-                    Some(resource),
+                    Some(artist),
                 )
                 .await
                 .map_err(ApiError::from)?;
@@ -285,6 +277,15 @@ impl ServarrClient {
             }),
         }
     }
+}
+
+/// The tag list with `tag_id` added, or `None` when the list already holds it.
+fn with_tag(tags: Option<&Option<Vec<i32>>>, tag_id: i32) -> Option<Vec<i32>> {
+    let mut tags = tags.cloned().flatten().unwrap_or_default();
+    (!tags.contains(&tag_id)).then(|| {
+        tags.push(tag_id);
+        tags
+    })
 }
 
 #[cfg(test)]

@@ -267,7 +267,9 @@ async fn add_tag_to_series_keeps_existing_tags() {
         .and(path("/api/v3/series/1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": 1,
-            "tags": [2]
+            "tags": [2],
+            "path": "/tv/show",
+            "qualityProfileId": 4
         })))
         .mount(&server)
         .await;
@@ -281,7 +283,10 @@ async fn add_tag_to_series_keeps_existing_tags() {
         .add_tag_to_series(1, 5)
         .await
         .expect("tag added");
-    assert_eq!(put_body(&server).await["tags"], json!([2, 5]));
+    let body = put_body(&server).await;
+    assert_eq!(body["tags"], json!([2, 5]));
+    assert_eq!(body["path"], json!("/tv/show"));
+    assert_eq!(body["qualityProfileId"], json!(4));
 }
 
 #[tokio::test]
@@ -305,7 +310,8 @@ async fn add_tag_to_series_skips_a_tag_it_holds() {
         .add_tag_to_series(1, 5)
         .await
         .expect("tag added");
-    assert_eq!(put_body(&server).await["tags"], json!([5]));
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.iter().all(|r| r.method.as_str() != "PUT"));
 }
 
 #[tokio::test]
@@ -315,7 +321,9 @@ async fn add_tag_to_movie_keeps_existing_tags() {
         .and(path("/api/v3/movie/5"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": 5,
-            "tags": [1]
+            "tags": [1],
+            "path": "/movies/film",
+            "qualityProfileId": 4
         })))
         .mount(&server)
         .await;
@@ -329,7 +337,10 @@ async fn add_tag_to_movie_keeps_existing_tags() {
         .add_tag_to_movie(5, 6)
         .await
         .expect("tag added");
-    assert_eq!(put_body(&server).await["tags"], json!([1, 6]));
+    let body = put_body(&server).await;
+    assert_eq!(body["tags"], json!([1, 6]));
+    assert_eq!(body["path"], json!("/movies/film"));
+    assert_eq!(body["qualityProfileId"], json!(4));
 }
 
 #[tokio::test]
@@ -337,7 +348,10 @@ async fn add_tag_to_artist_starts_from_no_tags() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v1/artist/3"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 3 })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": 3, "path": "/music/band", "qualityProfileId": 4 })),
+        )
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
@@ -350,5 +364,8 @@ async fn add_tag_to_artist_starts_from_no_tags() {
         .add_tag_to_artist(3, 7)
         .await
         .expect("tag added");
-    assert_eq!(put_body(&server).await["tags"], json!([7]));
+    let body = put_body(&server).await;
+    assert_eq!(body["tags"], json!([7]));
+    assert_eq!(body["path"], json!("/music/band"));
+    assert_eq!(body["qualityProfileId"], json!(4));
 }
