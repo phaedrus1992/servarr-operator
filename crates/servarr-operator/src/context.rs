@@ -341,6 +341,30 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn scoped_startup_preserves_legacy_seerr_override() {
+        let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        temp_env::with_vars(
+            [
+                ("WATCH_ALL_NAMESPACES", Some("false")),
+                ("WATCH_NAMESPACE", Some("media")),
+                ("DEFAULT_IMAGE_SEERR_REPO", None),
+                ("DEFAULT_IMAGE_SEERR_TAG", None),
+                ("DEFAULT_IMAGE_OVERSEERR_REPO", Some("local/overseerr")),
+                ("DEFAULT_IMAGE_OVERSEERR_TAG", Some("1.35.0")),
+            ],
+            || {
+                let ctx = tracing::subscriber::with_default(subscriber, || Context::new(client))
+                    .expect("valid namespace and legacy image");
+                assert_eq!(ctx.watch_namespace.as_deref(), Some("media"));
+                assert!(ctx.legacy_image_override_apps.contains("seerr"));
+                assert_eq!(ctx.image_overrides["seerr"].repository, "local/overseerr");
+                assert_eq!(ctx.image_overrides["seerr"].tag, "1.35.0");
+            },
+        );
+    }
+
     fn make_test_context(client: Client) -> Context {
         Context {
             client,
@@ -396,6 +420,8 @@ mod tests {
         ctx.event_publish_tasks
             .spawn(async move { tokio::time::sleep(Duration::from_secs(3600)).await });
 
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         // Paused virtual time auto-advances through the timeout instead of burning real
         // wall-clock time waiting on the still-hung task.
         tokio::time::timeout(

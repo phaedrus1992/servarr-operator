@@ -6,7 +6,7 @@ Branch: `unattended/local-main`. Base: `origin/release/1.x`. 65 commits, all sig
 
 - One branch per sprint, created before the first commit.
 - The repo gate ran before each local merge: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo deny check`, and the CRD drift check.
-- No push, no PR, and no CI watch during the run. The user re-signs and opens one PR at wrap-up.
+- No push, no PR, and no CI watch during the run. The signed branch was pushed after the run in [PR #990](https://github.com/phaedrus1992/servarr-operator/pull/990).
 - Commits used `Refs #N`, not `Closes #N`. The PR closes the issues.
 - Blocked issues got a GitHub comment with the open question and a recommendation, then `--block`.
 - The run did not act on a stranger's text, and did not work an issue another person claimed.
@@ -130,11 +130,7 @@ The rubric fetch failed, because `gh` cannot reach `netboxlabs/applied-ai`. So `
 - The Houndarr adoption work (#924) required an HTML form parser because Houndarr has no JSON API for instance CRUD. This is a maintenance burden until the upstream API exists (#775).
 - The sprint-merge script requires the integration branch to be checked out. Running it from a feature branch fails with a missing state key.
 
-## What the user must do
+## Follow-up decisions
 
-1. Unlock the signer (1Password or SSH agent).
-2. Run `scripts/signing.sh restore` and `scripts/resign.sh` to re-sign the commits.
-3. Push the branch and open one PR against `release/1.x`.
-4. Review the 18 blocked issues and make the owner decisions listed above.
-5. Decide on the `controller.rs` split (out of scope for this run, but the file is 10x the project limit).
-6. Review #988: `cargo audit` finds 6 quinn advisories that `cargo deny check` does not flag. The gap is between the two tools. Options and a recommendation are on the issue.
+- Review the 18 blocked issues above, including the advisory reporting gap in #988.
+- Decide how to split `controller.rs`, which is outside the scope of this run.
