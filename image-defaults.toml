@@ -83,7 +83,7 @@ downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.143"
+tag = "0.25.153"
 port = 9117
 security = "linuxserver"
 downloads = false
@@ -91,7 +91,7 @@ probe_path = "/health"
 
 [bazarr]
 repository = "linuxserver/bazarr"
-tag = "1.6.2"
+tag = "1.6.3"
 port = 6767
 security = "linuxserver"
 downloads = false
