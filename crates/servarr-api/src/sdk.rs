@@ -59,14 +59,9 @@ macro_rules! sdk_error {
                     $sdk::apis::Error::Reqwest(cause) => {
                         // Strip the URL from the detail to avoid leaking credentials
                         // that may be in the query string (#976).
-                        let safe_detail = {
-                            // Build a safe error message without the URL
-                            let kind_str = transport_kind(cause);
-                            format!("{kind_str}")
-                        };
                         return ApiError::Transport {
                             kind: transport_kind(cause),
-                            detail: safe_detail,
+                            detail: transport_kind(cause).into(),
                         };
                     }
                     $sdk::apis::Error::Serde(_) => "cannot decode the response",

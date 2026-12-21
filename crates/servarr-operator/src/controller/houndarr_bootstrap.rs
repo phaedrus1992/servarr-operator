@@ -274,7 +274,7 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
              verify the credentials in the Secret or delete the account manually",
             RETRY_LATER,
         )),
-        Err(ApiError::OperationFailed { message }) if message.contains("422") => Err(stop(
+        Err(ApiError::ApiResponse { status: 422, .. }) => Err(stop(
             "BootstrapSetupRejected",
             "Houndarr rejected the setup form; check the user name and password limits",
             RETRY_LATER,
@@ -298,7 +298,7 @@ async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(),
             RETRY_LATER,
         )),
         HoundarrLoginOutcome::RateLimited { retry_after } => {
-            let retry = retry_after.unwrap_or(RETRY_SOON);
+            let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
             Err(stop(
                 "BootstrapRateLimited",
                 "Houndarr is rate-limiting login attempts; wait and try again",

@@ -75,7 +75,7 @@ async fn status_detects_initialized_instance() {
 }
 
 #[tokio::test]
-async fn status_treats_unexpected_redirect_as_initialized() {
+async fn status_refuses_an_unexpected_redirect() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/login"))
@@ -84,8 +84,8 @@ async fn status_treats_unexpected_redirect_as_initialized() {
         .await;
 
     let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
-    let status = bootstrap.status().await.unwrap();
-    assert_eq!(status, HoundarrSetupStatus::Initialized);
+    let error = bootstrap.status().await.unwrap_err();
+    assert!(error.to_string().contains("unexpected location"), "{error}");
 }
 
 #[tokio::test]
@@ -136,16 +136,10 @@ async fn create_account_rejects_422_with_a_clear_message() {
         .create_account("admin", "short")
         .await
         .unwrap_err();
-    match err {
-        ApiError::OperationFailed { message } => {
-            assert!(message.contains("422"), "got: {message}");
-            assert!(
-                message.contains("user name and password limits"),
-                "got: {message}"
-            );
-        }
-        other => panic!("expected OperationFailed, got: {other}"),
-    }
+    assert!(
+        matches!(err, ApiError::ApiResponse { status: 422, .. }),
+        "got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -250,5 +244,26 @@ async fn login_ignores_an_unreasonable_retry_after() {
             assert_eq!(retry_after, None);
         }
         other => panic!("expected RateLimited, got: {other:?}"),
+    }
+}
+
+mod retry_after_properties {
+    use super::super::{MAX_RETRY_AFTER_SECS, parse_retry_after};
+    use proptest::prelude::*;
+    use std::time::Duration;
+
+    proptest! {
+        #[test]
+        fn never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
+            if let Some(d) = parse_retry_after(&text) {
+                prop_assert!(d.as_secs() <= MAX_RETRY_AFTER_SECS);
+            }
+        }
+
+        #[test]
+        fn reads_every_number_within_the_cap(n in 0u64..=MAX_RETRY_AFTER_SECS) {
+            let parsed = parse_retry_after(&format!(" {n} "));
+            prop_assert_eq!(parsed, Some(Duration::from_secs(n)));
+        }
     }
 }

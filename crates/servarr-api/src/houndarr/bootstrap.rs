@@ -132,13 +132,10 @@ impl HoundarrBootstrap {
             if location.contains("/setup") {
                 return Ok(HoundarrSetupStatus::Uninitialized);
             }
-            // A 302 to somewhere else is unexpected; treat as initialized
-            // to be safe (do not attempt setup against an unknown target).
-            tracing::debug!(
-                location,
-                "Houndarr GET /login redirected to an unexpected location"
-            );
-            return Ok(HoundarrSetupStatus::Initialized);
+            // An unknown target tells nothing about the account.
+            return Err(ApiError::OperationFailed {
+                message: "Houndarr GET /login redirected to an unexpected location".to_string(),
+            });
         }
         if status.is_success() {
             // 200 login page — account exists
@@ -180,9 +177,6 @@ impl HoundarrBootstrap {
         match response.status().as_u16() {
             303 => Ok(HoundarrCreateOutcome::Created),
             302 => Ok(HoundarrCreateOutcome::Conflict),
-            422 => Err(ApiError::OperationFailed {
-                message: "Houndarr rejected the setup form (422): check the user name and password limits".to_string(),
-            }),
             status => Err(ApiError::ApiResponse {
                 status,
                 body: String::new(),

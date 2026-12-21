@@ -121,7 +121,9 @@ fn extract_cookie_value(set_cookie_headers: &[&str], name: &str) -> Option<Strin
     set_cookie_headers.iter().find_map(|h| {
         let (n, rest) = h.split_once('=')?;
         if n.trim() == name {
-            Some(rest.split(';').next().unwrap_or("").to_string())
+            // A clearing `Set-Cookie` has an empty value, which is no session.
+            let value = rest.split(';').next().unwrap_or("");
+            (!value.is_empty()).then(|| value.to_string())
         } else {
             None
         }
@@ -549,7 +551,7 @@ mod tests {
             let headers = [other.as_str(), target.as_str()];
 
             let extracted = extract_cookie_value(&headers, &name);
-            prop_assert_eq!(extracted, Some(value));
+            prop_assert_eq!(extracted, (!value.is_empty()).then_some(value));
         }
 
         // A cookie name that never appears must yield None, not a panic or a
