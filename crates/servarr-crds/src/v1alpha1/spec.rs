@@ -346,6 +346,18 @@ pub(crate) fn nullable_app_config_schema(generator: &mut SchemaGenerator) -> Sch
 }
 
 impl ServarrApp {
+    /// Whether the admin account logged in on this pass or an earlier one.
+    #[must_use]
+    pub fn admin_account_verified(&self) -> bool {
+        use super::status::condition_types::{ADMIN_ACCOUNT_VERIFIED, BOOTSTRAP_READY};
+        self.status.as_ref().is_some_and(|status| {
+            status.conditions.iter().any(|c| {
+                [ADMIN_ACCOUNT_VERIFIED, BOOTSTRAP_READY].contains(&c.condition_type.as_str())
+                    && c.status == "True"
+            })
+        })
+    }
+
     /// True when a first-run bootstrap has not finished yet.
     ///
     /// The first-run routes of Cleanuparr and Houndarr need no login, so the
@@ -357,13 +369,7 @@ impl ServarrApp {
         if !bootstrap_app || self.spec.admin_credentials.is_none() {
             return false;
         }
-        let ready = self.status.as_ref().is_some_and(|status| {
-            status.conditions.iter().any(|c| {
-                c.condition_type == super::status::condition_types::BOOTSTRAP_READY
-                    && c.status == "True"
-            })
-        });
-        !ready
+        !self.admin_account_verified()
     }
 }
 

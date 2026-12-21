@@ -39,6 +39,7 @@ mod backup_pending;
 mod backup_run;
 mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
+mod admin_account;
 mod backup_prune;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
@@ -2322,7 +2323,13 @@ async fn update_status(
     // Optional sub-step conditions, applied in a stable order. Each is present
     // only when its reconcile sub-step ran (API health, update check, admin
     // creds, cross-app sync, restore). (#15)
+    let bootstraps = [
+        &cleanuparr_bootstrap_condition,
+        &houndarr_bootstrap_condition,
+    ];
+    let admin_account = admin_account::verified_condition(app, bootstraps, &now);
     for cond in [
+        admin_account,
         rpc_auth,
         transmission_settings,
         health_condition,

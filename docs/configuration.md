@@ -1030,7 +1030,9 @@ Sync and settings writes wait until `BootstrapReady` is `True`.
 The Gateway route of the app is not made until `BootstrapReady` is `True`.
 An existing route stays in place.
 The first-run setup routes of Cleanuparr need no login.
-The operator sets a NetworkPolicy that limits these routes to the operator pods while `BootstrapReady` is not `True` (#973).
+The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#973).
+The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
@@ -1475,7 +1477,9 @@ Sync waits until `BootstrapReady` is `True`.
 The Gateway route of the app is not made until `BootstrapReady` is `True`.
 An existing route stays in place.
 The first-run setup routes of Houndarr need no login.
-The operator sets a NetworkPolicy that limits these routes to the operator pods while `BootstrapReady` is not `True` (#786).
+The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#786).
+The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
