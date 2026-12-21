@@ -260,7 +260,7 @@ pub(super) async fn maybe_sync_houndarr(
         &now,
     );
     let adoption_condition = match sync_result {
-        Ok(unmanaged) if unmanaged.is_empty() => Condition::ok(
+        Ok(unmanaged) if unmanaged.is_empty() => Condition::fail(
             condition_types::EXISTING_REGISTRATION_UNMANAGED,
             "AllManaged",
             TenantSafeMessage::new("Every discovered instance is managed"),
@@ -274,8 +274,10 @@ pub(super) async fn maybe_sync_houndarr(
         ),
         Err(_) => Condition::unknown(
             condition_types::EXISTING_REGISTRATION_UNMANAGED,
-            "SyncNotRun",
-            TenantSafeMessage::new("The Houndarr sync did not run"),
+            "SyncFailed",
+            TenantSafeMessage::new(
+                "The Houndarr sync failed, so the unmanaged instances are not known",
+            ),
             &now,
         ),
     };
