@@ -169,12 +169,12 @@ fn override_of(app: &ServarrApp) -> serde_json::Value {
 fn test_configmap_transmission_user_settings_go_on_top_of_the_defaults() {
     // #888: a block with no `settings` must not drop the operator defaults.
     let empty = override_of(&with_settings(serde_json::json!({})));
-    assert_eq!(empty["rpc-whitelist-enabled"], true);
+    assert_eq!(empty["rpc-whitelist-enabled"], false);
     assert_eq!(empty["download-dir"], "/downloads/complete");
 
     let user = override_of(&with_settings(serde_json::json!({ "download-dir": "/x" })));
     assert_eq!(user["download-dir"], "/x");
-    assert_eq!(user["rpc-whitelist-enabled"], true);
+    assert_eq!(user["rpc-whitelist-enabled"], false);
 }
 
 #[test]

@@ -32,7 +32,7 @@ fn default_transmission_settings() -> serde_json::Value {
         "seed-queue-enabled": true,
         "seed-queue-size": 10,
         "rpc-host-whitelist-enabled": false,
-        "rpc-whitelist-enabled": true,
+        "rpc-whitelist-enabled": false,
         "rpc-whitelist": "127.0.0.1,::1,10.*,172.*,192.168.*",
         "cache-size-mb": 4,
         "umask": "002",
