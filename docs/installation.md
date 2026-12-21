@@ -301,7 +301,7 @@ Default container images for each managed application. These are used when a
 | tautulli | `linuxserver/tautulli` | `2.19.1` |
 | seerr | `ghcr.io/seerr-team/seerr` | `v3.5.2` |
 | maintainerr | `ghcr.io/maintainerr/maintainerr` | `3.34.0` |
-| jackett | `linuxserver/jackett` | `0.25.153` |
+| jackett | `linuxserver/jackett` | `0.25.164` |
 | bazarr | `linuxserver/bazarr` | `1.6.3` |
 | subgen | `mccloud/subgen` | `2026.12.7` |
 | unpackerr | `ghcr.io/unpackerr/unpackerr` | `v1.1.1` |
