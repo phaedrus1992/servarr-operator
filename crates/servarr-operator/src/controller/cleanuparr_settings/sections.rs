@@ -334,3 +334,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sections_tests.rs"]
+mod combine_tests;

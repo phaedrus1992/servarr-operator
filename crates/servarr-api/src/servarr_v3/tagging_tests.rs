@@ -56,21 +56,33 @@ async fn ensure_tag_fails_on_prowlarr() {
     let result = client(&server, AppKind::Prowlarr)
         .ensure_tag("looping")
         .await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport { kind: "tag", .. })
+    ));
 }
 
 #[tokio::test]
 async fn episode_series_id_fails_on_radarr() {
     let server = MockServer::start().await;
     let result = client(&server, AppKind::Radarr).episode_series_id(1).await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport {
+            kind: "episode",
+            ..
+        })
+    ));
 }
 
 #[tokio::test]
 async fn album_artist_id_fails_on_sonarr() {
     let server = MockServer::start().await;
     let result = client(&server, AppKind::Sonarr).album_artist_id(1).await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport { kind: "album", .. })
+    ));
 }
 
 #[tokio::test]
@@ -79,7 +91,10 @@ async fn add_tag_to_series_fails_on_radarr() {
     let result = client(&server, AppKind::Radarr)
         .add_tag_to_series(1, 2)
         .await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport { kind: "series", .. })
+    ));
 }
 
 #[tokio::test]
@@ -88,7 +103,10 @@ async fn add_tag_to_movie_fails_on_sonarr() {
     let result = client(&server, AppKind::Sonarr)
         .add_tag_to_movie(1, 2)
         .await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport { kind: "movie", .. })
+    ));
 }
 
 #[tokio::test]
@@ -97,7 +115,10 @@ async fn add_tag_to_artist_fails_on_radarr() {
     let result = client(&server, AppKind::Radarr)
         .add_tag_to_artist(1, 2)
         .await;
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport { kind: "artist", .. })
+    ));
 }
 
 #[tokio::test]

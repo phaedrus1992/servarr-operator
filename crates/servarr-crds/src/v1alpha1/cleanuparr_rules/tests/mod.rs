@@ -5,6 +5,7 @@ use proptest::prelude::*;
 use serde_json::json;
 
 mod download;
+mod size_format;
 
 fn queue(value: serde_json::Value) -> CleanuparrQueueCleaner {
     serde_json::from_value(value).expect("queue cleaner")

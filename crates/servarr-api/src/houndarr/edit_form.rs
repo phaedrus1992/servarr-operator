@@ -480,4 +480,22 @@ mod tests {
         assert!(!form.controls.iter().any(|(n, _)| n == "missing_enabled"));
         assert!(form.controls.iter().any(|(n, _)| n == "cutoff_enabled"));
     }
+
+    proptest::proptest! {
+        #[test]
+        fn any_page_gives_a_result(html in ".{0,200}", id in proptest::num::i64::ANY) {
+            let _ = parse_edit_form(&html, id);
+        }
+
+        #[test]
+        fn the_modes_survive_the_parse(
+            missing: bool,
+            cutoff: bool,
+            upgrade: bool,
+        ) {
+            let form = parse_edit_form(&form_html(missing, cutoff, upgrade), 7).expect("form");
+            let expected = SearchModeFlags { missing, cutoff, upgrade };
+            proptest::prop_assert_eq!(form.modes(), expected);
+        }
+    }
 }
