@@ -702,7 +702,8 @@ pub struct HoundarrSyncSpec {
     /// when set (#786). Setting both to different names is a validation error.
     #[serde(default)]
     pub admin_credentials_secret: Option<String>,
-    /// Search modes of newly registered instances. All modes are on when absent.
+    /// Search modes of new and managed instances. All modes are on for a new instance
+    /// when absent.
     #[serde(default)]
     pub search_defaults: Option<super::HoundarrSearchDefaults>,
     /// Take over Houndarr instances that exist by name but that the operator did not

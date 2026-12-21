@@ -1153,7 +1153,9 @@ spec:
                           nullable: true
                           type: string
                         searchDefaults:
-                          description: Search modes of newly registered instances. All modes are on when absent.
+                          description: |-
+                            Search modes of new and managed instances. All modes are on for a new instance
+                            when absent.
                           nullable: true
                           properties:
                             batchSize:
