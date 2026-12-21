@@ -83,6 +83,14 @@ async fn puts(server: &MockServer) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Whether a write went to a path that holds `part`.
+async fn wrote(server: &MockServer, part: &str) -> bool {
+    puts(server)
+        .await
+        .iter()
+        .any(|(path, _)| path.contains(part))
+}
+
 fn reason(result: &Result<String, Failure>) -> &'static str {
     result.as_ref().expect_err("a failure").reason
 }
@@ -332,7 +340,7 @@ async fn an_entry_without_paths_needs_configuration_and_enables_nothing() {
     let result = run_case(&server, &cfg).await;
 
     assert_eq!(reason(&result), "ConfigurationRequired");
-    assert!(puts(&server).await.is_empty());
+    assert!(!wrote(&server, "orphaned-files-config").await);
 }
 
 #[tokio::test]
@@ -348,7 +356,7 @@ async fn a_scan_root_outside_the_downloads_mount_is_refused() {
     let result = run_case(&server, &cfg).await;
 
     assert_eq!(reason(&result), "ConfigurationRequired");
-    assert!(puts(&server).await.is_empty());
+    assert!(!wrote(&server, "orphaned-files-config").await);
 }
 
 #[tokio::test]
@@ -589,7 +597,7 @@ async fn a_quarantine_outside_the_downloads_mount_is_refused() {
             .message
             .contains("/tmp/orphaned")
     );
-    assert!(puts(&server).await.is_empty());
+    assert!(!wrote(&server, "orphaned-files-config").await);
 }
 
 #[tokio::test]
@@ -851,7 +859,7 @@ async fn a_turned_off_queue_cleaner_gets_no_rules() {
 }
 
 #[tokio::test]
-async fn a_rule_for_an_unknown_client_needs_configuration_and_writes_nothing_else() {
+async fn a_rule_for_an_unknown_client_writes_only_the_other_sections() {
     let server = MockServer::start().await;
     let fake = Fake::new();
     fake.mount(&server).await;
@@ -863,7 +871,11 @@ async fn a_rule_for_an_unknown_client_needs_configuration_and_writes_nothing_els
 
     assert_eq!(reason(&result), "ConfigurationRequired");
     assert!(result.expect_err("failure").message.contains("gone"));
-    assert!(puts(&server).await.is_empty());
+    assert!(!wrote(&server, "download_cleaner").await);
+    assert!(
+        wrote(&server, "queue_cleaner").await,
+        "a healthy section is written"
+    );
 }
 
 #[tokio::test]
@@ -936,7 +948,7 @@ fn a_client_is_found_by_its_saved_id_and_the_name_is_the_fallback() {
 }
 
 #[tokio::test]
-async fn a_rule_list_that_is_not_a_list_stops_the_run_before_any_write() {
+async fn a_rule_list_that_is_not_a_list_stops_every_queue_write() {
     let server = MockServer::start().await;
     let fake = Fake::new();
     *fake.stall.lock().expect("lock") = json!({"rules": []});
@@ -946,7 +958,8 @@ async fn a_rule_list_that_is_not_a_list_stops_the_run_before_any_write() {
     let result = run_case(&server, &CleanuparrConfig::default()).await;
 
     assert_eq!(reason(&result), "ReadFailed");
-    assert!(puts(&server).await.is_empty(), "no copy of a rule is made");
+    assert!(!wrote(&server, "stall").await, "no copy of a rule is made");
+    assert!(!wrote(&server, "queue_cleaner").await);
 }
 
 #[path = "cleanuparr_settings_tests/client_names.rs"]

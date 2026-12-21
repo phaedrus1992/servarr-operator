@@ -26,7 +26,7 @@ async fn two_clients_with_one_name_are_not_guessed() {
             .message
             .contains("no saved Transmission download client with this name")
     );
-    assert!(puts(&server).await.is_empty());
+    assert!(!wrote(&server, "orphaned-files-config").await);
 }
 
 #[tokio::test]

@@ -188,16 +188,20 @@ async fn reconcile(
         let refs = cfg.orphaned_files.iter().map(|e| &e.transmission_ref);
         failures.extend(refs.filter_map(|r| rule_sync::find_client(&ids, &saved, r).err()));
     }
-    if (!config.is_empty() || !enable.is_empty())
-        && let Err(f) = prerequisites::check(client, app, cfg, api, &saved).await
-    {
-        failures.push(f);
-    }
-    if failures.is_empty() {
-        // Non-destructive settings first, so a failed enable leaves the safe state.
-        run_writes(api, config, &mut report).await;
-        if report.failed.is_empty() {
-            run_writes(api, enable, &mut report).await;
+    let prerequisite = if config.is_empty() && enable.is_empty() {
+        Ok(())
+    } else {
+        prerequisites::check(client, app, cfg, api, &saved).await
+    };
+    match prerequisite {
+        Err(f) => failures.push(f),
+        // A failed section holds no writes, so the other sections still apply (#981).
+        Ok(()) => {
+            // Non-destructive settings first, so a failed enable leaves the safe state.
+            run_writes(api, config, &mut report).await;
+            if report.failed.is_empty() {
+                run_writes(api, enable, &mut report).await;
+            }
         }
     }
     if !report.failed.is_empty() {
