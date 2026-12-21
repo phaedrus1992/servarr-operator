@@ -5,10 +5,7 @@
 chart-dirs:
   - charts
 
-# Validate chart version is incremented (requires a target branch)
+# Validate Chart.yaml against its schema
 validate-chart-schema: true
 validate-maintainers: false
 validate-yaml: true
-
-# Exclude charts that should not be linted
-# (none currently)

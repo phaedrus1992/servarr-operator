@@ -120,6 +120,7 @@ jobs:
           TAG_FLAGS: ${{ steps.tags.outputs.flags }}
           IMAGE_VERSION_LABEL: ${{ inputs.image-version-label }}
         run: |
+          set -euo pipefail
           # shellcheck disable=SC2086  # TAG_FLAGS is intentionally word-split into multiple --tag flags
           docker buildx build \
             --platform linux/amd64,linux/arm64 \

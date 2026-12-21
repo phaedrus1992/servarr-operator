@@ -16,7 +16,6 @@
 # Any other option is passed through to cargo-mutants. For example:
 #   scripts/mutation-test.sh --baseline skip     Skip the unmutated baseline.
 #   scripts/mutation-test.sh -j 4                Limit parallel jobs.
-#   scripts/mutation-test.sh --no-shard          Run without sharding.
 #
 # Exit code is the cargo-mutants exit code:
 #   0 all mutants caught, 2 survivors, 3 timeout, 4 baseline failed, 70 error.
@@ -48,10 +47,18 @@ while [[ $# -gt 0 ]]; do
       exit 70
     fi
     output_dir="$2"
+    if [[ -z "$output_dir" ]]; then
+      echo "error: $1 needs a directory argument" >&2
+      exit 70
+    fi
     shift 2
     ;;
   --output=*)
     output_dir="${1#--output=}"
+    if [[ -z "$output_dir" ]]; then
+      echo "error: --output needs a directory argument" >&2
+      exit 70
+    fi
     shift
     ;;
   *)

@@ -220,10 +220,10 @@ print(pods[0]["metadata"]["name"] if pods else "")
   local pf_pid=$!
   sleep 3
   local result=0
-  $check_fn "$lport" || result=$?
+  "$check_fn" "$lport" || result=$?
   kill "$pf_pid" 2>/dev/null || true
   wait "$pf_pid" 2>/dev/null || true
-  return $result
+  return "$result"
 }
 
 cred_pass=0
