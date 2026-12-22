@@ -46,6 +46,12 @@ pub struct Context {
     /// `None` means no configured default. A protected config volume then needs an explicit
     /// `storageClass` or `allowClusterDefault: true`, and its claim is refused otherwise.
     pub(crate) default_config_storage_class: Option<String>,
+    /// The namespace the operator pod runs in, from the `OPERATOR_NAMESPACE` env var
+    /// (set via the downward API in the Helm chart). The Cleanuparr bootstrap
+    /// NetworkPolicy uses this to restrict first-run ingress to operator pods (#973).
+    /// `None` when the env var is not set: the bootstrap restriction degrades to the
+    /// normal ingress rules.
+    pub(crate) operator_namespace: Option<String>,
 }
 
 /// Parses `WATCH_ALL_NAMESPACES`. Standalone (not just an inline step of [`Context::new`]) so
@@ -108,6 +114,9 @@ impl Context {
         } else {
             info!("cluster-scoped mode (watching all namespaces)");
         }
+        let operator_namespace = crate::env::var("OPERATOR_NAMESPACE")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         Ok(Self {
             client,
             image_overrides,
@@ -117,6 +126,7 @@ impl Context {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class,
+            operator_namespace,
         })
     }
 
@@ -139,6 +149,7 @@ impl Context {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 
@@ -323,9 +334,61 @@ fn effective_image(app: &AppType, spec: &ImageSpec) -> String {
 }
 
 #[cfg(test)]
+mod context_image_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn scoped_startup_preserves_legacy_seerr_override() {
+        let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        temp_env::with_vars(
+            [
+                ("WATCH_ALL_NAMESPACES", Some("false")),
+                ("WATCH_NAMESPACE", Some("media")),
+                ("OPERATOR_NAMESPACE", Some("  operators ")),
+                ("DEFAULT_CONFIG_STORAGE_CLASS", Some(" fast ")),
+                ("DEFAULT_IMAGE_SEERR_REPO", None),
+                ("DEFAULT_IMAGE_SEERR_TAG", None),
+                ("DEFAULT_IMAGE_OVERSEERR_REPO", Some("local/overseerr")),
+                ("DEFAULT_IMAGE_OVERSEERR_TAG", Some("1.35.0")),
+            ],
+            || {
+                let ctx = tracing::subscriber::with_default(subscriber, || Context::new(client))
+                    .expect("valid namespace and legacy image");
+                assert_eq!(ctx.watch_namespace.as_deref(), Some("media"));
+                assert_eq!(ctx.operator_namespace.as_deref(), Some("operators"));
+                assert_eq!(ctx.default_config_storage_class.as_deref(), Some("fast"));
+                assert!(ctx.legacy_image_override_apps.contains("seerr"));
+                assert_eq!(ctx.image_overrides["seerr"].repository, "local/overseerr");
+                assert_eq!(ctx.image_overrides["seerr"].tag, "1.35.0");
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_startup_settings_fall_back_to_defaults() {
+        let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+        temp_env::with_vars(
+            [
+                ("WATCH_ALL_NAMESPACES", Some("false")),
+                ("WATCH_NAMESPACE", Some("")),
+                ("OPERATOR_NAMESPACE", Some("  ")),
+                ("DEFAULT_CONFIG_STORAGE_CLASS", Some("  ")),
+            ],
+            || {
+                let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+                let ctx = tracing::subscriber::with_default(subscriber, || Context::new(client))
+                    .expect("blank settings are optional");
+                assert!(ctx.watch_namespace.is_none());
+                assert!(ctx.operator_namespace.is_none());
+                assert!(ctx.default_config_storage_class.is_none());
+            },
+        );
+    }
 
     fn make_test_context(client: Client) -> Context {
         Context {
@@ -340,7 +403,15 @@ mod tests {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
+    }
+
+    /// Builds an `OsString` that is not valid UTF-8, to exercise the unreadable-value branch.
+    #[cfg(unix)]
+    fn invalid_utf8() -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0x34, 0x80, 0x30])
     }
 
     // ── drain_event_publish_tasks (#755) ──
@@ -374,6 +445,8 @@ mod tests {
         ctx.event_publish_tasks
             .spawn(async move { tokio::time::sleep(Duration::from_secs(3600)).await });
 
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         // Paused virtual time auto-advances through the timeout instead of burning real
         // wall-clock time waiting on the still-hung task.
         tokio::time::timeout(
@@ -415,332 +488,6 @@ mod tests {
             after > before,
             "an abandoned publish must increment the same counter an in-band publish failure \
              does: before={before}, after={after}"
-        );
-    }
-
-    // ── load_image_overrides ──
-
-    #[test]
-    fn load_image_overrides_picks_up_repo_and_tag() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_SONARR_REPO", Some("ghcr.io/custom/sonarr")),
-                ("DEFAULT_IMAGE_SONARR_TAG", Some("4.0")),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                let spec = overrides.get("sonarr").expect("sonarr override missing");
-                assert_eq!(spec.repository, "ghcr.io/custom/sonarr");
-                assert_eq!(spec.tag, "4.0");
-                assert_eq!(spec.pull_policy, "IfNotPresent");
-                assert!(spec.digest.is_empty());
-            },
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_tag_defaults_to_empty() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_RADARR_REPO", Some("my-repo/radarr")),
-                ("DEFAULT_IMAGE_RADARR_TAG", None::<&str>),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                let spec = overrides.get("radarr").expect("radarr override missing");
-                assert_eq!(spec.repository, "my-repo/radarr");
-                assert!(spec.tag.is_empty());
-            },
-        );
-    }
-
-    /// Builds an `OsString` that is not valid UTF-8, to exercise the unreadable-value branch.
-    #[cfg(unix)]
-    fn invalid_utf8() -> std::ffi::OsString {
-        use std::os::unix::ffi::OsStringExt;
-        std::ffi::OsString::from_vec(vec![0x34, 0x80, 0x30])
-    }
-
-    /// #734: a present-but-unreadable tag must not pair the user's repository with the
-    /// operator's compiled default tag. That names an image the user never requested, and it may
-    /// not exist in the registry at all.
-    #[test]
-    #[cfg(unix)]
-    fn load_image_overrides_drops_the_whole_override_on_an_unreadable_tag() {
-        temp_env::with_var("DEFAULT_IMAGE_SONARR_REPO", Some("myrepo/sonarr"), || {
-            temp_env::with_var("DEFAULT_IMAGE_SONARR_TAG", Some(invalid_utf8()), || {
-                let (overrides, _legacy) = load_image_overrides();
-                assert!(
-                    !overrides.contains_key("sonarr"),
-                    "an unreadable tag must not yield a hybrid repo/tag pairing"
-                );
-            });
-        });
-    }
-
-    /// The repository half gets the same treatment as the tag half. Keeping a readable tag
-    /// beside the operator's own repository would name an image nobody requested.
-    #[test]
-    #[cfg(unix)]
-    fn load_image_overrides_drops_the_whole_override_on_an_unreadable_repo() {
-        temp_env::with_var("DEFAULT_IMAGE_SONARR_TAG", Some("4.0"), || {
-            temp_env::with_var("DEFAULT_IMAGE_SONARR_REPO", Some(invalid_utf8()), || {
-                let (overrides, _legacy) = load_image_overrides();
-                assert!(
-                    !overrides.contains_key("sonarr"),
-                    "an unreadable repository must not keep the readable tag beside a default repo"
-                );
-            });
-        });
-    }
-
-    /// #38: an *unset* tag is deliberate. The chart renders `value: ""` when a user overrides
-    /// only `repository`, and the compiled default tag fills it in during the merge.
-    #[test]
-    fn load_image_overrides_keeps_the_override_when_the_tag_is_merely_unset() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_SONARR_REPO", Some("myrepo/sonarr")),
-                ("DEFAULT_IMAGE_SONARR_TAG", None::<&str>),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                let spec = overrides
-                    .get("sonarr")
-                    .expect("an unset tag keeps the override");
-                assert_eq!(spec.repository, "myrepo/sonarr");
-                assert!(spec.tag.is_empty());
-            },
-        );
-    }
-
-    /// The same rule applies to the deprecated pre-rename fallback.
-    #[test]
-    #[cfg(unix)]
-    fn load_image_overrides_drops_the_legacy_override_on_an_unreadable_tag() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_SEERR_REPO", None::<&str>),
-                ("DEFAULT_IMAGE_SEERR_TAG", None::<&str>),
-                ("DEFAULT_IMAGE_OVERSEERR_REPO", Some("myrepo/overseerr")),
-            ],
-            || {
-                temp_env::with_var("DEFAULT_IMAGE_OVERSEERR_TAG", Some(invalid_utf8()), || {
-                    let (overrides, legacy) = load_image_overrides();
-                    assert!(!overrides.contains_key("seerr"));
-                    assert!(!legacy.contains("seerr"));
-                });
-            },
-        );
-    }
-
-    /// #734: the log must name the image that will actually be pulled, so a reader can confirm
-    /// an override took effect. The raw override alone prints an empty tag.
-    #[test]
-    fn effective_image_fills_an_empty_tag_from_the_compiled_default() {
-        let spec = ImageSpec {
-            repository: "myrepo/sonarr".into(),
-            tag: String::new(),
-            digest: String::new(),
-            pull_policy: "IfNotPresent".into(),
-        };
-        let rendered = effective_image(&AppType::Sonarr, &spec);
-        assert!(rendered.starts_with("myrepo/sonarr:"), "{rendered}");
-        assert!(
-            !rendered.ends_with(':'),
-            "the tag must come from the compiled default, got {rendered}"
-        );
-    }
-
-    fn arb_image_spec() -> impl proptest::strategy::Strategy<Value = ImageSpec> {
-        use proptest::prelude::*;
-        ("[a-z0-9/._-]{0,24}", "[a-zA-Z0-9._-]{0,16}").prop_map(|(repository, tag)| ImageSpec {
-            repository,
-            tag,
-            digest: String::new(),
-            pull_policy: "IfNotPresent".into(),
-        })
-    }
-
-    proptest::proptest! {
-        /// Every app in `AppType::ALL` has a compiled default with both halves filled, so the
-        /// merge can never leave a half empty. A rendered `repo:` or `:tag` is a broken image
-        /// reference, and the log exists to let a reader confirm which image will be pulled.
-        #[test]
-        fn effective_image_never_renders_an_empty_half(
-            index in 0usize..AppType::ALL.len(),
-            spec in arb_image_spec(),
-        ) {
-            let app = &AppType::ALL[index];
-            let rendered = effective_image(app, &spec);
-            proptest::prop_assert!(!rendered.starts_with(':'), "{0}", rendered);
-            proptest::prop_assert!(!rendered.ends_with(':'), "{0}", rendered);
-        }
-
-        /// A half the user set explicitly always survives the merge. The compiled default fills
-        /// the empty halves only — it never overwrites a value the user chose.
-        #[test]
-        fn effective_image_keeps_every_half_the_user_set(
-            index in 0usize..AppType::ALL.len(),
-            spec in arb_image_spec(),
-        ) {
-            let app = &AppType::ALL[index];
-            let rendered = effective_image(app, &spec);
-            let repo_prefix = format!("{}:", spec.repository);
-            let tag_suffix = format!(":{}", spec.tag);
-            if !spec.repository.is_empty() {
-                proptest::prop_assert!(rendered.starts_with(&repo_prefix), "{0}", rendered);
-            }
-            if !spec.tag.is_empty() {
-                proptest::prop_assert!(rendered.ends_with(&tag_suffix), "{0}", rendered);
-            }
-        }
-    }
-
-    #[test]
-    fn effective_image_keeps_an_explicit_tag() {
-        let spec = ImageSpec {
-            repository: "myrepo/sonarr".into(),
-            tag: "4.0".into(),
-            digest: String::new(),
-            pull_policy: "IfNotPresent".into(),
-        };
-        assert_eq!(
-            effective_image(&AppType::Sonarr, &spec),
-            "myrepo/sonarr:4.0"
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_absent_repo_means_no_entry() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_LIDARR_REPO", None::<&str>),
-                ("DEFAULT_IMAGE_LIDARR_TAG", None::<&str>),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                assert!(!overrides.contains_key("lidarr"));
-            },
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_multiple_apps() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_PROWLARR_REPO", Some("repo/prowlarr")),
-                ("DEFAULT_IMAGE_PROWLARR_TAG", Some("latest")),
-                ("DEFAULT_IMAGE_SABNZBD_REPO", Some("repo/sabnzbd")),
-                ("DEFAULT_IMAGE_SABNZBD_TAG", Some("3.7")),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                assert!(overrides.contains_key("prowlarr"));
-                assert!(overrides.contains_key("sabnzbd"));
-                assert_eq!(overrides.get("prowlarr").unwrap().tag, "latest");
-                assert_eq!(overrides.get("sabnzbd").unwrap().tag, "3.7");
-            },
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_honors_every_app_type() {
-        // Regression: the app set was once a hardcoded 10-entry list while the
-        // Helm chart emits a DEFAULT_IMAGE_* pair for every `defaultImages` key
-        // (all 15 AppTypes). Apps added later — bazarr, subgen, jellyfin, plex,
-        // ssh-bastion — had their overrides silently dropped. Driven by
-        // AppType::ALL now, so this covers all of them.
-        let mut env = vec![];
-        for app in AppType::ALL {
-            env.push((
-                format!("DEFAULT_IMAGE_{}_REPO", app.as_str().to_uppercase()),
-                Some(format!("registry.internal/{}", app.as_str())),
-            ));
-            env.push((
-                format!("DEFAULT_IMAGE_{}_TAG", app.as_str().to_uppercase()),
-                None,
-            ));
-        }
-        temp_env::with_vars(env, || {
-            let (overrides, _legacy) = load_image_overrides();
-            assert_eq!(
-                overrides.len(),
-                AppType::ALL.len(),
-                "every AppType must be overrideable"
-            );
-            for app in AppType::ALL {
-                let name = app.as_str();
-                let spec = overrides.get(name).unwrap_or_else(|| {
-                    panic!("override missing for {name}");
-                });
-                assert_eq!(spec.repository, format!("registry.internal/{name}"));
-            }
-        });
-    }
-
-    #[test]
-    fn load_image_overrides_falls_back_to_legacy_overseerr_env_vars() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_SEERR_REPO", None::<&str>),
-                ("DEFAULT_IMAGE_SEERR_TAG", None::<&str>),
-                (
-                    "DEFAULT_IMAGE_OVERSEERR_REPO",
-                    Some("registry.internal/mirror/overseerr"),
-                ),
-                ("DEFAULT_IMAGE_OVERSEERR_TAG", Some("1.35.0")),
-            ],
-            || {
-                let (overrides, legacy) = load_image_overrides();
-                let spec = overrides.get("seerr").expect("seerr override missing");
-                assert_eq!(spec.repository, "registry.internal/mirror/overseerr");
-                assert_eq!(spec.tag, "1.35.0");
-                assert!(
-                    legacy.contains("seerr"),
-                    "seerr must be flagged as using the deprecated overseerr fallback so \
-                     reconcile can surface a Warning Event (#534)"
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_prefers_seerr_env_vars_over_legacy_overseerr_ones() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_SEERR_REPO", Some("ghcr.io/seerr-team/seerr")),
-                ("DEFAULT_IMAGE_SEERR_TAG", Some("v3.4.1")),
-                (
-                    "DEFAULT_IMAGE_OVERSEERR_REPO",
-                    Some("registry.internal/mirror/overseerr"),
-                ),
-                ("DEFAULT_IMAGE_OVERSEERR_TAG", Some("1.35.0")),
-            ],
-            || {
-                let (overrides, legacy) = load_image_overrides();
-                let spec = overrides.get("seerr").expect("seerr override missing");
-                assert_eq!(spec.repository, "ghcr.io/seerr-team/seerr");
-                assert_eq!(spec.tag, "v3.4.1");
-                assert!(
-                    !legacy.contains("seerr"),
-                    "an explicit DEFAULT_IMAGE_SEERR_* override must not be flagged as legacy"
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn load_image_overrides_ignores_unknown_app_env_vars() {
-        temp_env::with_vars(
-            [
-                ("DEFAULT_IMAGE_NOTANAPP_REPO", Some("repo/notanapp")),
-                ("DEFAULT_IMAGE_NOTANAPP_TAG", Some("1.0")),
-            ],
-            || {
-                let (overrides, _legacy) = load_image_overrides();
-                assert!(!overrides.contains_key("notanapp"));
-            },
         );
     }
 

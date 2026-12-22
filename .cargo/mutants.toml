@@ -1,0 +1,27 @@
+# cargo-mutants configuration for the servarr-operator workspace.
+#
+# Scope: the reconciler and the CRD-parsing modules, the highest-risk logic
+# where a vacuous test oracle hides behind line coverage (#640).
+# The full workspace is out of scope: a whole-workspace run is slow and mostly
+# redundant once these modules are covered.
+#
+# examine_globs is the config form of --file: mutate only these files.
+# Globs that contain a slash match the whole path.
+#
+# Test-only sources (the *_tests.rs files) are not listed and cargo-mutants
+# does not mutate #[cfg(test)] code, so they stay out of the run without an
+# exclude_globs entry. No generated code lives under these paths.
+#
+# Timeout policy (design: docs/designs/640-add-mutation-testing-cargo-mutants-
+# for-reconciler-parsing-logic.md): a mutant gets 5x the baseline test time.
+# The absolute build timeout is a command-line flag (--build-timeout), not a
+# config key, so the runner script and the mutation workflow pass it.
+
+examine_globs = [
+    "crates/servarr-operator/src/controller.rs",
+    "crates/servarr-operator/src/controller/**/*.rs",
+    "crates/servarr-crds/src/v1alpha1/spec.rs",
+    "crates/servarr-crds/src/v1alpha1/app_config.rs",
+]
+
+timeout_multiplier = 5

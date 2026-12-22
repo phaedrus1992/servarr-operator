@@ -298,3 +298,63 @@ pub struct SeerrServerDefaults4k {
     reason = "braced form deserializes from a map; a unit struct would reject existing `{lidarr: {…}}` CRs carrying the legacy sidecar key"
 )]
 pub struct LidarrConfig {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The serde defaults are the values a manifest gets when it omits these fields.
+    /// Mutation testing (#640) showed the default functions were unasserted, so a changed
+    /// default would ship unnoticed. These tests pin each default to its documented value.
+    #[test]
+    fn transmission_config_defaults_settings_to_an_empty_object() {
+        let config: TransmissionConfig = serde_json::from_value(json!({})).expect("empty object");
+        assert_eq!(
+            config.settings,
+            json!({}),
+            "settings must default to an empty JSON object"
+        );
+    }
+
+    #[test]
+    fn peer_port_config_defaults_random_range() {
+        let config: PeerPortConfig =
+            serde_json::from_value(json!({"port": 8080})).expect("port provided");
+        assert_eq!(config.random_low, 49152, "random_low default drifted");
+        assert_eq!(config.random_high, 65535, "random_high default drifted");
+    }
+
+    #[test]
+    fn ssh_bastion_config_defaults_sftp_chroot_to_user_home() {
+        let config: SshBastionConfig = serde_json::from_value(json!({})).expect("empty object");
+        assert_eq!(
+            config.sftp_chroot, "%h",
+            "sftp_chroot must default to %h (user home)"
+        );
+    }
+
+    /// The `settings` field uses a custom schema that marks the object as preserving unknown
+    /// fields. A mutant that returns an empty schema drops that marker, so the test checks
+    /// the generated schema carries it.
+    #[test]
+    fn transmission_settings_schema_preserves_unknown_fields() {
+        let schema = schemars::schema_for!(TransmissionConfig);
+        let settings = schema
+            .get("properties")
+            .and_then(|p| p.get("settings"))
+            .expect("settings property in schema");
+        assert_eq!(
+            settings.get("type").and_then(|t| t.as_str()),
+            Some("object"),
+            "settings schema must be type object"
+        );
+        assert_eq!(
+            settings
+                .get("x-kubernetes-preserve-unknown-fields")
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "settings schema must preserve unknown fields"
+        );
+    }
+}

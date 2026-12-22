@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 
 /// Search modes that the operator sets when it registers an instance in Houndarr.
 ///
-/// The operator does not change an instance that Houndarr already has.
+/// The operator also applies these modes to an instance it already manages, and can
+/// adopt a name-only instance when `houndarrSync.adoptExistingRegistrations` is set
+/// (#924). An instance the operator does not manage keeps its own settings.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HoundarrSearchDefaults {

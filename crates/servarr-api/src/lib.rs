@@ -29,7 +29,11 @@ pub use cleanuparr::{
 pub use client::{ApiError, HttpClient};
 pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 pub use health::HealthCheck;
-pub use houndarr::{HoundarrClient, HoundarrSearchModes};
+pub use houndarr::{
+    HoundarrBootstrap, HoundarrClient, HoundarrCreateOutcome, HoundarrLoginOutcome,
+    HoundarrSearchModes, HoundarrSetupStatus, InstanceForm, RegisteredInstance, SearchModeFlags,
+    validate_account as validate_houndarr_account,
+};
 pub use jellyfin::JellyfinClient;
 pub use k8s::{SecretError, read_secret_key};
 pub use maintainerr::MaintainerrClient;
@@ -38,8 +42,8 @@ pub use prowlarr::ProwlarrClient;
 pub use sabnzbd::SabnzbdClient;
 pub use seerr::SeerrClient;
 pub use servarr_v3::{
-    AppKind, BackupRun, HealthCheckResult, HistoryRecord, QUEUE_STATES, QUEUE_STATUSES,
-    QueueCounts, ServarrClient,
+    AppKind, BackupRun, HealthCheckResult, HistoryRecord, LOOPING_TAG_LABEL, QUEUE_STATES,
+    QUEUE_STATUSES, QueueCounts, ServarrClient,
 };
 pub use tautulli::TautulliClient;
 pub use tenant_safe_message::TenantSafeMessage;

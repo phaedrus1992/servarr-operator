@@ -845,6 +845,13 @@ The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-
 3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
 4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
 
+### Note
+
+While `BootstrapReady` is not `True`, the operator limits the first-run routes to its own pods with a NetworkPolicy (#973).
+If the operator cannot reach Cleanuparr, check the operator pod label.
+The chart sets it to `app.kubernetes.io/name: servarr-operator`.
+A cluster that does not enforce NetworkPolicy leaves these routes open.
+
 ## 14. Cleanuparr Settings Are Not Applied
 
 ### Symptom
@@ -875,3 +882,37 @@ The operator never deletes a cleanup rule.
 A rule that you remove from the spec stays in Cleanuparr until you delete it in the UI.
 The operator matches a rule by its name, and the match ignores case.
 Cleanuparr accepts 0 or at least 3 strikes for a rule, and the webhook rejects other values.
+
+## 15. Houndarr Bootstrap Does Not Finish
+
+### Symptom
+
+The `BootstrapReady` condition of a `Houndarr` app with `adminCredentials` is `False`.
+The `HoundarrSyncReady` condition says `WaitingForBootstrap`.
+The Gateway route is not made.
+
+### Diagnosis
+
+```bash
+kubectl get servarrapp <name> -o jsonpath='{.status.conditions[?(@.type=="BootstrapReady")]}'
+```
+
+The `reason` names the step that stopped.
+The table in [Houndarr first-run setup](configuration.md#houndarr-first-run-setup) lists each reason.
+
+### Fix
+
+1. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: set `adminCredentials` to a Secret that has the `username` and `password` keys.
+2. `BootstrapCredentialsInvalid`: the user name must have 3 to 32 characters, and the password must have at least 8 characters.
+3. `BootstrapRecoveryRequired` or `BootstrapCredentialsRejected`: Houndarr has an account that the operator did not make. Verify the credentials, or reset the account in the Houndarr UI.
+   Before the first login works, only the operator can reach the Service.
+   Open the UI with `kubectl port-forward`.
+4. `BootstrapSetupRejected`: Houndarr refused the setup form. Check the Houndarr pod log.
+5. `BootstrapRateLimited`: Houndarr limits the login rate. The operator waits and tries again.
+
+### Note
+
+While `BootstrapReady` is not `True`, the operator limits the first-run setup routes to its own pods with a NetworkPolicy (#786).
+If the operator cannot reach Houndarr, check the operator pod label.
+The chart sets it to `app.kubernetes.io/name: servarr-operator`.
+A cluster that does not enforce NetworkPolicy leaves these routes open.

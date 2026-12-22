@@ -1,0 +1,21 @@
+//! Properties of the combined section failure.
+
+use super::*;
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn combine_takes_the_first_listed_reason_in_any_order(
+        picks in proptest::collection::vec(0..REASON_ORDER.len(), 1..6),
+    ) {
+        let make = |i: &usize| failure(REASON_ORDER[*i], format!("m{i}"));
+        let first = REASON_ORDER[*picks.iter().min().expect("one pick")];
+
+        let forward = combine(picks.iter().map(make).collect());
+        let backward = combine(picks.iter().rev().map(make).collect());
+
+        prop_assert_eq!(forward.reason, first);
+        prop_assert_eq!(backward.reason, first);
+        prop_assert!(!forward.message.is_empty());
+    }
+}

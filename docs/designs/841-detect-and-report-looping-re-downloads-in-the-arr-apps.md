@@ -34,7 +34,6 @@ Fixtures must cover repeated polls/restarts, boundaries, duplicate/multi-episode
 
 The implementation differs from the design in these points.
 
-- `tagDetectedItems` is not implemented, and the field does not exist. It has its own issue.
 - Evidence holds the event type and time. It does not hold quality or custom-format values.
 - A missed deletion leaves the metric series until the operator restarts.
 - Disabling detection empties the report ConfigMap. It is removed with the app, so the operator needs no `delete` permission.

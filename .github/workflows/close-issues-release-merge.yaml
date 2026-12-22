@@ -4,6 +4,10 @@ name: Close issues on release-branch merge
 # repository's *default* branch. This repo merges bug fixes and small
 # enhancements into release/X.x branches instead, so those references never
 # fire natively — this workflow replicates the same keyword parsing manually.
+#
+# Fork PRs get a read-only token on the pull_request event, so this workflow
+# cannot close issues for them. Fork PR authors must close their issues by hand.
+# See #943 for context.
 on:
   pull_request:
     types: [closed]
@@ -15,7 +19,7 @@ permissions:
 
 jobs:
   close-referenced-issues:
-    if: github.event.pull_request.merged == true
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       issues: write

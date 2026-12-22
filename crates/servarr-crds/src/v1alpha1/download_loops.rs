@@ -26,6 +26,13 @@ pub struct DownloadLoopDetectionSpec {
     #[serde(default = "report_limit")]
     #[schemars(range(min = 1, max = 100))]
     pub report_limit: u32,
+    /// Add a `looping` tag to the series, movie, or artist of a detected item.
+    ///
+    /// This is the only write that detection makes to the app. It keeps every existing tag
+    /// and never removes one. A tag write failure is visible and does not remove the
+    /// detection result (#933).
+    #[serde(default)]
+    pub tag_detected_items: bool,
 }
 
 fn poll_interval() -> u32 {

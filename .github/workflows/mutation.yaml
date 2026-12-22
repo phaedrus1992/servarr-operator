@@ -1,0 +1,78 @@
+name: Mutation Testing
+
+# Opt-in mutation testing with cargo-mutants (#640).
+#
+# This workflow is NOT a required PR check. It runs only on manual dispatch
+# (workflow_dispatch) or on a weekly schedule, and a surviving mutant turns the
+# job red without blocking any merge. The scope lives in .cargo/mutants.toml
+# (examine_globs), so this workflow and the local runner select the same files.
+#
+# Design: docs/designs/640-add-mutation-testing-cargo-mutants-for-reconciler-parsing-logic.md
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, Monday 07:23 UTC. Off the :00 mark so the run does not land on
+    # the same instant as every other scheduled workflow on the host.
+    - cron: '23 7 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned to the version the baseline was triaged against. A new cargo-mutants
+  # release can change mutant generation and invalidate the baseline comparison,
+  # so bump this deliberately, not by floating to latest.
+  CARGO_MUTANTS_VERSION: 27.1.0
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    # A full scoped run is ~1256 mutants. 90 minutes caps a hung run; an
+    # incomplete run still uploads its partial results (see the artifact step).
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-mutants
+        # --locked uses the crate's published Cargo.lock, so the build is
+        # reproducible. The version is pinned in CARGO_MUTANTS_VERSION above.
+        run: cargo install --locked cargo-mutants --version "$CARGO_MUTANTS_VERSION"
+
+      - name: Record run metadata
+        # Written before the run so the revision, toolchain, tool version, and
+        # selected file list survive even when the run fails or is cut short.
+        run: |
+          set -euo pipefail
+          mkdir -p mutation-meta
+          git rev-parse HEAD > mutation-meta/revision.txt
+          rustc --version > mutation-meta/toolchain.txt
+          cargo --version >> mutation-meta/toolchain.txt
+          cargo mutants --version > mutation-meta/tool-version.txt
+          cargo mutants --list-files > mutation-meta/selected-files.txt
+
+      - name: Run mutation tests
+        # The baseline runs first (default --baseline run). A failing baseline
+        # exits 4 and aborts the run as an infrastructure failure, not a
+        # surviving mutant. Exit codes: 0 all caught, 2 survivors, 3 timeout,
+        # 4 baseline failed. The job is allowed to go red here; the workflow is
+        # not a required check, so nothing is masked with || true.
+        run: cargo mutants --build-timeout 600
+
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-results
+          path: |
+            mutants.out/
+            mutation-meta/
+          retention-days: 14
+          if-no-files-found: warn

@@ -106,8 +106,10 @@ spec:
 - **Bazarr sync** -- Bazarr automatically discovers and registers Sonarr/Radarr instances for subtitle management
 - **Subgen sync** -- Subgen automatically wires up to a Jellyfin instance for Whisper AI subtitle generation
 - **Cleanuparr sync** -- Cleanuparr automatically registers the Sonarr, Radarr, and Lidarr instances in its namespace, and optionally Transmission as a download client.
-- **Cleanuparr setup** -- With `adminCredentials`, the operator makes the Cleanuparr account and stores its API key. With `appConfig.cleanuparr`, it turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker, and it sets the cleanup rules with defaults.
+- **Cleanuparr setup** -- With `adminCredentials`, the operator makes the Cleanuparr account and stores its API key. With `appConfig.cleanuparr`, it turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker, and it sets the cleanup rules with defaults. While the first-run setup is not finished, the operator limits the first-run routes to its own pods with a NetworkPolicy.
+- **Download loop detection** -- Sonarr, Radarr, and Lidarr report the items that they download again and again. With `tagDetectedItems`, the operator adds a `looping` tag to the parent entity of each detected item.
 - **Houndarr sync** -- Houndarr automatically registers discovered *arr instances, using the admin credentials secret
+- **Houndarr setup** -- With `adminCredentials`, the operator makes the Houndarr admin account on first run and logs in to verify it. While the first-run setup is not finished, the operator limits the first-run setup routes to its own pods with a NetworkPolicy.
 - **Unpackerr config** -- Unpackerr writes its `unpackerr.conf` from the *arr instances listed in its app config
 - **App configuration** -- Transmission settings.json, SABnzbd host whitelist, Prowlarr custom indexers
 - **SSH bastion** -- jump host with per-user access modes (shell, sftp, scp, rsync, restricted-rsync)
@@ -182,6 +184,7 @@ kubectl get pods
 - [Hardware Transcoding](docs/nfd-gpu-transcoding.md) -- enabling GPU transcoding for Jellyfin and Plex
 - [Backup and Restore](docs/backup-restore.md) -- API-driven and volume-level backups
 - [Admin Credentials](docs/admin-credentials.md) -- declarative admin account management
+- [Image Verification](docs/image-verification.md) -- verify the signature, SBOM, and provenance of a published image
 - [Troubleshooting](docs/troubleshooting.md) -- common issues and diagnosis
 - [Contributing](docs/contributing.md) -- development setup and CI commit message flags
 

@@ -11,26 +11,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Image Updates
 
-- **Jackett**: `0.24.2486` -> `0.25.56`
-- **Maintainerr**: `3.26.0` -> `3.33.0`
+- **Jackett**: `0.24.2486` -> `0.25.112`
+  - The 0.25 series opens at v0.25.8 with a bump to .NET 10, and cardigann definitions gain multiple-category support
+  - The rest of the range is indexer-definition rollups (domain changes, tracker additions and removals). Nothing in the range is a breaking change that users must act on
+- **Maintainerr**: `3.26.0` -> `3.34.0`
+  - 3.34.0 is breaking: `POST`/`PUT /api/rules` and `/api/collections` now reject actions the target *arr cannot perform. New Remaining disk space (%) rule for Radarr and Sonarr. PGP-encrypted email is fixed with no unencrypted fallback
+  - 3.31.0 is a security update: the image is rebuilt on Node 26.12.1 to distrust the compromised eMudhra CAs. Seerr watchlist rules are added
+  - 3.30.0 adds Ombi as a request service alongside Seerr, and moves service settings into a Services section
+  - 3.29.0 adds a targeted media-server folder rescan right after an *arr delete, and collection size calculations now do one sweep per collection instead of one per removed item
+  - 3.28.0 supports Transmission as a download client for job cleanup, and fixes the qBittorrent seeding-time unit comparison
 - **SABnzbd**: `5.1.1` -> `5.1.2`
 - **Prowlarr**: `2.5.2` -> `2.7.0`
+  - 2.7.0 makes wildcard IP addresses work in Allowed Hosts, adds a `base64decode` filter to cardigann definitions, and bumps the indexer definition to v12
+  - 2.6.0 fixes HTTP Basic auth credentials with non-ASCII characters, and fixes a null-reference crash when download-client requests omit categories
 - **Seerr**: `v3.4.1` -> `v3.5.2`
+  - Breaking (API only): `GET /settings/plex/library` and `/settings/jellyfin/library` no longer accept `sync`/`enable` query params, and reading no longer toggles the enabled state. Sync is now `POST .../library/sync`, and toggling is `PUT .../library/{libraryId}`. The web UI already uses the new endpoints, so only direct API consumers are affected
+  - Security: patches two GHSA advisories. Notification credentials of other users leaked via request detail endpoints, and unfiltered user objects (email, plexId, permissions) leaked via `mediaInfo` on `/movie/:id` and `/tv/:id`
+  - New: override rules apply to advanced requests, hide already-requested media, demo mode, ntfy.sh tags and Gotify poster embed for notifications, user search by username or email, and custom Plex metadata-provider GUID scheme support in the scanner
+  - Many request-handling fixes: quota is enforced when editing a request, editing no longer re-requests covered seasons or steals another request's season, requests for the same title are serialized, and seasons with no episodes are skipped when requesting all seasons
 - **Bazarr**: `1.6.0` -> `1.6.1`
 - **Cleanuparr**: `2.10.5` -> `2.11.3`
-- **Houndarr**: `v1.13.2` -> `v1.13.4`
-- **Plex**: `1.43.3` -> `1.43.4`
+  - Breaking: Seeker cycle tracking is improved, and an episode search mode is added for proactive searches
+  - Seeker gains tags, quiet hours, snooze after unsuccessful searches, an eligibility preview, a cycle reset button, completion notifications, a custom-format gap selection strategy, and a Radarr availability option
+  - Proactive search now supports Lidarr, Whisparr v2/v3, and Sportarr. Chaptarr support is added, and the local blocklist reloads on change
+  - Download-client fixes relevant to a Transmission setup: paused rTorrent downloads are no longer struck as stalled, paused uTorrent downloads no longer read as downloading, stopped rTorrent/uTorrent torrents are now included by the Download Cleaner, and v2.11.3 fixes Transmission float limits
+- **Houndarr**: `v1.13.2` -> `v1.14.0`
+  - New `HOUNDARR_URL_BASE` (Helm `env.urlBase`) serves Houndarr under a sub-path such as `/houndarr`
+  - New per-pass Missing Tag Exclude, Cutoff Tag Exclude, and Upgrade Tag Exclude settings (schema v22, empty by default)
+  - Schema v23 caps instance number settings and resets out-of-range values to defaults once at startup with a WARNING log. To roll back schemas v22/v23, downgrade to 1.13.4, which runs on a v23 database
+  - A failed `/tag` lookup now skips tag-filtered passes for that cycle instead of searching them unfiltered. Cutoff searches on Sonarr, Lidarr, Readarr, and Whisparr v2 in Chronological order now go oldest-first
+  - Cooldowns are kept when wanted lists are incomplete or change mid-read. Upgrade-only instances now report real failures instead of "nothing to upgrade right now"
+  - Masterkey handling is hardened: a damaged `houndarr.masterkey` stops startup with exit code 1 and is never replaced
+- **Plex**: `1.43.3` -> `1.43.5`
 - **Radarr**: `6.3.0` -> `6.4.4`
-- **Tautulli**: `2.18.1` -> `2.18.2`
-- **Subgen**: `2026.07.3` -> `2026.11.5`
+  - 6.4.0 is a fix-focused minor: Trakt import no longer crashes on watchlist entries with a null TMDB ID, source/modifier/resolution specifications are now validated, streaming extensions are excluded when probing media info, and bulk UpdateMany/SetFields are wrapped in a transaction
+  - The 6.4.x line adds a Trusted Networks setting, hostname validation, and a "filter movies by movie file quality" option, and fixes connecting to Jellyfin 12+
+- **Tautulli**: `2.18.1` -> `2.19.1`
+  - 2.19.0 is a large security release: minimum Python is now 3.11, and Docker and packages move to Python 3.14
+  - Installs with no password set generate a temporary random password on upgrade. The login info is in the Tautulli log file, so change it after logging in
+  - Non-local clients are refused when no password is set. Opt out with `allow_public_no_password = 1` in the config
+  - Security fixes: SSRF in `/pms_image_proxy`, CSRF via state-changing GET endpoints, a GIT_PATH command injection, and three XSS fixes
+  - Removed: OneSignal notifications for the Tautulli Remote app, PlexWatch and Plexivity importers, the `/delete_duplicate_libraries` endpoint, and the arm/v6 Docker image
+- **Subgen**: `2026.07.3` -> `2026.12.5`
+  - November 2026: Subgen switched from faster-whisper to whisper.cpp in every image (NVIDIA CUDA, Intel/AMD GPUs including integrated via Vulkan, and CPU, on amd64 and arm64), plus a new Jetson image. On NVIDIA it is about 1.35x faster than faster-whisper int8 at the same accuracy with less VRAM
+  - Behavior changes in that switch: models download again on first start, `:amd` now points to the Vulkan image (the ROCm image is retired), images no longer include faster-whisper, and the old stable-ts version is preserved unsupported on the `legacy-stable-ts` branch
+  - New settings: `HALLUCINATION_FILTER` (on by default) removes looped phrases and invented credits, `DETECT_LANGUAGE_OFFSET` skips the first 90 seconds for language detection, and `WHISPER_THREADS` auto-sizes for whisper.cpp. Queued files survive a restart (`QUEUE_FILE`)
+  - Subgen publishes no GitHub releases or tags, so these highlights come from the dated "Updates" section in the README, not from release notes
 
 ### Added
 
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
 - Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator matches a rule by name, and never deletes a rule, see issue 971.
 - Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
+- Set up the Houndarr admin account. With `adminCredentials` on a Houndarr app, the operator makes the account on first run and logs in to verify it. The `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#786).
 - Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
+- Add `tagDetectedItems` to `downloadLoopDetection`. When `true`, the operator adds a `looping` tag to the parent entity of each detected item. Sonarr tags the series, Radarr the movie, and Lidarr the artist. The operator keeps every existing tag and never removes one. A tag write failure is visible and does not remove the detection result (#933).
 - Report the health errors and warnings of Sonarr, Radarr, Lidarr, and Prowlarr in `AppHealthy` and `status.healthWarningCount`. Count the download queue in the `servarr_operator_queue_items` metric and report the `QueueObserved` condition (#835).
 - Add `cleanuparrSync.downloadClients`, which registers Transmission apps as Cleanuparr download clients. It is off by default (#793).
 - Add `houndarrSync.searchDefaults` for the search modes of new Houndarr instances (#794).
@@ -39,10 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `Degraded` with reason `BlocklistBlocksPeers` when a Transmission app has a peer blocklist and a TCPRoute exposes its peer port. The operator now needs `list` on `tcproutes`, so upgrade the chart with the operator (#873).
 - Add a troubleshooting section for stuck download queues. It covers the `DownloadDataHealthy` reasons and the Transmission self-heal settings (#837).
 - Add `defaultConfigStorageClass` and the `PvcVolume.allowClusterDefault` field. A protected config claim for Cleanuparr, Houndarr or Unpackerr now resolves its StorageClass explicitly, and the ServarrApp reports a `ConfigStorageReady` condition when it cannot (#820).
+- Add `houndarrSync.adoptExistingRegistrations` and the `ExistingRegistrationUnmanaged` condition. The operator keeps a mapping from the source app UID to the Houndarr instance ID, and applies `searchDefaults` to instances that it already manages. When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match (#924).
 
 ### Changed
 
 - Stop making a random API key Secret for a Cleanuparr app that sets `adminCredentials`. Cleanuparr rejects such a key, so the operator now stores the key that Cleanuparr gives. An app with no `adminCredentials` keeps the old behavior (#785).
+- Read the Houndarr admin credentials from the generic `adminCredentials.secretName`. The `houndarrSync.adminCredentialsSecret` field stays as a legacy fallback. The webhook rejects a spec that sets both to different Secrets (#786).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
 - Refuse to create a protected config claim from the cluster default. An NFS-backed claim breaks SQLite locking, so the claim is created only from an explicit class, the operator default, or `allowClusterDefault: true` (#820).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
@@ -50,11 +88,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Limit the Cleanuparr first-run routes to the operator pods with a NetworkPolicy until the first login works, as the `AdminAccountVerified` condition records. The first-run routes need no login, so any pod that can reach the Service could create the first account before the operator does. The chart sets the `OPERATOR_NAMESPACE` env var that the NetworkPolicy needs. A cluster that does not enforce NetworkPolicy leaves the routes open (#973).
+
+- Limit the Houndarr first-run setup routes to the operator pods with the same NetworkPolicy while `BootstrapReady` is not `True` (#786).
+
 - Upgrade `serde_json` to 1.0.157 to close RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
 - Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
+
+- Sign every published image with cosign keyless signing, and attach an SBOM and a build provenance attestation to it. A verify step fails the release when the signature does not check out. Two Trivy scans watch the image: a pull request builds it and fails on a fixable HIGH or CRITICAL CVE, and a weekly workflow scans the published image. See `docs/image-verification.md` to verify an image yourself (#955).
 
 ### Fixed
 
