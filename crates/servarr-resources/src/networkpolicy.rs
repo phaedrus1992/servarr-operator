@@ -15,7 +15,13 @@ const DEFAULT_DENIED_CIDRS: &[&str] = &[
     "169.254.0.0/16", // link-local, includes cloud metadata (169.254.169.254)
 ];
 
-pub fn build(app: &ServarrApp) -> Result<NetworkPolicy, String> {
+/// The pod label that the servarr-operator Helm chart puts on operator pods.
+/// The bootstrap NetworkPolicy peer selector uses this to allow only operator
+/// traffic (#973). The chart and the operator ship together, so this coupling is safe.
+const OPERATOR_POD_LABEL: &str = "app.kubernetes.io/name";
+const OPERATOR_POD_VALUE: &str = "servarr-operator";
+
+pub fn build(app: &ServarrApp, operator_namespace: Option<&str>) -> Result<NetworkPolicy, String> {
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
@@ -63,7 +69,7 @@ pub fn build(app: &ServarrApp) -> Result<NetworkPolicy, String> {
         .collect();
 
     // --- Ingress rules ---
-    let ingress = build_ingress_rules(app, &config, &app_ports);
+    let ingress = build_ingress_rules(app, &config, &app_ports, operator_namespace);
 
     // --- Egress rules ---
     let egress = build_egress_rules(&config);
@@ -92,8 +98,49 @@ fn build_ingress_rules(
     app: &ServarrApp,
     config: &NetworkPolicyConfig,
     app_ports: &[NetworkPolicyPort],
+    operator_namespace: Option<&str>,
 ) -> Vec<NetworkPolicyIngressRule> {
     let mut rules = Vec::new();
+
+    // First-run bootstrap: restrict ingress to operator pods only (#973, #786).
+    // The first-run routes need no login, so any pod that can reach the Service
+    // could create the first account before the operator does.
+    if app.bootstrap_pending() {
+        if let Some(op_ns) = operator_namespace {
+            rules.push(NetworkPolicyIngressRule {
+                from: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(
+                            [("kubernetes.io/metadata.name".to_string(), op_ns.to_string())]
+                                .into_iter()
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    }),
+                    pod_selector: Some(LabelSelector {
+                        match_labels: Some(
+                            [(
+                                OPERATOR_POD_LABEL.to_string(),
+                                OPERATOR_POD_VALUE.to_string(),
+                            )]
+                            .into_iter()
+                            .collect(),
+                        ),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ports: Some(app_ports.to_vec()),
+            });
+            return rules;
+        }
+        // OPERATOR_NAMESPACE is not set: the operator cannot identify its own
+        // pods. Fall through to the normal rules (graceful degradation).
+        tracing::warn!(
+            app = %common::app_name(app),
+            "OPERATOR_NAMESPACE is not set; first-run bootstrap ingress is not restricted"
+        );
+    }
 
     // Allow from same namespace on app ports
     if config.allow_same_namespace {

@@ -22,10 +22,10 @@ WORKDIR /build
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends musl-tools && apt-get clean \
     && case "$TARGETARCH" in \
-         amd64) echo x86_64-unknown-linux-musl > /build/rust-target ;; \
-         arm64) echo aarch64-unknown-linux-musl > /build/rust-target ;; \
-         *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-       esac \
+        amd64) echo x86_64-unknown-linux-musl > /build/rust-target ;; \
+        arm64) echo aarch64-unknown-linux-musl > /build/rust-target ;; \
+        *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+      esac \
     && rustup target add "$(cat /build/rust-target)"
 
 COPY Cargo.toml Cargo.lock image-defaults.toml ./

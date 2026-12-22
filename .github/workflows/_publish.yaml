@@ -33,6 +33,8 @@ on:
 permissions:
   contents: write
   packages: write
+  # Keyless cosign signing needs an OIDC token from the runner (#955).
+  id-token: write
 
 env:
   IMAGE_NAME: ghcr.io/phaedrus1992/servarr-operator
@@ -113,20 +115,61 @@ jobs:
           echo "flags=${flags}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push multi-arch container image
+        id: build
         env:
           TAG_FLAGS: ${{ steps.tags.outputs.flags }}
           IMAGE_VERSION_LABEL: ${{ inputs.image-version-label }}
         run: |
+          set -euo pipefail
           # shellcheck disable=SC2086  # TAG_FLAGS is intentionally word-split into multiple --tag flags
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             $TAG_FLAGS \
+            --sbom=true \
+            --provenance=mode=max \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.version=${IMAGE_VERSION_LABEL}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --push \
+            --metadata-file /tmp/build-metadata.json \
             /tmp/docker-context
+          # The digest pins what the signature steps below cover. The metadata
+          # file is the only place buildx reports it (#955).
+          jq -e '."containerimage.digest"' /tmp/build-metadata.json >/dev/null \
+            || { echo "::error::buildx metadata file has no containerimage.digest"; exit 1; }
+          echo "digest=$(jq -r '."containerimage.digest"' /tmp/build-metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # --yes skips the interactive prompt; CI has no terminal. The signature
+          # covers the manifest-list digest, so it covers every tag and the
+          # SBOM/provenance attestations attached to it (#955).
+          cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # A signature that does not verify here must fail the release. The
+          # identity and issuer below are the same values docs/image-verification.md
+          # tells users to pin. The identity regexp pins this repository and the
+          # publish workflow; a reusable workflow can report either the caller's
+          # path (release.yaml) or the reusable path (_publish.yaml), so the
+          # regexp accepts both.
+          cosign verify \
+            --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+            "${IMAGE_NAME}@${DIGEST}"
 
       - name: Detect CRD template changes
         run: |

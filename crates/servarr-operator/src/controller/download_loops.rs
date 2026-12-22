@@ -3,6 +3,8 @@
 //! The report is a ConfigMap that the app owns. It also remembers which items were looping,
 //! so that an Event is published only for a new one. A failed read keeps the last report.
 
+mod tagging;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -14,7 +16,7 @@ use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::runtime::events::{EventType, Recorder};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
-use servarr_api::{ServarrClient, TenantSafeMessage};
+use servarr_api::{LOOPING_TAG_LABEL, ServarrClient, TenantSafeMessage};
 use servarr_crds::{AppType, Condition, DownloadLoopDetectionSpec, ServarrApp, condition_types};
 use servarr_resources::common;
 use tracing::warn;
@@ -45,6 +47,8 @@ pub(super) struct LoopStatus {
     pub(super) conditions: Vec<Condition>,
     /// One note for all the new items, because Kubernetes merges Events of one reason.
     pub(super) announcement: Option<String>,
+    /// The error from a tag write, when tagging is on and a write failed (#933).
+    pub(super) tagging_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -75,6 +79,16 @@ pub(super) async fn check_and_announce(
             type_: EventType::Warning,
             reason: "DownloadLoopDetected",
             note: TenantSafeMessage::new(note),
+            action: "CheckDownloadLoops",
+        };
+        publish_event(recorder, obj_ref, event).await;
+    }
+    if let Some(err) = status.tagging_error {
+        tracing::warn!(error = %err, "download loop tagging did not finish");
+        let event = TenantEvent {
+            type_: EventType::Warning,
+            reason: "DownloadLoopTagFailed",
+            note: TenantSafeMessage::new(err),
             action: "CheckDownloadLoops",
         };
         publish_event(recorder, obj_ref, event).await;
@@ -148,6 +162,7 @@ fn previous(app: &ServarrApp) -> LoopStatus {
         .filter_map(|t| current(app, t).cloned())
         .collect(),
         announcement: None,
+        tagging_error: None,
     }
 }
 
@@ -165,6 +180,7 @@ fn failed(app: &ServarrApp, cause: &str, now: &str) -> LoopStatus {
     LoopStatus {
         conditions,
         announcement: None,
+        tagging_error: None,
     }
 }
 
@@ -198,11 +214,22 @@ async fn poll(
         write_report(client, app, &name, &report).await?;
     }
 
+    // Tag the parent entities when tagging is on (#933). A tag failure does not erase the
+    // detection result; the error is reported through the status.
+    let tagging_error = if spec.tag_detected_items && !entries.is_empty() {
+        tagging::tag_looping_items(api, app.spec.app.clone(), &entries)
+            .await
+            .err()
+    } else {
+        None
+    };
+
     publish_counts(app, &entries);
     record(app, true);
     Ok(LoopStatus {
         conditions: conditions(entries.len(), &name, &now.to_string()),
         announcement,
+        tagging_error,
     })
 }
 
@@ -424,6 +451,7 @@ async fn forget(client: &Client, app: &ServarrApp, now: &str) -> LoopStatus {
             now,
         )],
         announcement: None,
+        tagging_error: None,
     }
 }
 

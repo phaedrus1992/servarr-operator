@@ -1,0 +1,42 @@
+# Scheduled vulnerability scan of the published operator image (#955).
+# The PR-time twin lives in ci.yaml (image-scan job) and watches the image a
+# pull request would build; this one watches what actually shipped.
+name: Image Scan
+
+on:
+  schedule:
+    # Weekly, Monday 06:17 UTC. The off-minute keeps the run off the top of
+    # the hour, when the scheduled-workflow fleet is busiest.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  # Read-only: the scan pulls the public image and reports. It changes nothing.
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/phaedrus1992/servarr-operator
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan the published image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}:latest
+          version: 'v0.77.0'
+          # Fail the run on any HIGH or CRITICAL, fixed or not. The image is
+          # distroless with a static binary, so a finding here means the pinned
+          # base regressed or a dependency change shipped a serious CVE. The
+          # full finding list is in the step log.
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'false'
+          exit-code: '1'

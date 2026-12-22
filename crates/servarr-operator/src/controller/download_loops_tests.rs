@@ -65,6 +65,10 @@ async fn mount_report_store(server: &MockServer, name: &str, maps: Value) {
 }
 
 async fn run(server: &MockServer, app: &ServarrApp) -> LoopStatus {
+    run_at(server, app, Timestamp::now()).await
+}
+
+async fn run_at(server: &MockServer, app: &ServarrApp, now: Timestamp) -> LoopStatus {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     // "a2V5" is "key" in base64.
     mount(
@@ -78,7 +82,7 @@ async fn run(server: &MockServer, app: &ServarrApp) -> LoopStatus {
         }),
     )
     .await;
-    check_download_loops(&client, app, Ok(server.uri()), Timestamp::now()).await
+    check_download_loops(&client, app, Ok(server.uri()), now).await
 }
 
 fn statuses(result: &LoopStatus) -> Vec<(&str, &str)> {
@@ -308,3 +312,6 @@ async fn cleanup_leaves_the_map_of_another_owner() {
     let requests = server.received_requests().await.expect("requests");
     assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }
+
+#[path = "download_loops_tests/tagging.rs"]
+mod tagging;

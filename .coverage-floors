@@ -15,8 +15,10 @@
 # Take a new floor from the CI artifact "coverage-Linux", not from a
 # local run. Lower a floor only when CI measures an unchanged file below it, and name the cause.
 #
-# main.rs and telemetry.rs carry honest low floors rather than being dropped from the
-# report. Excluding a file inflates the number by measuring less code (#71).
+# main.rs, telemetry.rs, and the webhook.rs root carry honest low floors rather than being
+# dropped from the report. Excluding a file inflates the number by measuring less code (#71).
+# The webhook.rs root holds only the untested `run` bootstrap after the #658 split; the
+# tested logic lives in webhook/ submodules, each checked against the "*" floor below.
 
 * 80
 
@@ -56,7 +58,7 @@ crates/servarr-operator/src/metrics.rs 98
 crates/servarr-operator/src/server.rs 80
 crates/servarr-operator/src/telemetry.rs 0
 crates/servarr-operator/src/testutils.rs 98
-crates/servarr-operator/src/webhook.rs 92
+crates/servarr-operator/src/webhook.rs 0
 crates/servarr-resources/src/certificate.rs 88
 crates/servarr-resources/src/common.rs 94
 crates/servarr-resources/src/configmap.rs 88

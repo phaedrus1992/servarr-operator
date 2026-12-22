@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::app_config::AppConfig;
+use super::nfs_server::NfsServerSpec;
 use super::persistence::*;
 use super::spec::{AppType, ServarrAppSpec, nullable_app_config_schema};
 use super::status::Condition;

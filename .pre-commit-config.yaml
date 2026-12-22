@@ -44,6 +44,29 @@ repos:
         files: ^\.github/renovate\.json5$
         stages: [pre-push]
 
+      # Indent-size check disabled: 218 pre-existing violations across Rust sources,
+      # docs, and the Dockerfile (#986 tracks the cleanup). The remaining checks
+      # (charset, line endings, final newline, trailing whitespace) pass cleanly.
+      # .semgrep-out/ is generated output; docs/superpowers/ and docs/upgrade-1.3.md
+      # have pre-existing indent violations.
+      - id: editorconfig-checker
+        name: editorconfig-checker
+        entry: editorconfig-checker -disable-indent-size -exclude "docs/superpowers|docs/upgrade-1.3|.semgrep-out"
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+        always_run: true
+
+      - id: hadolint
+        name: hadolint (Dockerfile lint)
+        # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
+        # from the rust image's apt repo, which does not carry stable version numbers.
+        entry: bash -c 'hadolint --ignore DL3008 Dockerfile'
+        language: system
+        pass_filenames: false
+        files: ^Dockerfile$
+        stages: [pre-push]
+
       # ── Stage 2: analysis ─────────────────────────────────────────────────
 
       - id: cargo-clippy

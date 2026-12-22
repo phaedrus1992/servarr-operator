@@ -34,13 +34,13 @@ mod cleanup_classify;
 mod deploy;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
-use cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
 use download_health::check_download_client_health;
 use peer_blocklist::PeerCheck;
 mod backup_pending;
 mod backup_run;
 mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
+mod admin_account;
 mod backup_prune;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
@@ -48,6 +48,8 @@ mod cleanuparr_settings;
 mod cross_app;
 mod download_loops;
 mod health_throttle;
+mod houndarr_adopt;
+mod houndarr_bootstrap;
 mod loop_analysis;
 mod observation;
 mod peer_blocklist;
@@ -57,14 +59,19 @@ mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
+mod sync_steps;
 
-use prowlarr_sync::sync_prowlarr_apps;
-use seerr_sync::sync_seerr_servers;
+mod servarr_access;
 mod transmission_access;
 mod transmission_settings;
 use health_throttle::{
     CorruptTimestampPolicy, is_destructive_poll_throttled, is_health_poll_throttled,
 };
+#[cfg(test)]
+use prowlarr_sync::sync_prowlarr_apps;
+#[cfg(test)]
+use seerr_sync::sync_seerr_servers;
+use servarr_access::{ServarrAccess, resolve_servarr_access};
 use transmission_access::{TransmissionAccess, resolve_transmission_access};
 
 fn app_type_to_kind(app_type: &AppType) -> Option<AppKind> {
@@ -823,7 +830,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         );
     }
     if network_policy_enabled {
-        let np = servarr_resources::networkpolicy::build(&app).map_err(Error::AppDefaults)?;
+        let np = servarr_resources::networkpolicy::build(&app, ctx.operator_namespace.as_deref())
+            .map_err(Error::AppDefaults)?;
         let np_api = Api::<NetworkPolicy>::namespaced(client.clone(), &ns);
         tracing::debug!(%name, "SSA: applying NetworkPolicy");
         np_api
@@ -936,6 +944,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     if cleanuparr_bootstrap::holds_route(&app) {
         // The first-run routes of Cleanuparr need no login (#785).
         tracing::debug!(%name, "holding the route until the Cleanuparr bootstrap is ready");
+    } else if houndarr_bootstrap::holds_route(&app) {
+        // The first-run routes of Houndarr need no login (#786).
+        tracing::debug!(%name, "holding the route until the Houndarr bootstrap is ready");
     } else if let Some(route) =
         servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)?
     {
@@ -1010,12 +1021,24 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             None
         };
 
+    // Resolve the Servarr-family api-key Secret once per reconcile and share it between
+    // check_api_health and sync_admin_credentials -- both read the same Secret for the *arr
+    // family and SABnzbd, so reading it twice means a doubled K8s API GET (#525). Gated on the
+    // app types that read it and on at least one consumer being active, so a reconcile that
+    // needs no key does no GET.
+    let servarr_access: Option<ServarrAccess> = if servarr_api_key_needed(&app) {
+        Some(resolve_servarr_access(client, &app, &ns).await)
+    } else {
+        None
+    };
+
     // API health check and update check (non-blocking)
     let (health_condition, update_condition) = check_api_health(
         client,
         &app,
         ctx.app_api_base_override.as_deref(),
         transmission_access.as_ref(),
+        servarr_access.as_ref(),
     )
     .await;
     // What the app reports about itself replaces the probe result, so one condition wins.
@@ -1041,6 +1064,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         &app,
         ctx.app_api_base_override.as_deref(),
         transmission_access.as_ref(),
+        servarr_access.as_ref(),
     )
     .await;
     // If sync failed (app not ready yet), requeue sooner than the default 300s so
@@ -1060,203 +1084,56 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
 
-    // Prowlarr cross-app sync (only for Prowlarr-type apps with sync enabled)
-    let prowlarr_sync_condition = if app.spec.app == AppType::Prowlarr
-        && let Some(ref sync_spec) = app.spec.prowlarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_prowlarr_apps(
-            client,
-            &app,
-            target_ns,
-            &recorder,
-            &obj_ref,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::PROWLARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Sonarr, Radarr, and Lidarr synced from Prowlarr",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Prowlarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Prowlarr cross-app sync (#977)
+    let prowlarr_sync_condition = sync_steps::maybe_sync_prowlarr(
+        client,
+        &app,
+        &ns,
+        &recorder,
+        &obj_ref,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
-    // Seerr cross-app sync (only for Seerr-type apps with sync enabled)
-    let seerr_sync_condition = if app.spec.app == AppType::Seerr
-        && let Some(ref sync_spec) = app.spec.seerr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_seerr_servers(
-            client,
-            &app,
-            target_ns,
-            &recorder,
-            &obj_ref,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::SEERR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr servers synced into Seerr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Seerr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Seerr cross-app sync (#977)
+    let seerr_sync_condition = sync_steps::maybe_sync_seerr(
+        client,
+        &app,
+        &ns,
+        &recorder,
+        &obj_ref,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
-    // Bazarr cross-app sync
-    let bazarr_sync_condition = if app.spec.app == AppType::Bazarr
-        && let Some(ref sync_spec) = app.spec.bazarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_bazarr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::BAZARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr configured in Bazarr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Bazarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Bazarr cross-app sync (#977)
+    let bazarr_sync_condition =
+        sync_steps::maybe_sync_bazarr(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
-    // Subgen → Jellyfin sync
-    let subgen_sync_condition = if app.spec.app == AppType::Subgen
-        && let Some(ref sync_spec) = app.spec.subgen_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_subgen_jellyfin(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::SUBGEN_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Jellyfin env vars injected into Subgen Deployment",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Subgen Jellyfin sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Subgen → Jellyfin sync (#977)
+    let subgen_sync_condition =
+        sync_steps::maybe_sync_subgen(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
-    // Maintainerr cross-app sync (only for Maintainerr-type apps with sync enabled)
-    let maintainerr_sync_condition = if app.spec.app == AppType::Maintainerr
-        && let Some(ref sync_spec) = app.spec.maintainerr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_maintainerr_servers(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::MAINTAINERR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new(
-                    "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr",
-                ),
-                fail_reason: "SyncFailed",
-                fail_log: "Maintainerr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Maintainerr cross-app sync (#977)
+    let maintainerr_sync_condition =
+        sync_steps::maybe_sync_maintainerr(client, &app, &ns, ctx.app_api_base_override.as_deref())
+            .await;
 
     // Cleanuparr account bootstrap (#785). Sync and settings writes wait for a working key.
     let cleanuparr_bootstrap =
         cleanuparr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
 
-    // Cleanuparr cross-app sync (only for Cleanuparr-type apps with sync enabled)
-    let cleanuparr_sync_condition = if let Some(wait) =
-        cleanuparr_bootstrap::sync_wait_condition(&app, &cleanuparr_bootstrap)
-    {
-        Some(wait)
-    } else if app.spec.app == AppType::Cleanuparr
-        && let Some(ref sync_spec) = app.spec.cleanuparr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_cleanuparr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::CLEANUPARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Cleanuparr sync complete"),
-                fail_reason: "SyncFailed",
-                fail_log: "Cleanuparr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Cleanuparr cross-app sync (#977)
+    let cleanuparr_sync_condition = sync_steps::maybe_sync_cleanuparr(
+        client,
+        &app,
+        &ns,
+        &cleanuparr_bootstrap,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
     // Cleanuparr feature settings (#792). They run after the sync, which registers the *arr apps.
     let cleanuparr_config_condition = cleanuparr_settings::check(
@@ -1267,35 +1144,19 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     )
     .await;
 
-    // Houndarr cross-app sync (only for Houndarr-type apps with sync enabled)
-    let houndarr_sync_condition = if app.spec.app == AppType::Houndarr
-        && let Some(ref sync_spec) = app.spec.houndarr_sync
-        && sync_spec.enabled
-    {
-        let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(&ns);
-        let now = chrono_now();
-        let result = sync_houndarr_apps(
-            client,
-            &app,
-            target_ns,
-            ctx.app_api_base_override.as_deref(),
-        )
-        .await;
-        Some(result_to_condition(
-            result,
-            ConditionSpec {
-                condition_type: condition_types::HOUNDARR_SYNC_READY,
-                ok_reason: "SyncComplete",
-                ok_message: TenantSafeMessage::new("Sonarr and Radarr synced into Houndarr"),
-                fail_reason: "SyncFailed",
-                fail_log: "Houndarr sync failed",
-            },
-            &name,
-            &now,
-        ))
-    } else {
-        None
-    };
+    // Houndarr account bootstrap (#786). Sync waits for a working login.
+    let houndarr_bootstrap =
+        houndarr_bootstrap::run(client, &app, ctx.app_api_base_override.as_deref()).await;
+
+    // Houndarr cross-app sync (#977)
+    let houndarr_sync_condition = sync_steps::maybe_sync_houndarr(
+        client,
+        &app,
+        &ns,
+        &houndarr_bootstrap,
+        ctx.app_api_base_override.as_deref(),
+    )
+    .await;
 
     let peer_check =
         peer_blocklist::check_peer_blocklist(client, &app, &ns, transmission_access.as_ref()).await;
@@ -1340,6 +1201,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             cleanuparr_bootstrap: cleanuparr_bootstrap.condition,
             cleanuparr_config: cleanuparr_config_condition,
             houndarr_sync: houndarr_sync_condition,
+            houndarr_bootstrap: houndarr_bootstrap.condition,
             restore: restore_condition,
             rpc_auth: rpc_auth_condition,
             transmission_settings: settings_condition,
@@ -1374,12 +1236,12 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
     let requeue = Duration::from_secs(requeue_secs);
-    // An unfinished Cleanuparr bootstrap sets its own wait.
-    Ok(Action::requeue(
-        cleanuparr_bootstrap
-            .retry
-            .map_or(requeue, |r| r.min(requeue)),
-    ))
+    // An unfinished bootstrap sets its own wait.
+    let requeue = cleanuparr_bootstrap
+        .retry
+        .map_or(requeue, |r| r.min(requeue));
+    let requeue = houndarr_bootstrap.retry.map_or(requeue, |r| r.min(requeue));
+    Ok(Action::requeue(requeue))
 }
 
 /// Refresh the `servarr_operator_managed_apps` gauge from a fresh list of ServarrApps.
@@ -1563,6 +1425,7 @@ async fn sync_admin_credentials(
     app: &ServarrApp,
     base_url_override: Option<&str>,
     transmission_access: Option<&Result<TransmissionAccess, String>>,
+    servarr_access: Option<&ServarrAccess>,
 ) -> Option<Condition> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
@@ -1629,21 +1492,9 @@ async fn sync_admin_credentials(
 
     let result: Result<(), String> = match app.spec.app {
         AppType::Sabnzbd => {
-            let api_key = match app.spec.api_key_secret.as_deref() {
-                Some(s) => match servarr_api::read_secret_key(client, ns, s, "api-key").await {
-                    Ok(k) => k,
-                    Err(e) => {
-                        return Some(Condition {
-                            condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED
-                                .to_string(),
-                            status: "Unknown".to_string(),
-                            reason: "ApiKeyReadError".to_string(),
-                            message: e.public_summary(),
-                            last_transition_time: now,
-                        });
-                    }
-                },
-                None => {
+            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
+                Ok(Some(k)) => k,
+                Ok(None) => {
                     return Some(Condition::fail(
                         condition_types::ADMIN_CREDENTIALS_CONFIGURED,
                         "NoApiKey",
@@ -1653,6 +1504,7 @@ async fn sync_admin_credentials(
                         &now,
                     ));
                 }
+                Err(cond) => return Some(cond),
             };
             match servarr_api::SabnzbdClient::new(&base_url, &api_key) {
                 Ok(c) => c
@@ -1680,21 +1532,9 @@ async fn sync_admin_credentials(
             Err(e) => Err(e.log_summary()),
         },
         AppType::Seerr => {
-            let api_key = match app.spec.api_key_secret.as_deref() {
-                Some(s) => match servarr_api::read_secret_key(client, ns, s, "api-key").await {
-                    Ok(k) => k,
-                    Err(e) => {
-                        return Some(Condition {
-                            condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED
-                                .to_string(),
-                            status: "Unknown".to_string(),
-                            reason: "ApiKeyReadError".to_string(),
-                            message: e.public_summary(),
-                            last_transition_time: now,
-                        });
-                    }
-                },
-                None => {
+            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
+                Ok(Some(k)) => k,
+                Ok(None) => {
                     return Some(Condition::fail(
                         condition_types::ADMIN_CREDENTIALS_CONFIGURED,
                         "NoApiKey",
@@ -1704,6 +1544,7 @@ async fn sync_admin_credentials(
                         &now,
                     ));
                 }
+                Err(cond) => return Some(cond),
             };
             let c = servarr_api::SeerrClient::new(&base_url, &api_key);
             c.setup_local_auth(&username, &password)
@@ -1711,21 +1552,10 @@ async fn sync_admin_credentials(
                 .map_err(|e| e.log_summary())
         }
         AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
-            let api_key = match app.spec.api_key_secret.as_deref() {
-                Some(s) => match servarr_api::read_secret_key(client, ns, s, "api-key").await {
-                    Ok(k) => k,
-                    Err(e) => {
-                        return Some(Condition {
-                            condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED
-                                .to_string(),
-                            status: "Unknown".to_string(),
-                            reason: "ApiKeyReadError".to_string(),
-                            message: e.public_summary(),
-                            last_transition_time: now,
-                        });
-                    }
-                },
-                None => String::new(),
+            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
+                Ok(Some(k)) => k,
+                Ok(None) => String::new(),
+                Err(cond) => return Some(cond),
             };
             let app_kind = app_type_to_kind(&app.spec.app)?;
             match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
@@ -1801,6 +1631,48 @@ async fn sync_admin_credentials(
     })
 }
 
+/// Resolve the API key for a `sync_admin_credentials` arm that authenticates with one
+/// (Sabnzbd, Seerr, the *arr family). Prefers the per-reconcile shared resolution (#525);
+/// falls back to a direct Secret read when none was passed, so a caller that did not resolve
+/// it still gets the pre-#525 behavior. Returns `Ok(Some(key))` on success, `Ok(None)` when
+/// `apiKeySecret` is unset — the caller applies its own unset policy (an empty key for the *arr
+/// family, a `NoApiKey` failure for SABnzbd/Seerr) — or `Err(cond)` with the shared
+/// `ApiKeyReadError` Condition when the Secret read failed.
+async fn sync_api_key(
+    client: &Client,
+    ns: &str,
+    app: &ServarrApp,
+    servarr_access: Option<&ServarrAccess>,
+    now: &str,
+) -> Result<Option<String>, Condition> {
+    if let Some(access) = servarr_access {
+        if let Some((public, _log)) = access.secret_read_error() {
+            return Err(Condition {
+                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+                status: "Unknown".to_string(),
+                reason: "ApiKeyReadError".to_string(),
+                message: public.to_string(),
+                last_transition_time: now.to_string(),
+            });
+        }
+        return Ok(access.api_key().map(str::to_string));
+    }
+    // No shared resolution: fall back to a direct read (pre-#525 behavior).
+    let Some(secret_name) = app.spec.api_key_secret.as_deref() else {
+        return Ok(None);
+    };
+    match servarr_api::read_secret_key(client, ns, secret_name, "api-key").await {
+        Ok(k) => Ok(Some(k)),
+        Err(e) => Err(Condition {
+            condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+            status: "Unknown".to_string(),
+            reason: "ApiKeyReadError".to_string(),
+            message: e.public_summary(),
+            last_transition_time: now.to_string(),
+        }),
+    }
+}
+
 /// Choose the Transmission client for `sync_admin_credentials`'s 401→verify fallback.
 /// Reuses the shared per-reconcile client when it is authenticated (credential sync and the
 /// health checks read the same adminCredentials secret, so its session-ID cache is already
@@ -1866,6 +1738,29 @@ fn transmission_health_check_enabled(app: &ServarrApp) -> bool {
             .is_some_and(|hc| hc.enabled)
 }
 
+/// Whether `reconcile` should resolve the shared Servarr-family api-key Secret (#525). True for
+/// the app types whose `check_api_health` or `sync_admin_credentials` arm reads
+/// `spec.apiKeySecret`, and only when at least one of those two consumers is active, so a
+/// reconcile that needs no key does no Secret GET. Seerr is gated on `adminCredentials` alone:
+/// its `check_api_health` has no api-key arm, so only credential sync reads its key.
+fn servarr_api_key_needed(app: &ServarrApp) -> bool {
+    let health_enabled = app
+        .spec
+        .api_health_check
+        .as_ref()
+        .is_some_and(|hc| hc.enabled);
+    let admin_creds = app.spec.admin_credentials.is_some();
+    match app.spec.app {
+        AppType::Sonarr
+        | AppType::Radarr
+        | AppType::Lidarr
+        | AppType::Prowlarr
+        | AppType::Sabnzbd => health_enabled || admin_creds,
+        AppType::Seerr => admin_creds,
+        _ => false,
+    }
+}
+
 /// `reconcile` only omits `transmission_access` when `apiHealthCheck.enabled` is false, but
 /// both of its consumers below re-check that gate themselves before consulting it -- so this
 /// message should never actually surface. Shared so the two defensive branches don't drift.
@@ -1890,6 +1785,7 @@ async fn check_api_health(
     app: &ServarrApp,
     base_url_override: Option<&str>,
     transmission_access: Option<&Result<TransmissionAccess, String>>,
+    servarr_access: Option<&ServarrAccess>,
 ) -> (Option<Condition>, Option<Condition>) {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
@@ -1952,8 +1848,10 @@ async fn check_api_health(
             };
             // These arms authenticate with an API key, so apiKeySecret is still required
             // here — unlike the Transmission/Jellyfin/Plex arms below, which depend only on
-            // apiHealthCheck.enabled (#509).
-            let api_key = match resolve_health_api_key(client, ns, app, &now).await {
+            // apiHealthCheck.enabled (#509). The key comes from the per-reconcile shared
+            // resolution (#525); a missing resolution falls back to a direct read so a caller
+            // that did not resolve it (tests) still gets the pre-#525 behavior.
+            let api_key = match health_api_key(client, ns, app, servarr_access, &now).await {
                 Ok(Some(k)) => k,
                 Ok(None) => return (None, None),
                 Err(cond) => return (Some(cond), None),
@@ -1981,8 +1879,8 @@ async fn check_api_health(
         }
         AppType::Sabnzbd => {
             // SABnzbd also authenticates with an API key, so apiKeySecret is required here
-            // too (#509).
-            let api_key = match resolve_health_api_key(client, ns, app, &now).await {
+            // too (#509). Shared resolution as above (#525).
+            let api_key = match health_api_key(client, ns, app, servarr_access, &now).await {
                 Ok(Some(k)) => k,
                 Ok(None) => return (None, None),
                 Err(cond) => return (Some(cond), None),
@@ -2106,20 +2004,47 @@ async fn check_api_health(
 }
 
 /// Resolve the API key for the health-check arms that authenticate with one (Sonarr/Radarr/
-/// Lidarr/Prowlarr/Sabnzbd). Returns `Ok(Some(key))` on success, `Ok(None)` when no
+/// Lidarr/Prowlarr/Sabnzbd). Prefers the per-reconcile shared resolution (#525); falls back to
+/// a direct Secret read when no shared resolution was passed, so a caller that did not resolve
+/// it still gets the pre-#525 behavior. Returns `Ok(Some(key))` on success, `Ok(None)` when no
 /// apiKeySecret is configured (caller reports no health condition, preserving the pre-#509
 /// behavior for these app types), or `Err(cond)` when the Secret read failed (caller reports
 /// an Unknown APP_HEALTHY condition).
-async fn resolve_health_api_key(
+async fn health_api_key(
     client: &Client,
     ns: &str,
     app: &ServarrApp,
+    servarr_access: Option<&ServarrAccess>,
     now: &str,
 ) -> Result<Option<String>, Condition> {
+    if let Some(access) = servarr_access {
+        if let Some((public, log)) = access.secret_read_error() {
+            warn!(error = %log, "failed to read API key secret");
+            return Err(Condition {
+                condition_type: condition_types::APP_HEALTHY.to_string(),
+                status: "Unknown".to_string(),
+                reason: "SecretReadError".to_string(),
+                message: public.to_string(),
+                last_transition_time: now.to_string(),
+            });
+        }
+        return match access.api_key() {
+            Some(k) => Ok(Some(k.to_string())),
+            None => {
+                // Reachable only when apiHealthCheck.enabled is set (check_api_health gates on
+                // it), so the probe is silently skipped due to a config gap. Surface it: an
+                // enabled health check that can never authenticate is a misconfiguration, not
+                // an idle app.
+                warn!(
+                    app = %app.name_any(),
+                    "apiHealthCheck is enabled but apiKeySecret is unset; skipping the API health probe"
+                );
+                Ok(None)
+            }
+        };
+    }
+    // No shared resolution: fall back to a direct read (pre-#525 behavior).
     let Some(secret_name) = app.spec.api_key_secret.as_deref() else {
-        // Reachable only when apiHealthCheck.enabled is set (check_api_health gates on it),
-        // so the probe is silently skipped due to a config gap. Surface it: an enabled health
-        // check that can never authenticate is a misconfiguration, not an idle app.
         warn!(
             app = %app.name_any(),
             "apiHealthCheck is enabled but apiKeySecret is unset; skipping the API health probe"
@@ -2200,8 +2125,13 @@ struct StatusConditions {
     cleanuparr_bootstrap: Option<Condition>,
     /// Cleanuparr feature settings result (only set with `appConfig.cleanuparr`, #792).
     cleanuparr_config: Option<Condition>,
-    /// Houndarr cross-app sync result (only set for Houndarr apps with sync enabled).
-    houndarr_sync: Option<Condition>,
+    /// Houndarr cross-app sync result, plus the adoption report (only set for
+    /// Houndarr apps with sync enabled). The sync condition comes first; the
+    /// `ExistingRegistrationUnmanaged` condition follows when instances stay
+    /// unmanaged (#924).
+    houndarr_sync: Vec<Condition>,
+    /// Houndarr account bootstrap result (only set when `adminCredentials` is set, #786).
+    houndarr_bootstrap: Option<Condition>,
     /// Backup restore result (only set when a restore was attempted this reconcile).
     restore: Option<Condition>,
     /// Download-client data health (only set for Transmission apps with health checking
@@ -2278,6 +2208,7 @@ async fn update_status(
         cleanuparr_bootstrap: cleanuparr_bootstrap_condition,
         cleanuparr_config: cleanuparr_config_condition,
         houndarr_sync: houndarr_sync_condition,
+        houndarr_bootstrap: houndarr_bootstrap_condition,
         restore: restore_condition,
         download_data: download_data_condition,
         peer_check,
@@ -2380,7 +2311,13 @@ async fn update_status(
     // Optional sub-step conditions, applied in a stable order. Each is present
     // only when its reconcile sub-step ran (API health, update check, admin
     // creds, cross-app sync, restore). (#15)
+    let bootstraps = [
+        &cleanuparr_bootstrap_condition,
+        &houndarr_bootstrap_condition,
+    ];
+    let admin_account = admin_account::verified_condition(app, bootstraps, &now);
     for cond in [
+        admin_account,
         rpc_auth,
         transmission_settings,
         health_condition,
@@ -2394,13 +2331,14 @@ async fn update_status(
         cleanuparr_sync_condition,
         cleanuparr_bootstrap_condition,
         cleanuparr_config_condition,
-        houndarr_sync_condition,
+        houndarr_bootstrap_condition,
         restore_condition,
         download_data_condition,
         queue_observed,
     ]
     .into_iter()
     .flatten()
+    .chain(houndarr_sync_condition)
     .chain(download_loops)
     {
         status.set_condition(cond);
@@ -2832,6 +2770,9 @@ async fn try_restore(
 #[derive(Debug)]
 pub(crate) struct DiscoveredApp {
     name: String,
+    /// The Kubernetes UID of the app. The Houndarr adoption path keys its
+    /// registration mapping on this UID, so it stays stable across a rename (#924).
+    uid: String,
     app_type: AppType,
     /// Hostname component (e.g. `"sonarr.default.svc"`).
     host: String,
@@ -2929,6 +2870,7 @@ async fn discover_apps(client: &Client, namespace: &str) -> Result<Discovery, Te
 
         discovered.push(DiscoveredApp {
             name: app.name_any(),
+            uid: app.uid().map(|u| u.to_string()).unwrap_or_default(),
             app_type: app.spec.app.clone(),
             host,
             port,
@@ -4622,7 +4564,7 @@ mod tests {
         assert!(access.is_ok(), "expected access to resolve, got {access:?}");
 
         let (health_cond, _update_cond) =
-            check_api_health(&client, &app, None, Some(&access)).await;
+            check_api_health(&client, &app, None, Some(&access), None).await;
         assert_eq!(
             health_cond.map(|c| c.status),
             Some("True".to_string()),
@@ -4683,7 +4625,7 @@ mod tests {
         assert!(access.is_ok(), "expected access to resolve, got {access:?}");
 
         let (health_cond, _update_cond) =
-            check_api_health(&client, &app, None, Some(&access)).await;
+            check_api_health(&client, &app, None, Some(&access), None).await;
         assert_eq!(
             health_cond.map(|c| c.status),
             Some("True".to_string()),
@@ -4704,7 +4646,7 @@ mod tests {
         });
         // No api_key_secret set.
 
-        let (health_cond, _update_cond) = check_api_health(&client, &app, None, None).await;
+        let (health_cond, _update_cond) = check_api_health(&client, &app, None, None, None).await;
         assert_eq!(
             health_cond.map(|c| c.status),
             None,
@@ -5238,7 +5180,8 @@ mod tests {
         let access = resolve_transmission_access(&client, &app, "test", &mock_server.uri()).await;
         assert!(access.is_ok(), "expected access to resolve, got {access:?}");
 
-        let (health_cond, update_cond) = check_api_health(&client, &app, None, Some(&access)).await;
+        let (health_cond, update_cond) =
+            check_api_health(&client, &app, None, Some(&access), None).await;
         assert_eq!(
             health_cond.map(|c| c.last_transition_time),
             Some(recent),
@@ -5292,7 +5235,7 @@ mod tests {
         assert!(access.is_ok(), "expected access to resolve, got {access:?}");
 
         let (health_cond, _update_cond) =
-            check_api_health(&client, &app, None, Some(&access)).await;
+            check_api_health(&client, &app, None, Some(&access), None).await;
         let health = health_cond.expect("elapsed interval must re-run the health poll");
         assert_eq!(health.status, "True");
         assert_ne!(
@@ -5697,7 +5640,7 @@ mod tests {
         ));
 
         let mock_uri = mock_server.uri();
-        let cond = sync_admin_credentials(&client, &app, Some(&mock_uri), None)
+        let cond = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None)
             .await
             .expect("sync must always attempt, never return None for a throttle skip");
         assert_eq!(
@@ -5910,6 +5853,59 @@ mod tests {
     #[test]
     fn app_type_to_kind_unsupported_returns_none() {
         assert!(app_type_to_kind(&AppType::Sabnzbd).is_none());
+    }
+
+    /// #466 drift guard: `app_type_to_kind` maps only the four Servarr v3 apps
+    /// to an `AppKind`; every other `AppType` is deliberately excluded from
+    /// cross-app sync. The per-variant tests above check one app each, but
+    /// nothing pins the full mapping, so a new `AppType` that should (or should
+    /// not) sync, or a removed arm, can drift silently. This test pins the
+    /// complete mapping and checks that every `AppKind` stays reachable.
+    #[test]
+    fn app_type_to_kind_drift_guard() {
+        let expected: Vec<(AppType, Option<AppKind>)> = vec![
+            (AppType::Sonarr, Some(AppKind::Sonarr)),
+            (AppType::Radarr, Some(AppKind::Radarr)),
+            (AppType::Lidarr, Some(AppKind::Lidarr)),
+            (AppType::Prowlarr, Some(AppKind::Prowlarr)),
+            (AppType::Sabnzbd, None),
+            (AppType::Transmission, None),
+            (AppType::Tautulli, None),
+            (AppType::Seerr, None),
+            (AppType::Maintainerr, None),
+            (AppType::Jackett, None),
+            (AppType::Jellyfin, None),
+            (AppType::Plex, None),
+            (AppType::SshBastion, None),
+            (AppType::Bazarr, None),
+            (AppType::Subgen, None),
+            (AppType::Unpackerr, None),
+            (AppType::Cleanuparr, None),
+            (AppType::Houndarr, None),
+        ];
+
+        for (app_type, expected_kind) in &expected {
+            assert_eq!(
+                app_type_to_kind(app_type),
+                *expected_kind,
+                "app_type_to_kind drifted for {:?}",
+                app_type
+            );
+        }
+
+        // Every AppKind variant must stay reachable from some AppType, so a new
+        // AppKind cannot be added without a matching mapping arm.
+        for kind in [
+            AppKind::Sonarr,
+            AppKind::Radarr,
+            AppKind::Lidarr,
+            AppKind::Prowlarr,
+        ] {
+            assert!(
+                expected.iter().any(|(_, k)| *k == Some(kind)),
+                "AppKind::{kind:?} is not reachable from any AppType"
+            );
+        }
     }
 
     // ---- chrono_now ----
@@ -6423,6 +6419,7 @@ mod tests {
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
             default_config_storage_class: None,
+            operator_namespace: None,
         }
     }
 
@@ -6527,7 +6524,8 @@ mod tests {
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
-                houndarr_sync: None,
+                houndarr_sync: Vec::new(),
+                houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
@@ -6617,7 +6615,8 @@ mod tests {
                 cleanuparr_sync: None,
                 cleanuparr_bootstrap: None,
                 cleanuparr_config: None,
-                houndarr_sync: None,
+                houndarr_sync: Vec::new(),
+                houndarr_bootstrap: None,
                 restore: None,
                 download_data: None,
                 peer_check: PeerCheck::Clear,
@@ -6848,7 +6847,7 @@ mod tests {
         let mock_server = wiremock::MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
         let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
-        let (h, u) = check_api_health(&client, &app, None, None).await;
+        let (h, u) = check_api_health(&client, &app, None, None, None).await;
         assert!(h.is_none());
         assert!(u.is_none());
     }
@@ -6865,7 +6864,7 @@ mod tests {
             auto_remove_orphaned_torrents: false,
         });
         // api_key_secret still None → early return (None, None)
-        let (h, u) = check_api_health(&client, &app, None, None).await;
+        let (h, u) = check_api_health(&client, &app, None, None, None).await;
         assert!(h.is_none());
         assert!(u.is_none());
     }
@@ -6911,7 +6910,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let (h, u) = check_api_health(&client, &app, Some(&mock_uri), None).await;
+        let (h, u) = check_api_health(&client, &app, Some(&mock_uri), None, None).await;
 
         let h = h.expect("health condition must be set");
         assert_eq!(h.status, "True", "should be healthy");
@@ -6958,7 +6957,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let (h, _u) = check_api_health(&client, &app, Some(&mock_uri), None).await;
+        let (h, _u) = check_api_health(&client, &app, Some(&mock_uri), None, None).await;
 
         let h = h.expect("health condition must be set");
         assert_eq!(h.reason, "ApiError");
@@ -6977,6 +6976,70 @@ mod tests {
         );
     }
 
+    // ---- #525: shared ServarrAccess dedup ----
+
+    #[tokio::test]
+    async fn check_api_health_uses_shared_servarr_access() {
+        use servarr_crds::ApiHealthCheckSpec;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        app.spec.api_health_check = Some(ApiHealthCheckSpec {
+            enabled: true,
+            interval_seconds: None,
+            auto_remove_orphaned_torrents: false,
+        });
+        app.spec.api_key_secret = Some("sonarr-apikey".to_string());
+
+        // The Secret GET must happen exactly once — resolve_servarr_access reads it,
+        // and check_api_health reuses the result. If the consumer re-read the Secret,
+        // this `.expect(1)` would fail when the mock server is checked on drop (#525).
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/sonarr-apikey"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": { "name": "sonarr-apikey", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v3/system/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "version": "4.0.0" })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v3/update"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+
+        // Resolve the access once, as reconcile does.
+        let access = resolve_servarr_access(&client, &app, "test").await;
+        assert_eq!(access.api_key(), Some("sonarr-key"));
+
+        // Pass the shared access to check_api_health. It must use the resolved key
+        // without a second Secret GET.
+        let mock_uri = mock_server.uri();
+        let (h, u) = check_api_health(&client, &app, Some(&mock_uri), None, Some(&access)).await;
+
+        let h = h.expect("health condition must be set");
+        assert_eq!(h.status, "True", "should be healthy");
+        assert_eq!(h.reason, "Healthy");
+
+        let u = u.expect("update condition must be set");
+        assert_eq!(u.reason, "UpToDate");
+    }
+
     // ---- sync_admin_credentials tests ----
 
     #[tokio::test]
@@ -6985,7 +7048,7 @@ mod tests {
         let mock_server = wiremock::MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
         let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
-        let result = sync_admin_credentials(&client, &app, None, None).await;
+        let result = sync_admin_credentials(&client, &app, None, None, None).await;
         assert!(result.is_none());
     }
 
@@ -7032,7 +7095,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("should return a condition");
         assert_eq!(
@@ -7084,7 +7147,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let (h, _u) = check_api_health(&client, &app, Some(&mock_uri), None).await;
+        let (h, _u) = check_api_health(&client, &app, Some(&mock_uri), None, None).await;
 
         let h = h.expect("health condition must be set");
         assert_eq!(h.status, "False", "empty version should be unhealthy");
@@ -7137,7 +7200,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let (_h, u) = check_api_health(&client, &app, Some(&mock_uri), None).await;
+        let (_h, u) = check_api_health(&client, &app, Some(&mock_uri), None, None).await;
 
         let u = u.expect("update condition must be set");
         assert_eq!(u.status, "True");
@@ -8033,6 +8096,7 @@ mod tests {
     fn discovered_sonarr(name: &str, host: &str, port: i32, api_key: &str) -> DiscoveredApp {
         DiscoveredApp {
             name: name.to_string(),
+            uid: format!("uid-{name}"),
             app_type: AppType::Sonarr,
             host: host.to_string(),
             port,
@@ -8044,6 +8108,7 @@ mod tests {
     fn discovered_radarr(name: &str, host: &str, port: i32, api_key: &str) -> DiscoveredApp {
         DiscoveredApp {
             name: name.to_string(),
+            uid: format!("uid-{name}"),
             app_type: AppType::Radarr,
             host: host.to_string(),
             port,
@@ -10668,7 +10733,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let result = sync_admin_credentials(&client, &app, None, None).await;
+        let result = sync_admin_credentials(&client, &app, None, None, None).await;
         let cond = result.expect("should return Some(Condition) on secret read error");
         assert_eq!(cond.status, "Unknown");
         assert_eq!(cond.reason, "SecretReadError");
@@ -10698,7 +10763,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let result = sync_admin_credentials(&client, &app, None, None).await;
+        let result = sync_admin_credentials(&client, &app, None, None, None).await;
         let cond = result.expect("should return Some(Condition) when password key is missing");
         assert_eq!(cond.status, "Unknown");
         assert_eq!(cond.reason, "SecretReadError");
@@ -10730,7 +10795,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (health_cond, update_cond) = check_api_health(&client, &app, None, None).await;
+        let (health_cond, update_cond) = check_api_health(&client, &app, None, None, None).await;
         let cond = health_cond.expect("should return Some(Condition) when secret not found");
         assert_eq!(cond.status, "Unknown");
         assert_eq!(cond.reason, "SecretReadError");
@@ -10907,7 +10972,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("expected Some(Condition)");
         assert_eq!(cond.status, "False", "{}", cond.message);
@@ -10960,7 +11025,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("expected Some(Condition)");
         assert_eq!(cond.status, "True", "expected True but got {}", cond.status);
@@ -10995,7 +11060,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("expected Some(Condition)");
         assert_eq!(cond.status, "True", "expected True but got {}", cond.status);
@@ -11041,7 +11106,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("expected Some(Condition)");
         assert_eq!(cond.status, "True", "expected True but got {}", cond.status);
@@ -11076,7 +11141,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         assert!(
             result.is_none(),
@@ -11126,7 +11191,7 @@ mod tests {
             .await;
 
         let mock_uri = mock_server.uri();
-        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None).await;
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("expected Some(Condition)");
         assert_eq!(cond.status, "False");

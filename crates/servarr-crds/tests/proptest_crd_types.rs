@@ -949,7 +949,7 @@ proptest::proptest! {
     fn houndarr_sync_spec_roundtrips(
         enabled in proptest::bool::ANY,
         namespace_scope in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
-        admin_credentials_secret in "[a-z][a-z0-9-]{0,30}",
+        admin_credentials_secret in proptest::option::of("[a-z][a-z0-9-]{0,30}"),
         search_defaults in proptest::option::of(proptest::array::uniform3(proptest::bool::ANY)
             .prop_map(|[missing_enabled, cutoff_enabled, upgrade_enabled]| HoundarrSearchDefaults {
                 batch_size: missing_enabled.then_some(3),
@@ -960,18 +960,21 @@ proptest::proptest! {
                 cutoff_enabled,
                 upgrade_enabled,
             })),
+        adopt_existing_registrations in proptest::bool::ANY,
     ) {
         let spec = HoundarrSyncSpec {
             enabled,
             namespace_scope: namespace_scope.clone(),
             admin_credentials_secret: admin_credentials_secret.clone(),
             search_defaults: search_defaults.clone(),
+            adopt_existing_registrations,
         };
         let json = serde_json::to_string(&spec).expect("serialize");
         let back: HoundarrSyncSpec = serde_json::from_str(&json).expect("deserialize");
         proptest::prop_assert_eq!(back.enabled, enabled);
         proptest::prop_assert_eq!(back.namespace_scope, namespace_scope);
         proptest::prop_assert_eq!(back.admin_credentials_secret, admin_credentials_secret);
+        proptest::prop_assert_eq!(back.adopt_existing_registrations, adopt_existing_registrations);
     }
 
     // proptest: UnpackerrArrInstance and UnpackerrConfig roundtrip through serde for

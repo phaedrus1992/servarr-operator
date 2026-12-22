@@ -222,10 +222,10 @@ print(pods[0]["metadata"]["name"] if pods else "")
   local pf_pid=$!
   sleep 3
   local result=0
-  $check_fn "$lport" || result=$?
+  "$check_fn" "$lport" || result=$?
   kill "$pf_pid" 2>/dev/null || true
   wait "$pf_pid" 2>/dev/null || true
-  return $result
+  return "$result"
 }
 
 cred_pass=0
@@ -268,7 +268,7 @@ check_sonarr_auth() {
     if [[ "$login_status" != "200" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-sonarr: FAIL (expected /login to return 200, got ${login_status}" \
-             "— first-run setup wizard may still be active)"
+            "— first-run setup wizard may still be active)"
         return 1
       fi
       sleep 10
@@ -329,7 +329,7 @@ fi
 # runs during container startup. ---
 session_id_from() {
   awk 'BEGIN { IGNORECASE = 1 }
-       /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
+      /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
 dump_transmission_pod() {
@@ -415,8 +415,8 @@ check_transmission_auth() {
 
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
-           "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
-           "curl exits ${no_auth_rc} and ${with_auth_rc})"
+          "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
+          "curl exits ${no_auth_rc} and ${with_auth_rc})"
       dump_transmission_pod
       return 1
     fi

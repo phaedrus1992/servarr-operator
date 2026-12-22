@@ -18,7 +18,8 @@ const CLEANUPARR_KINDS: Kinds = &[
     (AppType::Lidarr, "lidarr"),
 ];
 
-const HOUNDARR_KINDS: Kinds = &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
+pub(super) const HOUNDARR_KINDS: Kinds =
+    &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
 /// Outcome of [`sync_cross_app`]: how many instances were newly registered per
 /// *arr kind, and how many operations (list or register) failed.
@@ -247,26 +248,26 @@ pub(super) async fn sync_cleanuparr_apps(
 /// Sync Sonarr and Radarr into Houndarr via its session/CSRF-protected settings form.
 ///
 /// Called on every reconcile when `houndarr_sync.enabled` is true. Houndarr has no
-/// JSON registration API (see `HoundarrClient`), so this logs in as
-/// `houndarr_sync.admin_credentials_secret`'s username/password on every reconcile
-/// rather than reusing a long-lived client.
+/// JSON registration API (see `HoundarrClient`), so this logs in as the admin
+/// account's username/password on every reconcile rather than reusing a
+/// long-lived client. The Secret comes from the generic
+/// `spec.adminCredentials.secretName`, or the legacy
+/// `houndarrSync.adminCredentialsSecret` when the generic reference is absent (#786).
 pub(super) async fn sync_houndarr_apps(
     client: &Client,
     houndarr: &ServarrApp,
     target_ns: &str,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let houndarr_name = houndarr.name_any();
     let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
 
-    let creds_secret = houndarr
-        .spec
-        .houndarr_sync
-        .as_ref()
-        .map(|s| s.admin_credentials_secret.as_str())
-        .ok_or_else(|| {
-            TenantSafeMessage::new("houndarrSync is enabled but adminCredentialsSecret is not set")
-        })?;
+    let creds_secret = houndarr.spec.houndarr_admin_secret().ok_or_else(|| {
+        TenantSafeMessage::new(
+            "houndarrSync is enabled but no admin credentials Secret is set; \
+             set spec.adminCredentials.secretName",
+        )
+    })?;
     let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
         .await
         .map_err(|e| {
@@ -305,251 +306,26 @@ pub(super) async fn sync_houndarr_apps(
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;
-    let counts = sync_cross_app(
-        &houndarr_client,
-        &houndarr_name,
-        HOUNDARR_KINDS,
-        &discovery.apps,
-    )
-    .await;
+    let unmanaged =
+        super::houndarr_adopt::adopt_existing(client, houndarr, &houndarr_client, &discovery.apps)
+            .await?;
     let unreadable = unreadable_names(HOUNDARR_KINDS, &discovery.unreadable);
-    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
-    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
-
-    info!(houndarr = %houndarr_name,
-        sonarr_registered = counts.registered.get("sonarr").copied().unwrap_or(0),
-        radarr_registered = counts.registered.get("radarr").copied().unwrap_or(0),
-        failures, "Houndarr sync complete");
-
-    if failures > 0 {
-        let message = failure_message(failures, "Houndarr", &failed);
-        return Err(TenantSafeMessage::new(message));
+    if !unreadable.is_empty() {
+        let count = u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
+        return Err(TenantSafeMessage::new(failure_message(
+            count,
+            "Houndarr",
+            &unreadable,
+        )));
     }
 
-    Ok(())
+    info!(houndarr = %houndarr_name,
+        unmanaged_count = unmanaged.len(),
+        "Houndarr sync complete");
+
+    Ok(unmanaged)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use servarr_api::{CleanuparrClient, CrossAppSync};
-    use wiremock::matchers::{body_partial_json, method, path, path_regex};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    fn discovered(name: &str, app_type: AppType) -> DiscoveredApp {
-        DiscoveredApp {
-            name: name.into(),
-            app_type,
-            host: format!("{name}.media.svc"),
-            port: 8686,
-            api_key: "key".into(),
-            instance: None,
-        }
-    }
-
-    async fn cleanuparr_with_empty_lists(server: &MockServer) -> CleanuparrClient {
-        Mock::given(method("GET"))
-            .and(path_regex("^/api/configuration/[a-z]+$"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
-            .mount(server)
-            .await;
-        CleanuparrClient::new(&server.uri(), "key").expect("client")
-    }
-
-    #[tokio::test]
-    async fn cleanuparr_registers_each_lidarr_instance() {
-        let server = MockServer::start().await;
-        let client = cleanuparr_with_empty_lists(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/api/configuration/lidarr/instances"))
-            .and(body_partial_json(
-                json!({ "type": "lidarr", "version": 1.0 }),
-            ))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(2)
-            .mount(&server)
-            .await;
-
-        let apps = [
-            discovered("lidarr", AppType::Lidarr),
-            discovered("lidarr-flac", AppType::Lidarr),
-        ];
-        let counts = sync_cross_app(&client, "cleanuparr", CLEANUPARR_KINDS, &apps).await;
-
-        assert_eq!(counts.registered.get("lidarr"), Some(&2));
-        assert_eq!(counts.failures, 0);
-    }
-
-    #[tokio::test]
-    async fn houndarr_kinds_never_send_lidarr() {
-        let server = MockServer::start().await;
-        let client = cleanuparr_with_empty_lists(&server).await;
-
-        let apps = [discovered("lidarr", AppType::Lidarr)];
-        sync_cross_app(&client, "houndarr", HOUNDARR_KINDS, &apps).await;
-
-        let requests = server.received_requests().await.expect("requests");
-        assert!(requests.iter().all(|r| !r.url.path().contains("lidarr")));
-    }
-
-    /// A caller list must not drift past what its client accepts.
-    #[tokio::test]
-    async fn cleanuparr_accepts_every_kind_in_its_list() {
-        let server = MockServer::start().await;
-        let client = cleanuparr_with_empty_lists(&server).await;
-        for (_, kind) in CLEANUPARR_KINDS {
-            client.list_registered(kind).await.expect("accepted kind");
-        }
-    }
-
-    #[test]
-    fn a_failure_message_names_the_instances_and_counts_the_rest() {
-        let failed: Vec<String> = (1..=7).map(|i| format!("sonarr s{i}: timeout")).collect();
-        let message = failure_message(7, "Houndarr", &failed);
-        assert!(message.starts_with("7 app(s) failed to sync into Houndarr: sonarr s1: timeout"));
-        assert!(
-            message.ends_with("sonarr s5: timeout and 2 more"),
-            "{message}"
-        );
-        assert!(failure_message(1, "Houndarr", &[]).ends_with("see the operator log"));
-    }
-
-    #[test]
-    fn unreadable_names_include_only_the_kinds_of_the_caller() {
-        let unreadable = [
-            (AppType::Lidarr, "lidarr".to_string(), "403".to_string()),
-            (AppType::Seerr, "seerr".to_string(), "403".to_string()),
-        ];
-        assert_eq!(unreadable_names(CLEANUPARR_KINDS, &unreadable).len(), 1);
-        assert!(unreadable_names(HOUNDARR_KINDS, &unreadable).is_empty());
-    }
-
-    fn companion(name: &str, app_type: AppType) -> ServarrApp {
-        let mut app = ServarrApp::new(
-            name,
-            servarr_crds::ServarrAppSpec {
-                app: app_type,
-                ..Default::default()
-            },
-        );
-        app.metadata.namespace = Some("media".into());
-        app.metadata.uid = Some(format!("uid-{name}"));
-        app
-    }
-
-    async fn mount(server: &MockServer, verb: &str, route: &str, body: serde_json::Value) {
-        Mock::given(method(verb))
-            .and(path(route))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(server)
-            .await;
-    }
-
-    async fn mount_secret(server: &MockServer, name: &str) {
-        // "dmFsdWU=" is "value" in base64.
-        mount(
-            server,
-            "GET",
-            &format!("/api/v1/namespaces/media/secrets/{name}"),
-            json!({
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": { "name": name },
-                "data": { "api-key": "dmFsdWU=", "username": "dmFsdWU=", "password": "dmFsdWU=" },
-            }),
-        )
-        .await;
-    }
-
-    /// Mount one Sonarr app with a readable key, and one Lidarr app whose Secret is absent.
-    async fn mount_apps(server: &MockServer) {
-        let mut sonarr = companion("sonarr", AppType::Sonarr);
-        sonarr.spec.api_key_secret = Some("sonarr-key".into());
-        let mut lidarr = companion("lidarr", AppType::Lidarr);
-        lidarr.spec.api_key_secret = Some("absent".into());
-        mount(
-            server,
-            "GET",
-            "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps",
-            json!({
-                "apiVersion": "v1", "kind": "List", "metadata": {}, "items": [sonarr, lidarr],
-            }),
-        )
-        .await;
-        mount_secret(server, "sonarr-key").await;
-    }
-
-    #[tokio::test]
-    async fn cleanuparr_sync_registers_what_it_can_and_reports_the_rest() {
-        let server = MockServer::start().await;
-        cleanuparr_with_empty_lists(&server).await;
-        mount_apps(&server).await;
-        mount_secret(&server, "cleanuparr-key").await;
-        Mock::given(method("POST"))
-            .and(path("/api/configuration/sonarr/instances"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let mut cleanuparr = companion("cleanuparr", AppType::Cleanuparr);
-        cleanuparr.spec.api_key_secret = Some("cleanuparr-key".into());
-        let client = crate::testutils::build_mock_client(&server.uri()).await;
-
-        let error = sync_cleanuparr_apps(&client, &cleanuparr, "media", Some(&server.uri()))
-            .await
-            .expect_err("the Lidarr Secret is unreadable");
-
-        assert!(error.as_ref().starts_with("1 app(s) failed"), "{error:?}");
-    }
-
-    #[tokio::test]
-    async fn houndarr_sync_registers_with_the_search_modes_of_the_spec() {
-        let server = MockServer::start().await;
-        mount_apps(&server).await;
-        mount_secret(&server, "houndarr-admin").await;
-        Mock::given(method("POST"))
-            .and(path("/login"))
-            .respond_with(
-                ResponseTemplate::new(303)
-                    .append_header("Set-Cookie", "houndarr_session=s; Path=/")
-                    .append_header("Set-Cookie", "houndarr_csrf=c; Path=/"),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/status"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        mount(
-            &server,
-            "GET",
-            "/api/status",
-            json!({ "instances": [{ "name": "sonarr", "type": "sonarr" }] }),
-        )
-        .await;
-        Mock::given(method("POST"))
-            .and(path("/settings/instances"))
-            .and(wiremock::matchers::body_string_contains(
-                "cutoff_enabled=on",
-            ))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let mut houndarr = companion("houndarr", AppType::Houndarr);
-        houndarr.spec.houndarr_sync = serde_json::from_value(json!({
-            "enabled": true,
-            "adminCredentialsSecret": "houndarr-admin",
-            "searchDefaults": { "missingEnabled": false },
-        }))
-        .expect("spec");
-        let client = crate::testutils::build_mock_client(&server.uri()).await;
-
-        sync_houndarr_apps(&client, &houndarr, "media", Some(&server.uri()))
-            .await
-            .expect("Lidarr is not a Houndarr kind, so its Secret does not count");
-    }
-}
+#[path = "cross_app_tests.rs"]
+mod tests;

@@ -120,13 +120,18 @@ impl Respond for ListPut {
 }
 
 /// `GET /api/configuration/<kind>`: the instances and the failed-import strikes.
+/// A fault status answers with that status instead, and stores nothing.
 struct ArrGet {
     kind: &'static str,
     instances: Value,
     strikes: Shared,
+    fault: Option<u16>,
 }
 impl Respond for ArrGet {
     fn respond(&self, _: &Request) -> ResponseTemplate {
+        if let Some(status) = self.fault {
+            return ResponseTemplate::new(status).set_body_json(json!({"message": "x"}));
+        }
         let strikes = self.strikes.lock().expect("lock")[self.kind].clone();
         let strikes = if strikes.is_null() {
             json!(-1)
@@ -168,6 +173,8 @@ pub(super) struct Fake {
     /// The status of every rule write. 200 means success.
     pub(super) rule_status: u16,
     pub(super) ignore_puts: bool,
+    /// The (kind, status) pair that makes one Arr config read fail.
+    pub(super) arr_status: Option<(&'static str, u16)>,
 }
 
 impl Fake {
@@ -196,6 +203,7 @@ impl Fake {
             put_status: None,
             rule_status: 200,
             ignore_puts: false,
+            arr_status: None,
         }
     }
 
@@ -266,12 +274,14 @@ impl Fake {
                 json!([])
             };
             let url = format!("/api/configuration/{kind}");
+            let fault = self.arr_status.filter(|(k, _)| *k == kind).map(|(_, s)| s);
             Mock::given(method("GET"))
                 .and(path(url.clone()))
                 .respond_with(ArrGet {
                     kind,
                     instances,
                     strikes: self.strikes.clone(),
+                    fault,
                 })
                 .mount(server)
                 .await;

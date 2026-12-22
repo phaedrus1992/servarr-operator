@@ -1,0 +1,11 @@
+# chart-testing configuration
+# https://github.com/helm/chart-testing/blob/main/doc/ct_lint.md
+
+# Chart directories to lint
+chart-dirs:
+  - charts
+
+# Validate Chart.yaml against its schema
+validate-chart-schema: true
+validate-maintainers: false
+validate-yaml: true

@@ -123,7 +123,7 @@ impl SeerrClient {
             .await
             .map_err(|e| ApiError::Transport {
                 kind: transport_kind(&e),
-                detail: e.to_string(),
+                detail: e.without_url().to_string(),
             })?;
         if resp.status().is_success() {
             Ok(())
