@@ -217,7 +217,7 @@ impl TransmissionClient {
                 .timeout(Duration::from_secs(30))
                 .connect_timeout(Duration::from_secs(10))
                 .build()
-                .map_err(ApiError::Request)?,
+                .map_err(ApiError::from)?,
             rpc_url,
             session_id: Arc::new(RwLock::new(None)),
         })
@@ -326,7 +326,7 @@ impl TransmissionClient {
         if let Some(ref sid) = *self.session_id.read().await {
             req = req.header(SESSION_HEADER, sid.as_str());
         }
-        req.send().await.map_err(ApiError::Request)
+        req.send().await.map_err(ApiError::from)
     }
 }
 

@@ -306,15 +306,7 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
 fn option_value(option: &ElementRef<'_>) -> Option<String> {
     match option.attr("value") {
         Some(value) => Some(value.to_string()),
-        None => {
-            let text = option.text().collect::<String>();
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
+        None => Some(option.text().collect::<String>().trim().to_string()),
     }
 }
 
