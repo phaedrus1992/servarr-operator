@@ -98,13 +98,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
-- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. The staging copy of `settings.json` gets the mode of `settings.json` (0644), and the cleanup trap removes it on every exit path. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. The staging copy of `settings.json` gets the mode of `settings.json`, and the cleanup trap removes it on every exit path. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
 - Sign every published image with cosign keyless signing, and attach an SBOM and a build provenance attestation to it. A verify step fails the release when the signature does not check out. Two Trivy scans watch the image: a pull request builds it and fails on a fixable HIGH or CRITICAL CVE, and a weekly workflow scans the published image. See `docs/image-verification.md` to verify an image yourself (#955).
 
 ### Fixed
 
 - Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` or `requests.memory` uses one of these units and the limit is below the request. An update that leaves the spec of a deleting object unchanged is not validated (#1002).
+- Remove the request URL from every API client transport error. A Tautulli or SABnzbd URL holds credentials, which could reach the logs and the status conditions (#1031).
 - Keep the request error message from Sonarr, Radarr, Lidarr, Prowlarr, and Seerr calls, without the URL (#1008).
 - Skip an app with no `metadata.uid` in the Houndarr sync, and report it (#1009).
 - Name the `.` and `..` segment rule in the `allowedPaths` error (#1012).
