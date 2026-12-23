@@ -56,21 +56,35 @@ const REASON_ORDER: [&str; 6] = [
     "ServiceUnavailable",
 ];
 
-/// One failure of each reason, with the messages of one reason joined.
+/// The combined failure carries the top reason, and the message lists every
+/// failure grouped by reason in [`REASON_ORDER`], so a lower-priority failure
+/// is not hidden behind the top reason.
 pub(super) fn combine(failures: Vec<Failure>) -> Failure {
     let reason = REASON_ORDER
         .iter()
         .find(|r| failures.iter().any(|f| f.reason == **r))
         .copied()
         .unwrap_or("ReadFailed");
-    let messages: Vec<&str> = failures
-        .iter()
-        .filter(|f| f.reason == reason)
-        .map(|f| f.message.as_str())
-        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    for r in REASON_ORDER {
+        let msgs: Vec<&str> = failures
+            .iter()
+            .filter(|f| f.reason == r)
+            .map(|f| f.message.as_str())
+            .collect();
+        if !msgs.is_empty() {
+            parts.push(format!("{}: {}", r, msgs.join(", ")));
+        }
+    }
+    // A reason outside the order still gets reported, after the ordered ones.
+    for f in &failures {
+        if !REASON_ORDER.contains(&f.reason) {
+            parts.push(format!("{}: {}", f.reason, f.message));
+        }
+    }
     Failure {
         reason,
-        message: messages.join("; "),
+        message: parts.join("; "),
     }
 }
 
@@ -333,7 +347,22 @@ mod tests {
         assert_eq!(combined.reason, "ReadFailed");
         assert_eq!(
             combined.message,
-            "queueCleaner: read failed; downloadCleaner: read failed"
+            "ReadFailed: queueCleaner: read failed, downloadCleaner: read failed"
+        );
+    }
+
+    #[test]
+    fn a_lower_priority_reason_is_reported_after_the_top_reason() {
+        // A ConfigurationRequired failure must not hide a ReadFailed failure
+        // behind it: the message lists both, grouped by reason.
+        let combined = combine(vec![
+            failure("ReadFailed", "queueCleaner: read failed"),
+            failure("ConfigurationRequired", "downloadCleaner: unmatched ref"),
+        ]);
+        assert_eq!(combined.reason, "ConfigurationRequired");
+        assert_eq!(
+            combined.message,
+            "ConfigurationRequired: downloadCleaner: unmatched ref; ReadFailed: queueCleaner: read failed"
         );
     }
 }
