@@ -80,6 +80,15 @@ impl SyncContext<'_> {
             }
         };
         for app in self.discovered.iter().filter(|a| a.app_type == app_type) {
+            // The registration map is keyed on the uid.
+            if app.uid.is_empty() {
+                warn!(app = %app.name, kind, "app has no metadata.uid; skipping it in Houndarr");
+                self.failed.push(format!(
+                    "{kind} {}: no metadata.uid, so it was skipped",
+                    app.name
+                ));
+                continue;
+            }
             self.manage_app(app, kind, &instances).await;
         }
     }

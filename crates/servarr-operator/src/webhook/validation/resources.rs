@@ -113,15 +113,21 @@ fn parse_memory(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
+    // A binary suffix comes before the decimal suffix that it ends with.
     for (suffix, multiplier) in [
+        ("Ei", 1u64 << 60),
+        ("Pi", 1u64 << 50),
         ("Ti", 1024u64 * 1024 * 1024 * 1024),
         ("Gi", 1024 * 1024 * 1024),
         ("Mi", 1024 * 1024),
         ("Ki", 1024),
+        ("E", 1000 * 1000 * 1000 * 1000 * 1000 * 1000),
+        ("P", 1000 * 1000 * 1000 * 1000 * 1000),
         ("T", 1000 * 1000 * 1000 * 1000),
         ("G", 1000 * 1000 * 1000),
         ("M", 1000 * 1000),
         ("K", 1000),
+        ("k", 1000),
     ] {
         if let Some(num) = s.strip_suffix(suffix) {
             return num

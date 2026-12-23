@@ -29,6 +29,20 @@ pub(super) async fn validate_spec(
     namespace: &str,
     client: &Client,
 ) -> Result<(), String> {
+    // A rule that a stored object breaks must not block the removal of its finalizer.
+    // Only an unchanged spec passes, so a delete cannot smuggle in a refused one.
+    if object
+        .pointer("/metadata/deletionTimestamp")
+        .is_some_and(serde_json::Value::is_string)
+        && old_object.is_some_and(|old| old.get("spec") == object.get("spec"))
+    {
+        debug!(
+            operation,
+            namespace, "object is being deleted; spec is unchanged"
+        );
+        return Ok(());
+    }
+
     let spec = object
         .get("spec")
         .ok_or_else(|| "missing spec field".to_string())?;
