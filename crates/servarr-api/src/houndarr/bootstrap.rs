@@ -209,17 +209,17 @@ impl HoundarrBootstrap {
 
         let status = response.status();
         if status.is_redirection() {
-            // Check that both cookies are present
             let set_cookie: Vec<&str> = response
                 .headers()
                 .get_all(reqwest::header::SET_COOKIE)
                 .iter()
                 .filter_map(|v| v.to_str().ok())
                 .collect();
-            let has_session = set_cookie
-                .iter()
-                .any(|h| h.starts_with("houndarr_session="));
-            let has_csrf = set_cookie.iter().any(|h| h.starts_with("houndarr_csrf="));
+            // A clearing `Set-Cookie` has an empty value, which is no session.
+            let has_session =
+                super::extract_cookie_value(&set_cookie, super::SESSION_COOKIE_NAME).is_some();
+            let has_csrf =
+                super::extract_cookie_value(&set_cookie, super::CSRF_COOKIE_NAME).is_some();
             if has_session && has_csrf {
                 return Ok(HoundarrLoginOutcome::Success);
             }

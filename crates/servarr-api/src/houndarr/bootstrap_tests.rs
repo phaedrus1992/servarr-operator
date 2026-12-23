@@ -188,6 +188,30 @@ async fn login_fails_when_session_cookie_is_missing() {
 }
 
 #[tokio::test]
+async fn login_fails_when_session_cookie_is_cleared() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(303)
+                .insert_header("Location", "/")
+                .append_header("Set-Cookie", "houndarr_session=; Path=/; Max-Age=0")
+                .append_header("Set-Cookie", "houndarr_csrf=csrf-token; Path=/"),
+        )
+        .mount(&server)
+        .await;
+
+    let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
+    let err = bootstrap.login("admin", "password123").await.unwrap_err();
+    match err {
+        ApiError::OperationFailed { message } => {
+            assert!(message.contains("session or CSRF cookie"), "got: {message}");
+        }
+        other => panic!("expected OperationFailed, got: {other}"),
+    }
+}
+
+#[tokio::test]
 async fn login_detects_invalid_credentials() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
