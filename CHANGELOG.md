@@ -98,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
-- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. The staging copy of `settings.json` gets the mode of `settings.json`, and the cleanup trap removes it on every exit path. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
 - Sign every published image with cosign keyless signing, and attach an SBOM and a build provenance attestation to it. A verify step fails the release when the signature does not check out. Two Trivy scans watch the image: a pull request builds it and fails on a fixable HIGH or CRITICAL CVE, and a weekly workflow scans the published image. See `docs/image-verification.md` to verify an image yourself (#955).
 

@@ -60,9 +60,8 @@ SETTINGS_FILE="/config/settings.json"
 OVERRIDE_FILE="/scripts/settings-override.json"
 AUTH_FILE=""
 TMP=""
-DEST_TMP=""
 cleanup() {{
-  rm -f "$AUTH_FILE" "$TMP" "$DEST_TMP"
+  rm -f "$AUTH_FILE" "$TMP"
 }}
 trap cleanup EXIT
 
