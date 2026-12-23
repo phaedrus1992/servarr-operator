@@ -16,6 +16,8 @@ proptest! {
 
         prop_assert_eq!(forward.reason, first);
         prop_assert_eq!(backward.reason, first);
-        prop_assert!(!forward.message.is_empty());
+        for i in &picks {
+            prop_assert!(forward.message.contains(&format!("m{i}")), "m{i}");
+        }
     }
 }

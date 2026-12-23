@@ -56,16 +56,15 @@ const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr"];
 /// Check whether a `Location` header points to the given path.
 ///
 /// The Location can be a relative path (`/login`) or an absolute URL
-/// (`http://host/login`). This function parses the path component and
-/// compares it exactly, so a query string or a path that merely contains
-/// the target as a substring does not match.
+/// (`http://host/login`). Only the path component is compared, without the
+/// query or fragment. A path that merely contains the target does not match.
 fn location_is_path(location: &str, path: &str) -> bool {
     // Try to parse as an absolute URL first.
     if let Ok(url) = url::Url::parse(location) {
         return url.path() == path;
     }
-    // Fall back to a relative path: compare the string directly.
-    location == path
+    // A relative value: cut the query and fragment off.
+    location.split(['?', '#']).next() == Some(path)
 }
 
 /// Client for Houndarr's session/CSRF-authenticated instance-registration UI.
@@ -138,7 +137,8 @@ fn extract_cookie_value(set_cookie_headers: &[&str], name: &str) -> Option<Strin
         if n.trim() == name {
             // A clearing `Set-Cookie` has an empty value, which is no session.
             let value = rest.split(';').next().unwrap_or("");
-            (!value.is_empty()).then(|| value.to_string())
+            // Python servers send an empty value as two quote characters.
+            (!value.trim_matches('"').is_empty()).then(|| value.to_string())
         } else {
             None
         }
@@ -162,14 +162,14 @@ impl HoundarrClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let resp = client
             .post(format!("{base_url}/login"))
             .form(&[("username", username), ("password", password)])
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -286,7 +286,7 @@ impl HoundarrClient {
             .header(reqwest::header::COOKIE, &self.cookie_header)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -349,7 +349,7 @@ impl HoundarrClient {
             .header(reqwest::header::COOKIE, &self.cookie_header)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -403,7 +403,7 @@ impl HoundarrClient {
             .form(&form.update_body(desired))
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -509,7 +509,7 @@ impl CrossAppSync for HoundarrClient {
             .form(&self.create_form(kind, instance))
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -1326,5 +1326,23 @@ mod tests {
             }
             other => panic!("expected OperationFailed, got: {other}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod location_and_cookie_tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_location_ignores_the_query_and_fragment() {
+        assert!(location_is_path("/login?next=/x", "/login"));
+        assert!(location_is_path("/login#top", "/login"));
+        assert!(!location_is_path("/a?next=/login", "/login"));
+    }
+
+    #[test]
+    fn a_quoted_empty_cookie_is_no_session() {
+        let headers = [r#"houndarr_session=""; Max-Age=0"#];
+        assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
     }
 }

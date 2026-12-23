@@ -366,3 +366,30 @@ fn gateway_hosts_tcp_route_non_empty_hosts_rejected() {
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("TCP"));
 }
+
+#[test]
+fn a_negative_or_non_finite_cpu_is_a_validation_error() {
+    for value in ["-1", "-100m", "NaN", "inf"] {
+        assert!(is_negative_or_non_finite(value), "{value}");
+    }
+    for value in ["", "0", "500m", "1.5", "100u"] {
+        assert!(!is_negative_or_non_finite(value), "{value}");
+    }
+}
+
+#[test]
+fn parse_memory_overflow_is_none() {
+    assert_eq!(parse_memory("18446744073709551615Ki"), None);
+}
+
+proptest::proptest! {
+    #[test]
+    fn parse_cpu_never_panics(value in ".*") {
+        let _ = parse_cpu(&value);
+    }
+
+    #[test]
+    fn parse_cpu_reads_millicores(n in 0u64..=1_000_000) {
+        proptest::prop_assert_eq!(parse_cpu(&format!("{n}m")), Some(n));
+    }
+}

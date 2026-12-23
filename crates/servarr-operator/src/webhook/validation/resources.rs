@@ -32,6 +32,16 @@ pub(super) fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<Strin
 
 pub(super) fn validate_resource_bounds(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     if let Some(ref res) = spec.resources {
+        // A value that does not parse skips the comparison below, so a
+        // negative or non-finite CPU quantity needs its own error.
+        for (field, value) in [("limits", &res.limits.cpu), ("requests", &res.requests.cpu)] {
+            if is_negative_or_non_finite(value) {
+                errors.push(format!(
+                    "resources.{field}.cpu ({value}) is not a valid CPU quantity; \
+                     use a value such as \"500m\" or \"1\""
+                ));
+            }
+        }
         if let (Some(limit_val), Some(req_val)) =
             (parse_cpu(&res.limits.cpu), parse_cpu(&res.requests.cpu))
             && limit_val < req_val
@@ -78,6 +88,11 @@ pub(super) fn validate_gateway_hosts(spec: &ServarrAppSpec, errors: &mut Vec<Str
     }
 }
 
+fn is_negative_or_non_finite(cpu: &str) -> bool {
+    let number = cpu.strip_suffix('m').unwrap_or(cpu);
+    number.starts_with('-') || number.parse::<f64>().is_ok_and(|v| !v.is_finite())
+}
+
 /// Parse CPU quantity to millicores for comparison.
 fn parse_cpu(s: &str) -> Option<u64> {
     if s.is_empty() {
@@ -109,7 +124,10 @@ fn parse_memory(s: &str) -> Option<u64> {
         ("K", 1000),
     ] {
         if let Some(num) = s.strip_suffix(suffix) {
-            return num.parse::<u64>().ok().map(|v| v * multiplier);
+            return num
+                .parse::<u64>()
+                .ok()
+                .and_then(|v| v.checked_mul(multiplier));
         }
     }
     s.parse().ok()

@@ -937,7 +937,7 @@ The table in [Houndarr first-run setup](configuration.md#houndarr-first-run-setu
 
 ### Fix
 
-1. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: set `adminCredentials` to a Secret that has the `username` and `password` keys.
+1. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: set `adminCredentials` to a Secret that has the `username` and `password` keys. For `AdminCredentialsSecretUnreadable`, check the RBAC rules of the operator and the health of the API server.
 2. `BootstrapCredentialsInvalid`: the user name must have 3 to 32 characters, and the password must have at least 8 characters.
 3. `BootstrapRecoveryRequired` or `BootstrapCredentialsRejected`: Houndarr has an account that the operator did not make. Verify the credentials, or reset the account in the Houndarr UI.
    Before the first login works, only the operator can reach the Service.

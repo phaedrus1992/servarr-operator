@@ -306,15 +306,7 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
 fn option_value(option: &ElementRef<'_>) -> Option<String> {
     match option.attr("value") {
         Some(value) => Some(value.to_string()),
-        None => {
-            let text = option.text().collect::<String>();
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
+        None => Some(option.text().collect::<String>().trim().to_string()),
     }
 }
 
@@ -535,5 +527,18 @@ mod tests {
             let expected = SearchModeFlags { missing, cutoff, upgrade };
             proptest::prop_assert_eq!(form.modes(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod option_value_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_option_without_a_value_submits_an_empty_string() {
+        let html = scraper::Html::parse_fragment("<select><option></option></select>");
+        let selector = scraper::Selector::parse("option").expect("selector");
+        let option = html.select(&selector).next().expect("option");
+        assert_eq!(option_value(&option).as_deref(), Some(""));
     }
 }
