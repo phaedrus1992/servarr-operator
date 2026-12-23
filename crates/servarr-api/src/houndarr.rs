@@ -53,6 +53,21 @@ const SESSION_COOKIE_NAME: &str = "houndarr_session";
 const CSRF_COOKIE_NAME: &str = "houndarr_csrf";
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr"];
 
+/// Check whether a `Location` header points to the given path.
+///
+/// The Location can be a relative path (`/login`) or an absolute URL
+/// (`http://host/login`). This function parses the path component and
+/// compares it exactly, so a query string or a path that merely contains
+/// the target as a substring does not match.
+fn location_is_path(location: &str, path: &str) -> bool {
+    // Try to parse as an absolute URL first.
+    if let Ok(url) = url::Url::parse(location) {
+        return url.path() == path;
+    }
+    // Fall back to a relative path: compare the string directly.
+    location == path
+}
+
 /// Client for Houndarr's session/CSRF-authenticated instance-registration UI.
 #[derive(Clone)]
 pub struct HoundarrClient {
@@ -399,7 +414,7 @@ impl HoundarrClient {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location.contains("/login"));
+                .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
                 return Err(ApiError::OperationFailed {
                     message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
@@ -506,7 +521,7 @@ impl CrossAppSync for HoundarrClient {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location.contains("/login"));
+                .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
                 return Err(ApiError::OperationFailed {
                     message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
