@@ -25,7 +25,7 @@ pub(crate) fn sdk_client() -> reqwest012::Client {
 /// The class of a request that got no usable answer. The text is safe to log.
 pub(crate) fn transport_kind(error: &reqwest012::Error) -> &'static str {
     if error.is_redirect() {
-        "redirect refused"
+        crate::client::REDIRECT_REFUSED
     } else if error.is_timeout() {
         "request timed out"
     } else if error.is_connect() {

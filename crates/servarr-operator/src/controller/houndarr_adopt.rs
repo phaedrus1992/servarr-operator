@@ -181,7 +181,8 @@ impl SyncContext<'_> {
         instance: &RegisteredInstance,
     ) {
         // A pending UID marks a registration of the operator that lost its mapping.
-        if !self.adopt && !self.map.pending.contains(&app.uid) {
+        let lost = self.map.pending.contains(&app.uid) && !self.map.refused.contains(&app.uid);
+        if !self.adopt && !lost {
             self.unmanaged.push(app.name.clone());
             return;
         }
@@ -226,13 +227,13 @@ impl SyncContext<'_> {
             return;
         }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
-            let rejected = is_rejection(&e);
+            let refused = is_rejection(&e);
             record_failure(&mut self.failed, "register", &app.name, Some(e));
-            if rejected {
-                self.forget_pending(app, kind).await;
-            }
+            self.mark_refused(app, kind, refused).await;
             return;
         }
+        // A lost read-back after this point must still adopt the new instance.
+        self.mark_refused(app, kind, false).await;
         let instance_id = match self.find_instance_id(kind, &app.name).await {
             Ok(Some(id)) => id,
             Ok(None) => {
@@ -252,11 +253,16 @@ impl SyncContext<'_> {
         }
     }
 
-    /// Drop the pending marker of a registration that Houndarr refused, so a
-    /// same-name instance that a user creates later is not adopted (#1017).
-    async fn forget_pending(&mut self, app: &DiscoveredApp, kind: &str) {
-        self.map.pending.remove(&app.uid);
-        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
+    /// Record whether Houndarr refused the last registration, so a same-name
+    /// instance that a user creates later is not adopted (#1017). The map is
+    /// written only when the answer changes.
+    async fn mark_refused(&mut self, app: &DiscoveredApp, kind: &str, refused: bool) {
+        let changed = if refused {
+            self.map.refused.insert(app.uid.clone())
+        } else {
+            self.map.refused.remove(&app.uid)
+        };
+        if changed && let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
     }
@@ -284,6 +290,7 @@ impl SyncContext<'_> {
     /// Record one UID to instance ID in the mapping and write it out (#924).
     async fn record(&mut self, uid: String, instance_id: i64) -> Result<(), String> {
         self.map.pending.remove(&uid);
+        self.map.refused.remove(&uid);
         self.map.entries.insert(uid, instance_id);
         write_map(self.kube, self.app, &self.map).await
     }

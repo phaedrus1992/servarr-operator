@@ -150,11 +150,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             }
             Self::InvalidApiKey | Self::InvalidUrl(_) => RetryOutlook::NeedsManualFix,
             // A refused redirect fails the same way on every retry (#1039).
-            Self::Request(e) if e.is_redirect() => RetryOutlook::NeedsManualFix,
-            Self::Transport {
-                kind: "redirect refused",
-                ..
-            } => RetryOutlook::NeedsManualFix,
+            error if error.is_redirect_refused() => RetryOutlook::NeedsManualFix,
             // `Request` and `Transport` (DNS, connect, timeout, decode) and `OperationFailed` (the
             // downstream app rejected the operation with a free-text message we can't reliably
             // classify further) are left as may-self-resolve, matching the prior undifferentiated

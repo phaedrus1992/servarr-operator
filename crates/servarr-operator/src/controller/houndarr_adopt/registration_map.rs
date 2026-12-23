@@ -28,6 +28,10 @@ pub(super) struct RegistrationMap {
     /// The UIDs that the operator started to register and did not yet map.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) pending: BTreeSet<String>,
+    /// The pending UIDs whose last registration Houndarr refused (#1017). It is a separate set,
+    /// so that a repeated refusal does not change the ConfigMap, which the controller watches.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) refused: BTreeSet<String>,
 }
 
 /// The ConfigMap name of this app's registration mapping.

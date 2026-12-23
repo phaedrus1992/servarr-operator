@@ -47,7 +47,19 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
+/// The `Transport` kind of a redirect that the client did not follow.
+pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
+
 impl ApiError {
+    /// Tell if the client refused to follow a redirect. A retry gets the same answer.
+    pub fn is_redirect_refused(&self) -> bool {
+        match self {
+            Self::Request(e) => e.is_redirect(),
+            Self::Transport { kind, .. } => *kind == REDIRECT_REFUSED,
+            _ => false,
+        }
+    }
+
     /// Returns a log-safe summary that excludes response body content.
     ///
     /// Use for credential-bearing API calls where the response body from the
@@ -69,7 +81,7 @@ impl ApiError {
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
                 if e.is_redirect() {
-                    "redirect refused"
+                    REDIRECT_REFUSED
                 } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {

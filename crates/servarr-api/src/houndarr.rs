@@ -233,7 +233,15 @@ impl HoundarrClient {
 
     /// Read the new instance back, so a success status is not the only proof.
     async fn confirm_registered(&self, kind: &str, name: &str) -> Result<(), ApiError> {
-        if self.list_registered(kind).await?.iter().any(|n| n == name) {
+        // The create form is already sent, so a failed read proves nothing about it (#1017).
+        let names = self
+            .list_registered(kind)
+            .await
+            .map_err(|e| ApiError::Transport {
+                kind: "the registration read-back failed",
+                detail: e.log_summary(),
+            })?;
+        if names.iter().any(|n| n == name) {
             Ok(())
         } else {
             tracing::warn!(
@@ -488,12 +496,10 @@ impl CrossAppSync for HoundarrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
-    /// supports. See [`ApiError`] for other failure modes.
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no
-    /// instance, and [`ApiError::ApiResponse`] for a failure status.
+    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr supports,
+    /// [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no instance,
+    /// [`ApiError::ApiResponse`] for a failure status of the create form, and
+    /// [`ApiError::Transport`] when the read-back fails. See [`ApiError`] for other modes.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         // The CSRF token MUST go in the X-CSRF-Token header, not a `csrf_token` form
@@ -938,6 +944,34 @@ mod tests {
             }
             other => panic!("expected Rejected, got: {other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_back_is_not_a_refusal() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances"))
+            .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let instance = RegisteredArrInstance {
+            name: "Sonarr1".to_string(),
+            base_url: "http://sonarr:8989".to_string(),
+            api_key: "key".to_string(),
+        };
+
+        let err = client.register("sonarr", &instance).await.unwrap_err();
+
+        assert!(matches!(err, ApiError::Transport { .. }), "{err:?}");
     }
 
     #[tokio::test]

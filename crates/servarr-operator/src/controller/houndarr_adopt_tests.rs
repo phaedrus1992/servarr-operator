@@ -917,7 +917,7 @@ async fn a_rejected_registration_clears_the_pending_marker() {
         let saved = saved_maps_after_a_register_answer(status).await;
 
         let last = saved.last().expect("a write");
-        assert!(!last.contains("uid-sonarr-1"), "{status}: {saved:?}");
+        assert!(last.contains("refused"), "{status}: {saved:?}");
     }
 }
 
@@ -928,5 +928,63 @@ async fn an_ambiguous_registration_failure_keeps_the_pending_marker() {
 
         let last = saved.last().expect("a write");
         assert!(last.contains("uid-sonarr-1"), "{status}: {saved:?}");
+        assert!(!last.contains("refused"), "{status}: {saved:?}");
     }
+}
+
+/// A map that records a refused registration of `uid-sonarr-1`.
+async fn mount_refused_map(server: &MockServer) {
+    mount_configmap_list(
+        server,
+        configmap_list(json!({ "pending": ["uid-sonarr-1"], "refused": ["uid-sonarr-1"] })),
+    )
+    .await;
+    mount_configmap_patch_ok(server).await;
+}
+
+#[tokio::test]
+async fn a_repeated_refusal_does_not_change_the_map() {
+    let server = MockServer::start().await;
+    mount_refused_map(&server).await;
+    mount_status(&server, json!([])).await;
+    Mock::given(method("POST"))
+        .and(path("/settings/instances"))
+        .respond_with(ResponseTemplate::new(422))
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect_err("the registration fails");
+
+    for body in saved_maps(&server).await {
+        assert!(
+            body.contains("pending") && body.contains("refused"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_app_does_not_adopt_a_later_instance_of_its_name() {
+    let server = MockServer::start().await;
+    mount_refused_map(&server).await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr" }]),
+    )
+    .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    assert!(posted_paths(&server).await.is_empty());
+    assert!(saved_maps(&server).await.is_empty());
 }
