@@ -277,7 +277,7 @@ jobs:
         #
         # --target-dir keeps the instrumented build in a reusable directory. cargo-hawk
         # otherwise builds into a temporary directory that is discarded when the run ends,
-        # so nothing survives for the cache step above to save. (#728)
+        # so a cache would have nothing to save. (#728)
         #
         # unnecessary_public is -D: the backlog is clear, so any new finding is a real
         # regression and must block. unnecessary_restricted_visibility stays -W because one
