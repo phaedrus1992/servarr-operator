@@ -70,6 +70,9 @@ jobs:
           python3 -m pip install --quiet 'pyyaml==6.0.3'
           python3 -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))"
 
+      - name: Check the fork workflow matches this one
+        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
+
   helm-lint:
     runs-on: ubuntu-latest
     steps:
