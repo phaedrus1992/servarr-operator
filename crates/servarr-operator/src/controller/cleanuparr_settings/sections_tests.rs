@@ -21,3 +21,14 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_lone_conflict_check_failure_keeps_its_reason() {
+    let combined = combine(vec![failure(
+        "ConflictCheckFailed",
+        "no cronjob access".to_string(),
+    )]);
+
+    assert_eq!(combined.reason, "ConflictCheckFailed");
+    assert!(combined.message.contains("no cronjob access"));
+}
