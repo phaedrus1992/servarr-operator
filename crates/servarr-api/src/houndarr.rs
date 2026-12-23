@@ -336,7 +336,7 @@ impl HoundarrClient {
     /// # Errors
     ///
     /// Returns [`ApiError::ApiResponse`] for a non-success status (404 when
-    /// the instance is gone), and [`ApiError::OperationFailed`] when the page
+    /// the instance is gone), and [`ApiError::UnexpectedPage`] when the page
     /// is not the expected edit form. See [`crate::edit_form`] for the
     /// validation rules.
     pub async fn get_instance_form(&self, instance_id: i64) -> Result<InstanceForm, ApiError> {
@@ -375,8 +375,9 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] when the session expired, the
-    /// page is not the expected edit form, or the readback disagrees. See
+    /// Returns [`ApiError::OperationFailed`] when the session expired or the
+    /// readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
+    /// not the expected edit form. See
     /// [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(
         &self,
@@ -1338,6 +1339,32 @@ mod location_and_cookie_tests {
         assert!(location_is_path("/login?next=/x", "/login"));
         assert!(location_is_path("/login#top", "/login"));
         assert!(!location_is_path("/a?next=/login", "/login"));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_location_matches_on_its_path_only(
+            path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+            tail in "([?#][a-z=/]{0,12})?",
+        ) {
+            let relative = format!("{path}{tail}");
+            proptest::prop_assert!(location_is_path(&relative, &path));
+            let absolute = format!("http://houndarr:8877{path}{tail}");
+            proptest::prop_assert!(location_is_path(&absolute, &path));
+            let longer = format!("{path}x{tail}");
+            proptest::prop_assert!(!location_is_path(&longer, &path));
+        }
+
+        #[test]
+        fn a_cookie_is_a_session_only_with_a_value_inside_the_quotes(
+            value in "[a-zA-Z0-9._~-]{0,20}",
+            quoted: bool,
+        ) {
+            let sent = if quoted { format!("\"{value}\"") } else { value.clone() };
+            let header = format!("houndarr_session={sent}; Path=/");
+            let extracted = extract_cookie_value(&[header.as_str()], "houndarr_session");
+            proptest::prop_assert_eq!(extracted, (!value.is_empty()).then_some(sent));
+        }
     }
 
     #[test]

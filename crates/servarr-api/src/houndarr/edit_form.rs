@@ -131,7 +131,7 @@ impl InstanceForm {
 /// Returns [`ApiError::UnexpectedPage`] when the page holds no edit form,
 /// the form posts to an unexpected URL, the hidden `instance_id` disagrees,
 /// a control name repeats, or a required control is missing. The message
-/// names the control or URL, never a form value.
+/// names a missing required control, and it never holds page content.
 pub fn parse_edit_form(html: &str, expected_id: i64) -> Result<InstanceForm, ApiError> {
     let document = Html::parse_document(html);
     let form = edit_form(&document, expected_id)?;
