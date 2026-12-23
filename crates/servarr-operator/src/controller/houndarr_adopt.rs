@@ -96,9 +96,18 @@ impl SyncContext<'_> {
         if let Some(instance_id) = self.map.entries.get(&app.uid).copied() {
             // A deleted instance, or a reset Houndarr database, leaves a stale entry. A
             // rename keeps the ID while no other instance holds the app name.
-            let live = instances
-                .iter()
-                .any(|i| i.id == instance_id && (i.name == app.name || existing.is_none()));
+            let mapped = instances.iter().find(|i| i.id == instance_id);
+            let live = match mapped {
+                Some(i) if i.name == app.name => true,
+                // The mapped instance exists under a new name, or the database was
+                // reset and another instance took the ID. The instance list cannot
+                // tell a rename from a reset, so re-read the form to confirm the
+                // instance is still this app before trusting the ID.
+                Some(_) if existing.is_none() => {
+                    self.mapped_instance_is_app(app, kind, instance_id).await
+                }
+                _ => false,
+            };
             if live {
                 self.update_modes(app, instance_id).await;
                 return;
@@ -108,6 +117,29 @@ impl SyncContext<'_> {
         match existing {
             Some(instance) => self.adopt_name_only(app, kind, instance).await,
             None => self.register_and_record(app, kind).await,
+        }
+    }
+
+    /// Confirm the instance at `instance_id` is still `app` by re-reading its
+    /// edit form. A Houndarr database reset can hand the mapped ID to a
+    /// different instance, and the instance list cannot tell that from a rename.
+    async fn mapped_instance_is_app(
+        &mut self,
+        app: &DiscoveredApp,
+        kind: &str,
+        instance_id: i64,
+    ) -> bool {
+        match self.houndarr.get_instance_form(instance_id).await {
+            Ok(form) => identity_matches(&form, app, kind),
+            Err(e) => {
+                record_failure(
+                    &mut self.failed,
+                    "read the edit form of",
+                    &app.name,
+                    Some(e),
+                );
+                false
+            }
         }
     }
 
