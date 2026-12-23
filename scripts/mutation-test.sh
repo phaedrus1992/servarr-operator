@@ -29,7 +29,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
 
 usage() {
-  sed -n '3,/^# ---/p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,/^# ---/{/^# ---/!p;}' "$0" | sed 's/^# \{0,1\}//'
 }
 
 output_dir=""
@@ -53,7 +53,7 @@ while [[ $# -gt 0 ]]; do
     fi
     # Resolve to an absolute path, because the script cd's to the repo root
     # before running cargo-mutants.
-    output_dir="$(cd "$output_dir" 2>/dev/null && pwd)" || output_dir="$PWD/$output_dir"
+    [[ "$output_dir" == /* ]] || output_dir="$PWD/$output_dir"
     shift 2
     ;;
   --output=*)
@@ -64,7 +64,7 @@ while [[ $# -gt 0 ]]; do
     fi
     # Resolve to an absolute path, because the script cd's to the repo root
     # before running cargo-mutants.
-    output_dir="$(cd "$output_dir" 2>/dev/null && pwd)" || output_dir="$PWD/$output_dir"
+    [[ "$output_dir" == /* ]] || output_dir="$PWD/$output_dir"
     shift
     ;;
   *)
