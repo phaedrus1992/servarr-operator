@@ -88,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Stop the generic, Bazarr, and Maintainerr clients from following redirects, so an API key cannot reach another host (#1022).
+
 - Limit the Cleanuparr first-run routes to the operator pods with a NetworkPolicy until the first login works, as the `AdminAccountVerified` condition records. The first-run routes need no login, so any pod that can reach the Service could create the first account before the operator does. The chart sets the `OPERATOR_NAMESPACE` env var that the NetworkPolicy needs. A cluster that does not enforce NetworkPolicy leaves the routes open (#973).
 
 - Limit the Houndarr first-run setup routes to the operator pods with the same NetworkPolicy while `BootstrapReady` is not `True` (#786).
@@ -102,6 +104,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` in one of these units is below `requests.memory` (#1002).
+- Keep the request error message from Sonarr, Radarr, Lidarr, Prowlarr, and Seerr calls, without the URL (#1008).
+- Skip an app with no `metadata.uid` in the Houndarr sync, and report it (#1009).
+- Name the `.` and `..` segment rule in the `allowedPaths` error (#1012).
 - Keys in `appConfig.transmission.settings` now replace only the operator default with the same name. Before, a `transmission` block dropped all the defaults. An app with its own `settings` now also gets the other defaults at each start (#888).
 - The values in `appConfig.transmission.settings` now have effect. The Transmission image replaced some of them at each pod start. Check your `rpc-whitelist` and `rpc-host-whitelist-enabled` values before you upgrade, because they can now refuse the operator and your other apps (#917).
 - `appConfig.transmission.peerPort` now sets the peer port of the daemon. Before, it changed only the Kubernetes ports.
