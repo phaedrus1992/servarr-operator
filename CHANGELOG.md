@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 3.28.0 supports Transmission as a download client for job cleanup, and fixes the qBittorrent seeding-time unit comparison
 - **SABnzbd**: `5.1.1` -> `5.1.3`
 - **Prowlarr**: `2.5.2` -> `3.0.2`
+  - 3.0.0 is a major release: bumps .NET to 10 and nodejs to 24, removes special handling of reflinks for BTRFS and ZFS, adds reflink support for ZFS, and bumps the minimum Postgres version to 15 for FluentMigrator
   - 2.7.0 makes wildcard IP addresses work in Allowed Hosts, adds a `base64decode` filter to cardigann definitions, and bumps the indexer definition to v12
   - 2.6.0 fixes HTTP Basic auth credentials with non-ASCII characters, and fixes a null-reference crash when download-client requests omit categories
 - **Seerr**: `v3.4.1` -> `v3.5.2`
@@ -44,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Masterkey handling is hardened: a damaged `houndarr.masterkey` stops startup with exit code 1 and is never replaced
 - **Plex**: `1.43.3` -> `1.43.5`
 - **Radarr**: `6.3.0` -> `7.0.3`
+  - 7.0.0 is a major release: bumps .NET to 10, adds Remember Me for OIDC login, fixes wildcard IP addresses in Allowed Hosts, calculates custom score using renamed filename before importing, and adds a Trakt Smart List import list
   - 6.4.0 is a fix-focused minor: Trakt import no longer crashes on watchlist entries with a null TMDB ID, source/modifier/resolution specifications are now validated, streaming extensions are excluded when probing media info, and bulk UpdateMany/SetFields are wrapped in a transaction
   - The 6.4.x line adds a Trusted Networks setting, hostname validation, and a "filter movies by movie file quality" option, and fixes connecting to Jellyfin 12+
 - **Tautulli**: `2.18.1` -> `2.19.1`
@@ -59,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Subgen publishes no GitHub releases or tags, so these highlights come from the dated "Updates" section in the README, not from release notes
 - **Transmission**: `4.1.3` -> `4.1.4`
 - **Unpackerr**: `0.16.1` -> `v1.1.1`
+  - 1.0.0 is a major release: adds a web UI and HTTP API on port 5656, removes Whisparr as its own app (move to a Radarr instance), changes Starr apps, folders, webhooks, and command hooks to named keys, requires an API key for Prometheus `/metrics`, and stops Docker from auto-polling folders every second
+  - 1.1.0 removes `UN_DELETE_DELAY` and the top-level `delete_delay` (set the delay on each instance), improves Syncthing support, and adds a command hook that can wait before extracting
 
 ### Added
 
