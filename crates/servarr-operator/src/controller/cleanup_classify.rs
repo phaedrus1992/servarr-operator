@@ -151,6 +151,10 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             Self::InvalidApiKey | Self::InvalidUrl(_) => RetryOutlook::NeedsManualFix,
             // A refused redirect fails the same way on every retry (#1039).
             error if error.is_redirect_refused() => RetryOutlook::NeedsManualFix,
+            // A client that follows no redirect returns the 3xx itself.
+            Self::ApiResponse { status, .. } if (300..400).contains(status) => {
+                RetryOutlook::NeedsManualFix
+            }
             // `Request` and `Transport` (DNS, connect, timeout, decode) and `OperationFailed` (the
             // downstream app rejected the operation with a free-text message we can't reliably
             // classify further) are left as may-self-resolve, matching the prior undifferentiated
@@ -282,6 +286,19 @@ mod redirect_outlook_tests {
         assert!(matches!(
             timeout.retry_outlook(),
             RetryOutlook::MaySelfResolve
+        ));
+    }
+
+    #[test]
+    fn an_unfollowed_redirect_response_needs_a_manual_fix() {
+        let error = servarr_api::ApiError::ApiResponse {
+            status: 302,
+            body: String::new(),
+        };
+
+        assert!(matches!(
+            error.retry_outlook(),
+            RetryOutlook::NeedsManualFix
         ));
     }
 
