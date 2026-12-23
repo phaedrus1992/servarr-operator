@@ -48,6 +48,11 @@ macro_rules! sdk_error {
     ($($sdk:ident),+) => {$(
         impl<T: std::fmt::Debug> From<$sdk::apis::Error<T>> for ApiError {
             fn from(error: $sdk::apis::Error<T>) -> Self {
+                // The direct conversion strips the URL, which can hold credentials.
+                let error = match error {
+                    $sdk::apis::Error::Reqwest(cause) => return cause.into(),
+                    other => other,
+                };
                 let detail = format!("{error:?}");
                 let kind = match &error {
                     $sdk::apis::Error::ResponseError(response) => {
@@ -56,16 +61,10 @@ macro_rules! sdk_error {
                             body: detail,
                         };
                     }
-                    $sdk::apis::Error::Reqwest(cause) => {
-                        // Strip the URL from the detail to avoid leaking credentials
-                        // that may be in the query string (#976).
-                        return ApiError::Transport {
-                            kind: transport_kind(cause),
-                            detail: transport_kind(cause).into(),
-                        };
-                    }
                     $sdk::apis::Error::Serde(_) => "cannot decode the response",
-                    $sdk::apis::Error::Io(_) => "request failed",
+                    $sdk::apis::Error::Reqwest(_) | $sdk::apis::Error::Io(_) => {
+                        "request failed"
+                    }
                 };
                 ApiError::Transport { kind, detail }
             }
@@ -129,6 +128,25 @@ mod tests {
                     !detail.contains("127.0.0.1"),
                     "detail leaked the URL: {detail}"
                 );
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_sdk_transport_error_keeps_the_message_without_the_url() {
+        let cause = sdk_client()
+            .get("http://127.0.0.1:1/path?apikey=secret")
+            .send()
+            .await
+            .expect_err("nothing listens on port 1");
+        let error: sonarr::apis::Error<()> = sonarr::apis::Error::Reqwest(cause);
+        match ApiError::from(error) {
+            ApiError::Transport { kind, detail } => {
+                assert_eq!(kind, "connection failed");
+                assert_ne!(detail, kind, "the reqwest message is lost");
+                assert!(!detail.contains("secret"), "detail leaked: {detail}");
+                assert!(!detail.contains("127.0.0.1"), "detail leaked: {detail}");
             }
             other => panic!("expected Transport, got {other:?}"),
         }
