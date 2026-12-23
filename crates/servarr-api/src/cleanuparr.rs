@@ -100,7 +100,7 @@ impl CleanuparrClient {
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
-                .map_err(ApiError::Request)?,
+                .map_err(ApiError::from)?,
         })
     }
 

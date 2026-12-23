@@ -38,7 +38,7 @@ impl TautulliClient {
             .get(url)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -80,7 +80,7 @@ impl HealthCheck for TautulliClient {
             .get(url)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             return Ok(false);
@@ -109,6 +109,14 @@ mod tests {
     #[test]
     fn new_trims_trailing_slash() {
         TautulliClient::new("http://localhost:8181/").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_transport_error_does_not_show_the_password() {
+        // Port 1 never listens, so the send fails before a response.
+        let client = TautulliClient::new("http://127.0.0.1:1").unwrap();
+        let error = client.set_credentials("admin", "s3cr3t").await.unwrap_err();
+        assert!(!error.to_string().contains("s3cr3t"), "{error}");
     }
 
     #[tokio::test]

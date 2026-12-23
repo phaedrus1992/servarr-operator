@@ -126,7 +126,7 @@ impl JellyfinClient {
             .header("X-Emby-Authorization", JELLYFIN_AUTH_HEADER)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Ok(resp.status().as_u16() == 200)
     }
 
@@ -144,7 +144,7 @@ impl JellyfinClient {
             .json(&StartupConfigRequest::default())
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -173,7 +173,7 @@ impl JellyfinClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -205,7 +205,7 @@ impl JellyfinClient {
             .header("X-Emby-Authorization", JELLYFIN_AUTH_HEADER)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         let status = resp.status().as_u16();
         if resp.status().is_success() || status == 404 {
             Ok(())
@@ -230,7 +230,7 @@ impl JellyfinClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -252,7 +252,7 @@ impl JellyfinClient {
             .header("X-Emby-Authorization", JELLYFIN_AUTH_HEADER)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -281,7 +281,7 @@ impl JellyfinClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             let auth: AuthResponse = resp.bounded_json().await?;
             Ok(auth.access_token)
@@ -305,7 +305,7 @@ impl JellyfinClient {
             )
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             resp.bounded_json::<Vec<JellyfinUser>>().await
         } else {
@@ -342,7 +342,7 @@ impl JellyfinClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {

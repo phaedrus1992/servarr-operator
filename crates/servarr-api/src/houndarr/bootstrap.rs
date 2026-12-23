@@ -99,7 +99,7 @@ impl HoundarrBootstrap {
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
-                .map_err(ApiError::Request)?,
+                .map_err(ApiError::from)?,
         })
     }
 
@@ -114,12 +114,7 @@ impl HoundarrBootstrap {
     /// unexpected shape.
     pub async fn status(&self) -> Result<HoundarrSetupStatus, ApiError> {
         let url = format!("{}/login", self.base_url);
-        let response = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(ApiError::Request)?;
+        let response = self.client.get(&url).send().await.map_err(ApiError::from)?;
 
         let status = response.status();
         if status == reqwest::StatusCode::FOUND {
@@ -172,7 +167,7 @@ impl HoundarrBootstrap {
             ])
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         match response.status().as_u16() {
             303 => Ok(HoundarrCreateOutcome::Created),
@@ -205,7 +200,7 @@ impl HoundarrBootstrap {
             .form(&[("username", username), ("password", password)])
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = response.status();
         if status.is_redirection() {

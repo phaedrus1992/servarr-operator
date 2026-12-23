@@ -124,7 +124,7 @@ impl CleanuparrBootstrap {
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
-                .map_err(ApiError::Request)?,
+                .map_err(ApiError::from)?,
         })
     }
 
@@ -160,7 +160,7 @@ impl CleanuparrBootstrap {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         match response.status().as_u16() {
             201 => Ok(CreateOutcome::Created),
             409 => Ok(CreateOutcome::Conflict),
@@ -196,7 +196,7 @@ impl CleanuparrBootstrap {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         match response.status().as_u16() {
             200 => {
                 let parsed: LoginBody = response.bounded_json().await?;
