@@ -101,10 +101,10 @@ impl SyncContext<'_> {
         kind: &str,
         instances: &[RegisteredInstance],
     ) {
-        if let Some(instance_id) = self.map.entries.get(&app.uid).copied() {
-            if !self.keep_mapping(app, kind, instances, instance_id).await {
-                return;
-            }
+        if let Some(instance_id) = self.map.entries.get(&app.uid).copied()
+            && !self.keep_mapping(app, kind, instances, instance_id).await
+        {
+            return;
         }
         // A name that matches more than one instance is refused, as in
         // find_instance_id, so the mapping never points at the wrong one.
