@@ -79,6 +79,7 @@ fn dead_torrent_and_unlinked_rules_are_checked() {
         json!({"deadTorrents": [{"transmissionRef": "tx", "categories": ["a"]}, {"transmissionRef": "tx", "categories": ["b"]}]}),
         json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["relative"]}]}),
         json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/a/../b"]}]}),
+        json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/a/./b"]}]}),
         json!({"unlinked": [{"transmissionRef": "", "categories": ["tv"]}]}),
     ];
     for case in bad {
