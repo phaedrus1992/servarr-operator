@@ -383,8 +383,8 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] when the session expired or the
-    /// readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
+    /// Returns [`ApiError::Rejected`] when the session expired,
+    /// [`ApiError::OperationFailed`] when the readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
     /// not the expected edit form. See
     /// [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(
@@ -425,9 +425,9 @@ impl HoundarrClient {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
-                return Err(ApiError::OperationFailed {
-                    message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
-                });
+                return Err(ApiError::Rejected(
+                    "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+                ));
             }
         } else if !status.is_success() {
             let status = status.as_u16();
@@ -1361,10 +1361,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 }
