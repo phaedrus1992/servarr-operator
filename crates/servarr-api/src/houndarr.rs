@@ -53,6 +53,20 @@ const SESSION_COOKIE_NAME: &str = "houndarr_session";
 const CSRF_COOKIE_NAME: &str = "houndarr_csrf";
 const SUPPORTED_KINDS: &[&str] = &["sonarr", "radarr", "lidarr", "readarr"];
 
+/// Check whether a `Location` header points to the given path.
+///
+/// The Location can be a relative path (`/login`) or an absolute URL
+/// (`http://host/login`). Only the path component is compared, without the
+/// query or fragment. A path that merely contains the target does not match.
+fn location_is_path(location: &str, path: &str) -> bool {
+    // Try to parse as an absolute URL first.
+    if let Ok(url) = url::Url::parse(location) {
+        return url.path() == path;
+    }
+    // A relative value: cut the query and fragment off.
+    location.split(['?', '#']).next() == Some(path)
+}
+
 /// Client for Houndarr's session/CSRF-authenticated instance-registration UI.
 #[derive(Clone)]
 pub struct HoundarrClient {
@@ -123,7 +137,8 @@ fn extract_cookie_value(set_cookie_headers: &[&str], name: &str) -> Option<Strin
         if n.trim() == name {
             // A clearing `Set-Cookie` has an empty value, which is no session.
             let value = rest.split(';').next().unwrap_or("");
-            (!value.is_empty()).then(|| value.to_string())
+            // Python servers send an empty value as two quote characters.
+            (!value.trim_matches('"').is_empty()).then(|| value.to_string())
         } else {
             None
         }
@@ -147,14 +162,14 @@ impl HoundarrClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let resp = client
             .post(format!("{base_url}/login"))
             .form(&[("username", username), ("password", password)])
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -271,7 +286,7 @@ impl HoundarrClient {
             .header(reqwest::header::COOKIE, &self.cookie_header)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -321,7 +336,7 @@ impl HoundarrClient {
     /// # Errors
     ///
     /// Returns [`ApiError::ApiResponse`] for a non-success status (404 when
-    /// the instance is gone), and [`ApiError::OperationFailed`] when the page
+    /// the instance is gone), and [`ApiError::UnexpectedPage`] when the page
     /// is not the expected edit form. See [`crate::edit_form`] for the
     /// validation rules.
     pub async fn get_instance_form(&self, instance_id: i64) -> Result<InstanceForm, ApiError> {
@@ -334,7 +349,7 @@ impl HoundarrClient {
             .header(reqwest::header::COOKIE, &self.cookie_header)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -360,8 +375,9 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] when the session expired, the
-    /// page is not the expected edit form, or the readback disagrees. See
+    /// Returns [`ApiError::OperationFailed`] when the session expired or the
+    /// readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
+    /// not the expected edit form. See
     /// [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(
         &self,
@@ -388,7 +404,7 @@ impl HoundarrClient {
             .form(&form.update_body(desired))
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -399,7 +415,7 @@ impl HoundarrClient {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location.contains("/login"));
+                .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
                 return Err(ApiError::OperationFailed {
                     message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
@@ -494,7 +510,7 @@ impl CrossAppSync for HoundarrClient {
             .form(&self.create_form(kind, instance))
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -506,7 +522,7 @@ impl CrossAppSync for HoundarrClient {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location.contains("/login"));
+                .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
                 return Err(ApiError::OperationFailed {
                     message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
@@ -1311,5 +1327,49 @@ mod tests {
             }
             other => panic!("expected OperationFailed, got: {other}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod location_and_cookie_tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_location_ignores_the_query_and_fragment() {
+        assert!(location_is_path("/login?next=/x", "/login"));
+        assert!(location_is_path("/login#top", "/login"));
+        assert!(!location_is_path("/a?next=/login", "/login"));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_location_matches_on_its_path_only(
+            path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
+            tail in "([?#][a-z=/]{0,12})?",
+        ) {
+            let relative = format!("{path}{tail}");
+            proptest::prop_assert!(location_is_path(&relative, &path));
+            let absolute = format!("http://houndarr:8877{path}{tail}");
+            proptest::prop_assert!(location_is_path(&absolute, &path));
+            let longer = format!("{path}x{tail}");
+            proptest::prop_assert!(!location_is_path(&longer, &path));
+        }
+
+        #[test]
+        fn a_cookie_is_a_session_only_with_a_value_inside_the_quotes(
+            value in "[a-zA-Z0-9._~-]{0,20}",
+            quoted: bool,
+        ) {
+            let sent = if quoted { format!("\"{value}\"") } else { value.clone() };
+            let header = format!("houndarr_session={sent}; Path=/");
+            let extracted = extract_cookie_value(&[header.as_str()], "houndarr_session");
+            proptest::prop_assert_eq!(extracted, (!value.is_empty()).then_some(sent));
+        }
+    }
+
+    #[test]
+    fn a_quoted_empty_cookie_is_no_session() {
+        let headers = [r#"houndarr_session=""; Max-Age=0"#];
+        assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
     }
 }

@@ -105,6 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` or `requests.memory` uses one of these units and the limit is below the request. An update that leaves the spec of a deleting object unchanged is not validated (#1002).
+- Remove the request URL from every API client transport error. A Tautulli or SABnzbd URL holds credentials, which could reach the logs and the status conditions (#1031).
 - Keep the request error message from Sonarr, Radarr, Lidarr, Prowlarr, and Seerr calls, without the URL (#1008).
 - Skip an app with no `metadata.uid` in the Houndarr sync, and report it (#1009).
 - Name the `.` and `..` segment rule in the `allowedPaths` error (#1012).

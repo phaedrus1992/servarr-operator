@@ -479,6 +479,25 @@ async fn a_missing_secret_stops_before_any_account_call() {
 }
 
 #[tokio::test]
+async fn a_transient_secret_error_is_unreadable_not_missing() {
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "GET",
+        &format!("{SECRETS}/houndarr-admin"),
+        500,
+        json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError","code":500}),
+    )
+    .await;
+
+    let outcome = run_with(&server).await;
+    assert!(!outcome.login_ready);
+    assert_eq!(reason(&outcome), "AdminCredentialsSecretUnreadable");
+    assert_eq!(outcome.retry, Some(RETRY_SOON));
+    assert_eq!(count(&server, "GET", "/login").await, 0);
+}
+
+#[tokio::test]
 async fn an_incomplete_secret_stops_before_any_account_call() {
     let server = MockServer::start().await;
     mount_secret(&server, &[("username", "operator")]).await;
@@ -546,4 +565,19 @@ async fn a_missing_gateway_flag_does_not_add_the_route_note() {
 
     let outcome = run_with(&server).await;
     assert!(!message(&outcome).contains("Gateway route"));
+}
+
+#[test]
+fn requeue_after_takes_the_shortest_retry_up_to_the_cap() {
+    let secs = std::time::Duration::from_secs;
+    assert_eq!(requeue_after(secs(300), [None, None]), secs(300));
+    assert_eq!(
+        requeue_after(secs(300), [Some(secs(15)), Some(secs(900))]),
+        secs(15)
+    );
+    assert_eq!(requeue_after(secs(300), [None, Some(secs(900))]), secs(900));
+    assert_eq!(
+        requeue_after(secs(300), [Some(secs(86400)), None]),
+        secs(3600)
+    );
 }

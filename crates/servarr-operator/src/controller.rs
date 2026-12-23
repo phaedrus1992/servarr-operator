@@ -1248,11 +1248,10 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
     let requeue = Duration::from_secs(requeue_secs);
-    // An unfinished bootstrap sets its own wait.
-    let requeue = cleanuparr_bootstrap
-        .retry
-        .map_or(requeue, |r| r.min(requeue));
-    let requeue = houndarr_bootstrap.retry.map_or(requeue, |r| r.min(requeue));
+    let requeue = houndarr_bootstrap::requeue_after(
+        requeue,
+        [cleanuparr_bootstrap.retry, houndarr_bootstrap.retry],
+    );
     Ok(Action::requeue(requeue))
 }
 

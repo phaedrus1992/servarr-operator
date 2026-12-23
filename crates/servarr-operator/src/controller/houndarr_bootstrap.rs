@@ -4,15 +4,15 @@
 
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::Secret;
 use kube::{Client, ResourceExt};
+use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{
     ApiError, HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
-    TenantSafeMessage, validate_houndarr_account,
+    SecretError, TenantSafeMessage, read_secret_key, validate_houndarr_account,
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
-use super::{chrono_now, kube_err_public_summary};
+use super::chrono_now;
 
 /// How long to wait before a retry of a step that failed for a reason that may pass.
 const RETRY_SOON: Duration = Duration::from_secs(15);
@@ -204,6 +204,19 @@ fn api_stop(error: &ApiError) -> Stop {
     }
 }
 
+/// The longest wait that a bootstrap can put on the reconcile of an app. A
+/// server can ask for a day, and the rest of the app must not stall that long.
+const MAX_BOOTSTRAP_WAIT: Duration = Duration::from_secs(3600);
+
+/// The requeue wait: the shortest bootstrap retry, or `default` without one.
+pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -> Duration {
+    retries
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(default, |wait| wait.min(MAX_BOOTSTRAP_WAIT))
+}
+
 fn unreachable_stop(error: &ApiError) -> Stop {
     Stop {
         reason: "HoundarrUnreachable",
@@ -221,40 +234,61 @@ async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop
             RETRY_LATER,
         )
     })?;
+    let ns = servarr_resources::common::app_namespace(app);
 
-    let api = kube::api::Api::<Secret>::namespaced(
-        client.clone(),
-        &servarr_resources::common::app_namespace(app),
-    );
+    let username = read_account_field(client, &ns, secret_name, "username").await?;
+    let password = read_account_field(client, &ns, secret_name, "password").await?;
 
-    let secret = api.get(secret_name).await.map_err(|e| {
-        let summary = kube_err_public_summary(&e);
-        stop(
-            "AdminCredentialsSecretMissing",
-            &format!("cannot read the admin credentials Secret: {summary}"),
-            RETRY_LATER,
-        )
-    })?;
-
-    let data = secret.data.as_ref();
-    let username = data
-        .and_then(|d| d.get("username"))
-        .and_then(|v| String::from_utf8(v.0.clone()).ok());
-    let password = data
-        .and_then(|d| d.get("password"))
-        .and_then(|v| String::from_utf8(v.0.clone()).ok());
-
-    match (username, password) {
-        (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => Ok(Account {
-            username: u,
-            password: p,
-        }),
-        _ => Err(stop(
+    if username.is_empty() || password.is_empty() {
+        return Err(stop(
             "AdminCredentialsIncomplete",
             "the admin credentials Secret must have non-empty 'username' and 'password' keys",
             RETRY_LATER,
-        )),
+        ));
     }
+    Ok(Account { username, password })
+}
+
+/// Read one key from the admin credentials Secret.
+///
+/// A missing Secret is `AdminCredentialsSecretMissing`. A Secret that exists but has no usable
+/// key is `AdminCredentialsIncomplete`. A transient API error is
+/// `AdminCredentialsSecretUnreadable`, with a short retry, so a 403 or a timeout does not read
+/// as a missing Secret (#999).
+async fn read_account_field(
+    client: &Client,
+    ns: &str,
+    secret: &str,
+    key: &str,
+) -> Result<String, Stop> {
+    read_secret_key(client, ns, secret, key)
+        .await
+        .map_err(|e| match &e {
+            SecretError::Kube(inner) if !is_kube_not_found(inner) => stop(
+                "AdminCredentialsSecretUnreadable",
+                &format!(
+                    "cannot read the admin credentials Secret: {}",
+                    e.public_summary()
+                ),
+                RETRY_SOON,
+            ),
+            SecretError::Kube(_) => stop(
+                "AdminCredentialsSecretMissing",
+                &format!(
+                    "the admin credentials Secret is not found: {}",
+                    e.public_summary()
+                ),
+                RETRY_LATER,
+            ),
+            other => stop(
+                "AdminCredentialsIncomplete",
+                &format!(
+                    "the admin credentials Secret is not usable: {}",
+                    other.public_summary()
+                ),
+                RETRY_LATER,
+            ),
+        })
 }
 
 /// Create the admin account. A later call to this function is safe: it ends in

@@ -50,6 +50,10 @@ struct Snapshot {
 struct Target<'a> {
     entry: &'a CleanuparrOrphanedFiles,
     client_id: Option<String>,
+    /// The reason the client lookup failed, when it did. The orphaned section
+    /// reports this instead of a generic "no client with this name", so a
+    /// duplicate name is not reported as a missing one.
+    client_failure: Option<Failure>,
     existing: Option<Value>,
 }
 

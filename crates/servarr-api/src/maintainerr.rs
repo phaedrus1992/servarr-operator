@@ -120,7 +120,7 @@ impl MaintainerrClient {
             .redirect(crate::redirect::same_origin())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
 
         Ok(Self { base_url, client })
     }
@@ -142,7 +142,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope_json(resp).await
     }
 
@@ -155,7 +155,7 @@ impl MaintainerrClient {
             .get(&endpoint)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope_json(resp).await
     }
 
@@ -176,7 +176,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope_json(resp).await
     }
 
@@ -189,7 +189,7 @@ impl MaintainerrClient {
             .get(&endpoint)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope_json(resp).await
     }
 
@@ -205,7 +205,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope(resp).await
     }
 
@@ -221,7 +221,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope(resp).await
     }
 
@@ -242,7 +242,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope(resp).await
     }
 
@@ -260,7 +260,7 @@ impl MaintainerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(ApiError::Request)?;
+            .map_err(ApiError::from)?;
         Self::check_envelope(resp).await
     }
 

@@ -101,23 +101,72 @@ impl SyncContext<'_> {
         kind: &str,
         instances: &[RegisteredInstance],
     ) {
-        let existing = instances.iter().find(|i| i.name == app.name);
-        if let Some(instance_id) = self.map.entries.get(&app.uid).copied() {
-            // A deleted instance, or a reset Houndarr database, leaves a stale entry. A
-            // rename keeps the ID while no other instance holds the app name.
-            let live = instances
-                .iter()
-                .any(|i| i.id == instance_id && (i.name == app.name || existing.is_none()));
-            if live {
-                self.update_modes(app, instance_id).await;
-                return;
-            }
-            self.map.entries.remove(&app.uid);
+        if let Some(instance_id) = self.map.entries.get(&app.uid).copied()
+            && !self.keep_mapping(app, kind, instances, instance_id).await
+        {
+            return;
+        }
+        // A name that matches more than one instance is refused, as in
+        // find_instance_id, so the mapping never points at the wrong one.
+        let mut same = instances.iter().filter(|i| i.name == app.name);
+        let existing = same.next();
+        if same.next().is_some() {
+            self.failed.push(format!(
+                "{kind} {}: Houndarr has more than one instance with this name; \
+                 delete or rename the extras",
+                app.name
+            ));
+            return;
         }
         match existing {
             Some(instance) => self.adopt_name_only(app, kind, instance).await,
             None => self.register_and_record(app, kind).await,
         }
+    }
+
+    /// Sync the mapped instance, or drop a stale mapping. Returns true when the
+    /// app still needs adoption or registration.
+    ///
+    /// A deleted instance, or a reset Houndarr database, leaves a stale entry. A
+    /// rename keeps the ID while no other instance holds the app name. A failed
+    /// read keeps the mapping, so the next reconcile tries again.
+    async fn keep_mapping(
+        &mut self,
+        app: &DiscoveredApp,
+        kind: &str,
+        instances: &[RegisteredInstance],
+        instance_id: i64,
+    ) -> bool {
+        let named_elsewhere = instances.iter().any(|i| i.name == app.name);
+        let live = match instances.iter().find(|i| i.id == instance_id) {
+            Some(i) if i.name == app.name => true,
+            Some(_) if !named_elsewhere => {
+                match self.houndarr.get_instance_form(instance_id).await {
+                    Ok(form) => same_target(&form, app, kind),
+                    Err(e) => {
+                        record_failure(
+                            &mut self.failed,
+                            "read the edit form of",
+                            &app.name,
+                            Some(e),
+                        );
+                        return false;
+                    }
+                }
+            }
+            _ => false,
+        };
+        if live {
+            self.update_modes(app, instance_id).await;
+            return false;
+        }
+        tracing::warn!(
+            app = %app.name,
+            instance_id,
+            "a Houndarr mapping no longer matches an instance"
+        );
+        self.map.entries.remove(&app.uid);
+        true
     }
 
     /// Take over a name-only instance, or report it as unmanaged (#924).
@@ -247,11 +296,18 @@ impl SyncContext<'_> {
     }
 }
 
+/// Whether the edit form of an instance points at the discovered app. The name
+/// is not compared, so a renamed instance still matches.
+fn same_target(form: &InstanceForm, app: &DiscoveredApp, kind: &str) -> bool {
+    let (_, form_kind, url) = form.identity();
+    form_kind == kind && url == app.base_url()
+}
+
 /// Whether the edit form of an instance matches the discovered app exactly
 /// (#924). Adoption needs the name, the kind, and the URL to all agree.
 fn identity_matches(form: &InstanceForm, app: &DiscoveredApp, kind: &str) -> bool {
-    let (name, form_kind, url) = form.identity();
-    name == app.name && form_kind == kind && url == app.base_url()
+    let (name, _, _) = form.identity();
+    name == app.name && same_target(form, app, kind)
 }
 
 /// Sync the discovered *arr apps into Houndarr, managing each registration

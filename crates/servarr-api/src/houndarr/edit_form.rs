@@ -128,10 +128,10 @@ impl InstanceForm {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::OperationFailed`] when the page holds no edit form,
+/// Returns [`ApiError::UnexpectedPage`] when the page holds no edit form,
 /// the form posts to an unexpected URL, the hidden `instance_id` disagrees,
 /// a control name repeats, or a required control is missing. The message
-/// names the control or URL, never a form value.
+/// names a missing required control, and it never holds page content.
 pub fn parse_edit_form(html: &str, expected_id: i64) -> Result<InstanceForm, ApiError> {
     let document = Html::parse_document(html);
     let form = edit_form(&document, expected_id)?;
@@ -146,9 +146,7 @@ pub fn parse_edit_form(html: &str, expected_id: i64) -> Result<InstanceForm, Api
             continue;
         };
         if !seen.insert(name) {
-            return Err(unexpected_form(&format!(
-                "the control \"{name}\" appears twice"
-            )));
+            return Err(unexpected_form("a control name appears twice"));
         }
         controls.push((name.to_string(), value));
     }
@@ -196,9 +194,9 @@ pub fn parse_edit_form(html: &str, expected_id: i64) -> Result<InstanceForm, Api
 const REQUIRED_CONTROLS: &[&str] = &["name", "type", "url", "api_key", "connection_verified"];
 
 fn unexpected_form(detail: &str) -> ApiError {
-    ApiError::OperationFailed {
-        message: format!("the Houndarr edit form is not the expected form: {detail}"),
-    }
+    ApiError::UnexpectedPage(format!(
+        "the Houndarr edit form is not the expected form: {detail}"
+    ))
 }
 
 fn has_control(controls: &[(String, String)], name: &str) -> bool {
@@ -290,7 +288,7 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
     let options = option_selector().ok()?;
     let mut first = None;
     for option in control.select(&options) {
-        let value = option.attr("value").map(str::to_string);
+        let value = option_value(&option);
         if option.attr("selected").is_some() {
             return value;
         }
@@ -299,6 +297,18 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
         }
     }
     first
+}
+
+/// The value an option submits: its `value` attribute, or its text content with the
+/// white space stripped and collapsed when the attribute is absent (HTML spec).
+fn option_value(option: &ElementRef<'_>) -> Option<String> {
+    match option.attr("value") {
+        Some(value) => Some(value.to_string()),
+        None => {
+            let text = option.text().collect::<String>();
+            Some(text.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +491,27 @@ mod tests {
         assert!(form.controls.iter().any(|(n, _)| n == "cutoff_enabled"));
     }
 
+    #[test]
+    fn a_select_option_without_a_value_submits_its_text() {
+        // HTML: an option with no value attribute submits its text content.
+        let html = form_html(true, true, true).replace(
+            r#"<select name="search_order">
+      <option value="release">Release</option>
+      <option value="quality">Quality</option>
+    </select>"#,
+            r#"<select name="search_order">
+      <option>Release</option>
+      <option>Quality</option>
+    </select>"#,
+        );
+        let form = parse_edit_form(&html, 7).expect("form");
+        assert!(
+            form.controls
+                .iter()
+                .any(|(n, v)| n == "search_order" && v == "Release")
+        );
+    }
+
     proptest::proptest! {
         #[test]
         fn any_page_gives_a_result(html in ".{0,200}", id in proptest::num::i64::ANY) {
@@ -496,6 +527,49 @@ mod tests {
             let form = parse_edit_form(&form_html(missing, cutoff, upgrade), 7).expect("form");
             let expected = SearchModeFlags { missing, cutoff, upgrade };
             proptest::prop_assert_eq!(form.modes(), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod option_value_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_option_without_a_value_submits_an_empty_string() {
+        let html = scraper::Html::parse_fragment("<select><option></option></select>");
+        let selector = scraper::Selector::parse("option").expect("selector");
+        let option = html.select(&selector).next().expect("option");
+        assert_eq!(option_value(&option).as_deref(), Some(""));
+    }
+}
+
+#[cfg(test)]
+mod option_text_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn selected_value(option: &str) -> Option<String> {
+        let html = Html::parse_fragment(&format!("<select><option>a</option>{option}</select>"));
+        let selector = Selector::parse("select").expect("selector");
+        select_value(&html.select(&selector).next().expect("select"))
+    }
+
+    proptest! {
+        #[test]
+        fn text_is_stripped_and_collapsed(
+            words in proptest::collection::vec("[a-z]{1,6}", 1..4),
+            gap in "[ \t\n]{1,3}",
+        ) {
+            let text = format!("{gap}{}{gap}", words.join(&gap));
+            let value = selected_value(&format!("<option selected>{text}</option>"));
+            prop_assert_eq!(value, Some(words.join(" ")));
+        }
+
+        #[test]
+        fn a_value_attribute_wins_over_the_text(value in "[a-z ]{0,8}", text in "[a-z ]{0,8}") {
+            let option = format!("<option selected value=\"{value}\">{text}</option>");
+            prop_assert_eq!(selected_value(&option), Some(value));
         }
     }
 }

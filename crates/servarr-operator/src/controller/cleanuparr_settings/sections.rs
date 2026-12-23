@@ -3,12 +3,12 @@
 //! Each section prepares on its own, so one bad reference or one failed read
 //! does not stop the writes of the other sections.
 
-use std::path::Path;
+mod mounts;
 
-use serde_json::Value;
 use servarr_api::{CleanuparrClient, ConfigSection};
-use servarr_crds::{AppDefaults, CleanuparrConfig, ServarrApp};
+use servarr_crds::{CleanuparrConfig, ServarrApp};
 
+use self::mounts::{data_mounts, outside_mounts};
 use super::plan::OrphanedError;
 use super::queue_doc;
 use super::{
@@ -45,32 +45,48 @@ impl Section {
 ///
 /// `ServiceUnavailable` is last: it is the operator failing to resolve the app's
 /// own storage, so a more specific reason from a section wins when both appear.
-/// It must still be listed, or a lone `ServiceUnavailable` failure falls through
-/// to the `ReadFailed` fallback with an empty message and loses its detail.
-const REASON_ORDER: [&str; 6] = [
+/// It must still be listed, or a lone `ServiceUnavailable` failure gets the
+/// `ReadFailed` fallback as its reason.
+const REASON_ORDER: [&str; 7] = [
     "ApplyFailed",
     "ConfigurationRequired",
     "ReadFailed",
     "PrerequisiteMissing",
+    "ConflictCheckFailed",
     "CompetingCleanupOwner",
     "ServiceUnavailable",
 ];
 
-/// One failure of each reason, with the messages of one reason joined.
+/// The combined failure carries the top reason, and the message lists every
+/// failure grouped by reason in [`REASON_ORDER`], so a lower-priority failure
+/// is not hidden behind the top reason.
 pub(super) fn combine(failures: Vec<Failure>) -> Failure {
     let reason = REASON_ORDER
         .iter()
         .find(|r| failures.iter().any(|f| f.reason == **r))
         .copied()
+        .or_else(|| failures.first().map(|f| f.reason))
         .unwrap_or("ReadFailed");
-    let messages: Vec<&str> = failures
-        .iter()
-        .filter(|f| f.reason == reason)
-        .map(|f| f.message.as_str())
-        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    for r in REASON_ORDER {
+        let msgs: Vec<&str> = failures
+            .iter()
+            .filter(|f| f.reason == r)
+            .map(|f| f.message.as_str())
+            .collect();
+        if !msgs.is_empty() {
+            parts.push(format!("{}: {}", r, msgs.join(", ")));
+        }
+    }
+    // A reason outside the order still gets reported, after the ordered ones.
+    for f in &failures {
+        if !REASON_ORDER.contains(&f.reason) {
+            parts.push(format!("{}: {}", f.reason, f.message));
+        }
+    }
     Failure {
         reason,
-        message: messages.join("; "),
+        message: parts.join("; "),
     }
 }
 
@@ -188,13 +204,16 @@ pub(super) fn orphaned(app: &ServarrApp, targets: &[Target<'_>]) -> Section {
     for target in targets {
         let name = &target.entry.transmission_ref;
         let Some(id) = &target.client_id else {
-            failures.push(prefix(
-                "orphanedFiles",
-                failure(
+            // A duplicate name carries its own reason, so it is not reported
+            // as a missing client.
+            let (reason, message) = match &target.client_failure {
+                Some(f) => (f.reason, f.message.clone()),
+                None => (
                     "ConfigurationRequired",
                     format!("{name}: no saved Transmission download client with this name"),
                 ),
-            ));
+            };
+            failures.push(prefix("orphanedFiles", failure(reason, message)));
             continue;
         };
         let current = target.existing.as_ref();
@@ -258,45 +277,37 @@ fn prefix_text(section: &str, message: String) -> String {
     format!("{section}: {message}")
 }
 
-/// The mount paths of the Cleanuparr volumes that can hold downloads: every volume except
-/// the config volume.
-fn data_mounts(app: &ServarrApp) -> Result<Vec<String>, Failure> {
-    let defaults = AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to load app defaults: {e}"),
-        )
-    })?;
-    let persistence = defaults.resolve_persistence(app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to resolve the volumes: {e}"),
-        )
-    })?;
-    Ok(persistence
-        .volumes
-        .iter()
-        .filter(|v| v.name != "config")
-        .map(|v| v.mount_path.clone())
-        .chain(persistence.nfs_mounts.iter().map(|m| m.mount_path.clone()))
-        .collect())
-}
-
-/// The first scan or quarantine directory of the document that is outside every mount.
-fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
-    let inside = |dir: &str| mounts.iter().any(|m| Path::new(dir).starts_with(m));
-    let scan = doc.get("scanDirectories")?.as_array()?;
-    let quarantine = doc.get("orphanedDirectory").and_then(Value::as_str);
-    scan.iter()
-        .filter_map(Value::as_str)
-        .chain(quarantine)
-        .find(|dir| !inside(dir))
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_directory_that_escapes_the_mount_is_outside() {
+        // /data/../etc resolves to /etc, outside the /data mount, so the '..'
+        // component must not let it pass the inside check.
+        let doc = json!({ "scanDirectories": ["/data/../etc"] });
+        assert_eq!(
+            outside_mounts(&doc, &["/data".to_string()]).as_deref(),
+            Some("/data/../etc")
+        );
+    }
+
+    #[test]
+    fn a_sibling_prefix_is_outside() {
+        // /data2 does not start with the /data mount on component boundaries.
+        let doc = json!({ "scanDirectories": ["/data2"] });
+        assert_eq!(
+            outside_mounts(&doc, &["/data".to_string()]).as_deref(),
+            Some("/data2")
+        );
+    }
+
+    #[test]
+    fn a_directory_inside_the_mount_is_not_outside() {
+        let doc = json!({ "scanDirectories": ["/data/downloads"] });
+        assert_eq!(outside_mounts(&doc, &["/data".to_string()]), None);
+    }
 
     #[test]
     fn a_lone_service_unavailable_keeps_its_reason_and_message() {
@@ -330,7 +341,22 @@ mod tests {
         assert_eq!(combined.reason, "ReadFailed");
         assert_eq!(
             combined.message,
-            "queueCleaner: read failed; downloadCleaner: read failed"
+            "ReadFailed: queueCleaner: read failed, downloadCleaner: read failed"
+        );
+    }
+
+    #[test]
+    fn a_lower_priority_reason_is_reported_after_the_top_reason() {
+        // A ConfigurationRequired failure must not hide a ReadFailed failure
+        // behind it: the message lists both, grouped by reason.
+        let combined = combine(vec![
+            failure("ReadFailed", "queueCleaner: read failed"),
+            failure("ConfigurationRequired", "downloadCleaner: unmatched ref"),
+        ]);
+        assert_eq!(combined.reason, "ConfigurationRequired");
+        assert_eq!(
+            combined.message,
+            "ConfigurationRequired: downloadCleaner: unmatched ref; ReadFailed: queueCleaner: read failed"
         );
     }
 }

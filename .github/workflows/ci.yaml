@@ -70,6 +70,9 @@ jobs:
           python3 -m pip install --quiet 'pyyaml==6.0.3'
           python3 -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))"
 
+      - name: Check the fork workflow matches this one
+        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
+
   helm-lint:
     runs-on: ubuntu-latest
     steps:
@@ -96,19 +99,21 @@ jobs:
 
       - name: Validate rendered manifests with kubeconform
         run: |
-          set -o pipefail
+          set -euo pipefail
           KUBECONFORM_VERSION="0.8.0"
-          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz -C /usr/local/bin kubeconform
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" -o "$RUNNER_TEMP/kubeconform.tar.gz"
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C /usr/local/bin kubeconform
           # The default schema registry omits the CRD kind. Keep the recursive
           # references intact by retaining the definitions from Kubernetes itself.
-          curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/v1.29.0/api/openapi-spec/swagger.json |
+          curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/3f7a50f38688eb332e2a1b013678c6435d539ae6/api/openapi-spec/swagger.json |
             jq -e '{definitions, "$ref":"#/definitions/io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1.CustomResourceDefinition"}' > "$RUNNER_TEMP/customresourcedefinition.json"
           helm template test charts/servarr-crds/ --set operatorNamespace=servarr |
             kubeconform -strict -kubernetes-version 1.29.0 -schema-location "$RUNNER_TEMP/{{.ResourceKind}}.json" -schema-location default -
           # The operator chart also renders a cert-manager Certificate.
           helm template test charts/servarr-operator/ |
             kubeconform -strict -kubernetes-version 1.29.0 -schema-location default \
-              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/949aa8790a8382b195262b7b0655f7c91989fb62/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
 
       - name: Lint charts with chart-testing
         uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
@@ -143,10 +148,11 @@ jobs:
 
       - name: Run editorconfig-checker
         run: |
-          set -o pipefail
+          set -euo pipefail
           EC_VERSION="4.0.2"
-          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/editorconfig-checker-linux-amd64.tar.gz" |
-            tar xz -C "$RUNNER_TEMP" editorconfig-checker
+          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/editorconfig-checker-linux-amd64.tar.gz" -o "$RUNNER_TEMP/ec.tar.gz"
+          echo "44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003  $RUNNER_TEMP/ec.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/ec.tar.gz" -C "$RUNNER_TEMP" editorconfig-checker
           # Indent-size check disabled: 218 pre-existing violations across Rust sources,
           # docs, and the Dockerfile (#986 tracks the cleanup). The remaining checks
           # (charset, line endings, final newline, trailing whitespace) pass cleanly.
@@ -163,13 +169,15 @@ jobs:
           persist-credentials: false
 
       - name: Run hadolint
-        # hadolint v2.16.1 — pinned by commit SHA + version comment per project rules.
+        # hadolint v2.16.1. The SHA-256 is the digest of the release asset.
         # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
         # from the rust image's apt repo, which does not carry stable version numbers.
         run: |
-          curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64" -o /usr/local/bin/hadolint
-          chmod +x /usr/local/bin/hadolint
-          hadolint --ignore DL3008 Dockerfile
+          set -euo pipefail
+          curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64" -o "$RUNNER_TEMP/hadolint"
+          echo "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244  $RUNNER_TEMP/hadolint" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" --ignore DL3008 Dockerfile
 
   # Builds the shipping image from the PR's code and scans it, so a dependency
   # change that introduces a fixable HIGH/CRITICAL CVE fails the PR (#955).
@@ -257,7 +265,7 @@ jobs:
         #
         # --target-dir keeps the instrumented build in a reusable directory. cargo-hawk
         # otherwise builds into a temporary directory that is discarded when the run ends,
-        # so nothing survives for the cache step above to save. (#728)
+        # so a cache would have nothing to save. (#728)
         #
         # unnecessary_public is -D: the backlog is clear, so any new finding is a real
         # regression and must block. unnecessary_restricted_visibility stays -W because one

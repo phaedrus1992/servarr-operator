@@ -16,6 +16,27 @@ proptest! {
 
         prop_assert_eq!(forward.reason, first);
         prop_assert_eq!(backward.reason, first);
-        prop_assert!(!forward.message.is_empty());
+        for i in &picks {
+            prop_assert!(forward.message.contains(&format!("m{i}")), "m{i}");
+        }
     }
+}
+
+#[test]
+fn a_lone_unlisted_reason_is_reported_as_itself() {
+    let combined = combine(vec![failure("Unlisted", "x".to_string())]);
+
+    assert_eq!(combined.reason, "Unlisted");
+    assert_eq!(combined.message, "Unlisted: x");
+}
+
+#[test]
+fn a_lone_conflict_check_failure_keeps_its_reason() {
+    let combined = combine(vec![failure(
+        "ConflictCheckFailed",
+        "no cronjob access".to_string(),
+    )]);
+
+    assert_eq!(combined.reason, "ConflictCheckFailed");
+    assert!(combined.message.contains("no cronjob access"));
 }
