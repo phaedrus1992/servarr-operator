@@ -19,7 +19,7 @@
 #
 # Exit code is the cargo-mutants exit code:
 #   0 all mutants caught, 2 survivors, 3 timeout, 4 baseline failed, 70 error.
-#
+# ---
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
 
 usage() {
-  sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,/^# ---/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 output_dir=""
