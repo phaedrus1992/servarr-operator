@@ -70,9 +70,11 @@ pub(super) fn resolve_targets<'a>(
     cfg.orphaned_files
         .iter()
         .map(|entry| {
-            let client_id = find_client(ids, saved, &entry.transmission_ref)
-                .ok()
-                .flatten();
+            let (client_id, client_failure) = match find_client(ids, saved, &entry.transmission_ref)
+            {
+                Ok(id) => (id, None),
+                Err(f) => (None, Some(f)),
+            };
             let existing = client_id
                 .as_deref()
                 .and_then(|id| plan::existing_orphaned(&snap.download, id))
@@ -80,6 +82,7 @@ pub(super) fn resolve_targets<'a>(
             Target {
                 entry,
                 client_id,
+                client_failure,
                 existing,
             }
         })
