@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::types::default_true;
+
 mod validate;
 
 /// Cleanuparr counts one strike for each run of a job. About one hour at the default schedule.
@@ -241,9 +243,6 @@ pub struct CleanuparrArrStrikes {
     pub lidarr: Option<i16>,
 }
 
-fn default_true() -> bool {
-    true
-}
 fn default_queue_strikes() -> u16 {
     DEFAULT_QUEUE_STRIKES
 }
