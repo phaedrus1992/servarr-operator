@@ -709,6 +709,45 @@ async fn adopt_existing_reports_an_unreadable_edit_form() {
 }
 
 #[tokio::test]
+async fn adopt_existing_skips_an_app_with_no_uid() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    mount_status(&server, json!([])).await;
+    mount_register_ok(&server).await;
+    mount_configmap_patch_ok(&server).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let mut no_uid = discovered("sonarr-1", AppType::Sonarr);
+    no_uid.uid = String::new();
+
+    let error = adopt_existing(
+        &client,
+        &app(false, None),
+        &houndarr,
+        &[no_uid, discovered("sonarr-2", AppType::Sonarr)],
+    )
+    .await
+    .expect_err("an app with no uid is a reported failure");
+    assert!(error.to_string().contains("no metadata.uid"), "{error}");
+
+    let requests = server.received_requests().await.expect("requests");
+    let registered: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/settings/instances")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        registered.iter().any(|body| body.contains("sonarr-2")),
+        "{registered:?}"
+    );
+    assert!(
+        !registered.iter().any(|body| body.contains("sonarr-1")),
+        "{registered:?}"
+    );
+}
+
+#[tokio::test]
 async fn adopt_existing_reports_a_name_that_matches_two_instances() {
     let server = MockServer::start().await;
     mount_configmap_not_found(&server).await;
@@ -803,43 +842,38 @@ async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
     adopt_existing(&client, &app(false, None), &houndarr, &apps)
         .await
         .expect("sync ok");
+
+    let posted = posted_paths(&server).await;
+    assert!(
+        !posted.iter().any(|p| p == "/settings/instances"),
+        "{posted:?}"
+    );
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }
 
 #[tokio::test]
-async fn adopt_existing_skips_an_app_with_no_uid() {
+async fn adopt_existing_keeps_the_saved_mapping_when_it_only_observes() {
     let server = MockServer::start().await;
-    mount_configmap_not_found(&server).await;
-    mount_status(&server, json!([])).await;
-    mount_register_ok(&server).await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let renamed = json!({ "id": 42, "name": "other", "type": "sonarr" });
+    let namesake = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([renamed, namesake])).await;
     mount_configmap_patch_ok(&server).await;
-
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let houndarr = houndarr_client(&server).await;
-    let mut no_uid = discovered("sonarr-1", AppType::Sonarr);
-    no_uid.uid = String::new();
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    let error = adopt_existing(
-        &client,
-        &app(false, None),
-        &houndarr,
-        &[no_uid, discovered("sonarr-2", AppType::Sonarr)],
-    )
-    .await
-    .expect_err("an app with no uid is a reported failure");
-    assert!(error.to_string().contains("no metadata.uid"), "{error}");
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
 
+    let posted = posted_paths(&server).await;
+    assert!(posted.is_empty(), "{posted:?}");
     let requests = server.received_requests().await.expect("requests");
-    let registered: Vec<_> = requests
-        .iter()
-        .filter(|r| r.url.path() == "/settings/instances")
-        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-        .collect();
-    assert!(
-        registered.iter().any(|body| body.contains("sonarr-2")),
-        "{registered:?}"
-    );
-    assert!(
-        !registered.iter().any(|body| body.contains("sonarr-1")),
-        "{registered:?}"
-    );
+    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }

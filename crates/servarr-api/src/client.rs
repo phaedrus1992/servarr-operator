@@ -24,6 +24,11 @@ pub enum ApiError {
     /// The pages of a list did not add up. The text is written by the operator.
     #[error("incomplete snapshot: {0}")]
     IncompleteSnapshot(&'static str),
+
+    /// A page does not have the shape that the client reads. This crate writes the text,
+    /// and it holds no response content, so it is safe to log.
+    #[error("{0}")]
+    UnexpectedPage(String),
     /// The request got no usable answer, so there is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
@@ -75,6 +80,7 @@ impl ApiError {
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, .. } => (*kind).to_string(),
+            Self::UnexpectedPage(detail) => detail.clone(),
         }
     }
 }

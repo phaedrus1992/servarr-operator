@@ -4,7 +4,13 @@ set -euo pipefail
 # Kill the current port-forwarder when the script exits, so an interrupted run
 # does not leave it running.
 PF_PID=""
-trap 'if [[ -n "$PF_PID" ]]; then kill "$PF_PID" 2>/dev/null || true; wait "$PF_PID" 2>/dev/null || true; fi' EXIT
+stop_pf() {
+  [[ -n "$PF_PID" ]] || return 0
+  kill "$PF_PID" 2>/dev/null || true
+  wait "$PF_PID" 2>/dev/null || true
+  PF_PID=""
+}
+trap stop_pf EXIT
 
 # App name -> default port mapping (from image-defaults.toml)
 declare -A APP_PORTS=(
@@ -81,7 +87,7 @@ for app in "${APPS[@]}"; do
 
   # Start port-forward in background
   kubectl port-forward "deployment/${app}" "${local_port}:${port}" &
-  pf_pid=$!
+  PF_PID=$!
 
   # Wait for port-forward to be ready
   sleep 3
@@ -90,8 +96,7 @@ for app in "${APPS[@]}"; do
   status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "http://localhost:${local_port}/" 2>/dev/null || echo "000")
 
   # Kill port-forward
-  kill "$pf_pid" 2>/dev/null || true
-  wait "$pf_pid" 2>/dev/null || true
+  stop_pf
 
   if [[ "$status" == "000" ]]; then
     echo "FAIL (no response)"
@@ -228,9 +233,7 @@ print(pods[0]["metadata"]["name"] if pods else "")
   sleep 3
   local result=0
   "$check_fn" "$lport" || result=$?
-  kill "$PF_PID" 2>/dev/null || true
-  wait "$PF_PID" 2>/dev/null || true
-  PF_PID=""
+  stop_pf
   return "$result"
 }
 
@@ -250,7 +253,7 @@ cred_fail=0
 check_sonarr_auth() {
   local lport=$1
 
-  local deadline=$(( $(date +%s) + 60 ))
+  local deadline=$(($(date +%s) + 60))
   while true; do
     # Step 1: unauthenticated API must return 401.
     local status_api
@@ -274,7 +277,7 @@ check_sonarr_auth() {
     if [[ "$login_status" != "200" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-sonarr: FAIL (expected /login to return 200, got ${login_status}" \
-            "— first-run setup wizard may still be active)"
+          "— first-run setup wizard may still be active)"
         return 1
       fi
       sleep 10
@@ -370,7 +373,7 @@ check_transmission_auth() {
   kubectl exec "pod/${PF_POD}" -c transmission -- \
     stat -c '%n %u:%g %a %y' /config /config/settings.json 2>&1 | sed 's/^/    /'
 
-  local deadline=$(( $(date +%s) + 60 ))
+  local deadline=$(($(date +%s) + 60))
   while true; do
     # Step 1: get the session ID with the admin credentials.
     local challenge session_id curl_rc=0
@@ -420,8 +423,8 @@ check_transmission_auth() {
 
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
-          "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
-          "curl exits ${no_auth_rc} and ${with_auth_rc})"
+        "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
+        "curl exits ${no_auth_rc} and ${with_auth_rc})"
       dump_transmission_pod
       return 1
     fi
@@ -443,7 +446,7 @@ check_jellyfin_auth() {
   auth_header='MediaBrowser Client="servarr-operator", Device="servarr-operator",'
   auth_header+=' DeviceId="servarr-operator-device", Version="1.0.0"'
 
-  local deadline=$(( $(date +%s) + 60 ))
+  local deadline=$(($(date +%s) + 60))
   while true; do
     local status
     status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 \
