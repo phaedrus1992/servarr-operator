@@ -19,7 +19,7 @@
 #
 # Exit code is the cargo-mutants exit code:
 #   0 all mutants caught, 2 survivors, 3 timeout, 4 baseline failed, 70 error.
-# ---
+# end-of-help
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
 
 usage() {
-  sed -n '3,/^# ---/{/^# ---/!p;}' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,/^# end-of-help$/{/^# end-of-help$/!p;}' "$0" | sed 's/^# \{0,1\}//'
 }
 
 output_dir=""
@@ -51,9 +51,6 @@ while [[ $# -gt 0 ]]; do
       echo "error: $1 needs a directory argument" >&2
       exit 70
     fi
-    # Resolve to an absolute path, because the script cd's to the repo root
-    # before running cargo-mutants.
-    [[ "$output_dir" == /* ]] || output_dir="$PWD/$output_dir"
     shift 2
     ;;
   --output=*)
@@ -62,9 +59,6 @@ while [[ $# -gt 0 ]]; do
       echo "error: --output needs a directory argument" >&2
       exit 70
     fi
-    # Resolve to an absolute path, because the script cd's to the repo root
-    # before running cargo-mutants.
-    [[ "$output_dir" == /* ]] || output_dir="$PWD/$output_dir"
     shift
     ;;
   *)
@@ -74,6 +68,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# A relative output path belongs to the directory of the caller.
+[[ -z "$output_dir" || "$output_dir" == /* ]] || output_dir="$PWD/$output_dir"
 cd "$ROOT_DIR"
 
 if ! command -v cargo-mutants >/dev/null 2>&1; then
