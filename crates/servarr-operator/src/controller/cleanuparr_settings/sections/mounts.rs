@@ -79,3 +79,45 @@ mod mount_properties {
         }
     }
 }
+
+#[cfg(test)]
+mod data_mount_tests {
+    use super::*;
+
+    fn cleanuparr(persistence: Value) -> ServarrApp {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1",
+            "kind": "ServarrApp",
+            "metadata": { "name": "cleanuparr", "namespace": "media" },
+            "spec": { "app": "Cleanuparr", "persistence": persistence },
+        }))
+        .expect("a valid app")
+    }
+
+    #[test]
+    fn every_volume_except_config_can_hold_downloads() {
+        let app = cleanuparr(serde_json::json!({
+            "volumes": [{ "name": "data", "mountPath": "/data", "size": "1Gi" }],
+            "nfsMounts": [
+                { "name": "media", "server": "nas", "path": "/m", "mountPath": "/media" }
+            ],
+        }));
+
+        let mounts = data_mounts(&app).map_err(|f| f.message).expect("mounts");
+
+        assert!(mounts.iter().any(|m| m == "/data"), "{mounts:?}");
+        assert!(mounts.iter().any(|m| m == "/media"), "{mounts:?}");
+        assert!(!mounts.iter().any(|m| m == "/config"), "{mounts:?}");
+    }
+
+    #[test]
+    fn a_duplicate_volume_name_is_service_unavailable() {
+        let volume = serde_json::json!({ "name": "data", "mountPath": "/data", "size": "1Gi" });
+        let app = cleanuparr(serde_json::json!({ "volumes": [volume.clone(), volume] }));
+
+        let failed = data_mounts(&app).expect_err("duplicate names are refused");
+
+        assert_eq!(failed.reason, "ServiceUnavailable");
+        assert!(failed.message.contains("volumes"), "{}", failed.message);
+    }
+}
