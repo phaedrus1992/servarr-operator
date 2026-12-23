@@ -93,10 +93,10 @@ fn classify_success_body(body: String) -> Result<String, ApiError> {
 /// Generic API response for server listings.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct ServerResponse {
-    pub id: Option<i32>,
+    pub(crate) id: Option<i32>,
     #[serde(rename = "serverName", alias = "name")]
     pub name: String,
-    pub url: String,
+    pub(crate) url: String,
 }
 
 impl MaintainerrClient {

@@ -87,7 +87,7 @@ This covers every rule field with one check and no second list of expected value
 - A seeding rule has at least one category, a ratio or a seed time that is not negative, and the values are -1 (off) or higher.
 - The target category of a dead-torrent or unlinked rule is not one of its categories (compared without case).
 - `arrFailedImportMaxStrikes` is -1, 0, or at least 3.
-- A size or speed text is passed to Cleanuparr as written. The operator checks only its length and that it holds no control character. Cleanuparr checks the format, and a refusal is reported as `ApplyFailed`.
+- A size or speed text is passed to Cleanuparr as written. The operator checks its length, that it holds no control character, and that it matches the format Cleanuparr accepts: a number followed by a space and one of KB, MB, or GB (case-insensitive). A value that does not match is rejected at admission.
 
 ## Not in this version
 

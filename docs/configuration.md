@@ -1033,7 +1033,12 @@ Sync and settings writes wait until `BootstrapReady` is `True`.
 The Gateway route of the app is not made until `BootstrapReady` is `True`.
 An existing route stays in place.
 The first-run setup routes of Cleanuparr need no login.
-The operator does not set a NetworkPolicy for them, so run a fresh install only in a network that you trust.
+The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#973).
+The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+If you delete the data volume of the app, the restriction does not return.
+The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
+When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
+The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1376,6 +1381,7 @@ It only reads from the app.
 | `windowDays` | `uint32` | `7` (1 to 30) |
 | `minimumGrabs` | `uint32` | `3` (2 to 100) |
 | `reportLimit` | `uint32` | `20` (1 to 100) |
+| `tagDetectedItems` | `bool` | `false` |
 
 ```yaml
 spec:
@@ -1411,6 +1417,12 @@ Detection needs `apiKeySecret`.
 If the window holds more than 10,000 records, the read fails. Lower `windowDays`.
 The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts the looping items.
 
+When `tagDetectedItems` is `true`, the operator adds a `looping` tag to the parent entity of each detected item.
+Sonarr tags the series, Radarr the movie, and Lidarr the artist.
+The operator keeps every existing tag and never removes one.
+A tag write failure is visible and does not remove the detection result.
+A `DownloadLoopTagFailed` Event appears when a tag write fails.
+
 ---
 
 ### `houndarrSync`
@@ -1423,25 +1435,72 @@ Configures Houndarr cross-app synchronization. Only applies to `Houndarr`-type a
 |---|---|---|
 | `enabled` | `bool` | `false` |
 | `namespaceScope` | `string` | Same namespace as the Houndarr CR |
+| `adoptExistingRegistrations` | `bool` | `false` |
 | `searchDefaults.missingEnabled` | `bool` | `true` |
 | `searchDefaults.cutoffEnabled` | `bool` | `true` |
 | `searchDefaults.upgradeEnabled` | `bool` | `true` |
 | `searchDefaults.batchSize` | `uint32`, 1 or more | Unset, so Houndarr uses its default |
 | `searchDefaults.hourlyCap` | `uint32` | Unset, so Houndarr uses its default |
 | `searchDefaults.sonarrSearchMode` | `episode` or `season_context` | Unset, so Houndarr uses its default |
-| `adminCredentialsSecret` | `string` | **Required.** Secret with `username`/`password` keys for Houndarr's own login |
+| `adminCredentialsSecret` | `string` | Legacy fallback. Secret with `username`/`password` keys for Houndarr's own login |
+
+The operator reads the admin credentials from the generic `adminCredentials.secretName` when it is set.
+The legacy `adminCredentialsSecret` is the fallback for installations that predate the generic reference (#786).
+When both are set, they must name the same Secret; the webhook rejects a mismatch.
 
 ```yaml
 spec:
   app: Houndarr
+  adminCredentials:
+    secretName: houndarr-admin
   houndarrSync:
     enabled: true
-    adminCredentialsSecret: houndarr-admin
 ```
 
-`searchDefaults` applies only when the operator registers an instance.
-The operator does not change an instance that Houndarr already has.
+`searchDefaults` applies when the operator registers an instance (#924).
+For an instance that the operator already manages, only the three search modes apply.
+`batchSize`, `hourlyCap`, and `sonarrSearchMode` do not change on an existing instance.
+The operator keeps a mapping from the source app UID to the Houndarr instance ID in a ConfigMap owned by the Houndarr CR.
+When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match the discovered app.
+When `adoptExistingRegistrations` is `false`, or when the identity does not match, the instance stays unmanaged and the `ExistingRegistrationUnmanaged` condition names it.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
+
+#### Houndarr first-run setup
+
+A `Houndarr` app with `adminCredentials` gets its admin account from the operator (#786).
+The operator never edits the `adminCredentials` Secret.
+The `username` must have 3 to 32 characters, and the `password` must have at least 8 characters.
+
+The operator takes these steps on each reconcile:
+
+1. It reads the setup state of Houndarr. When no account exists, it makes one from the Secret.
+2. It logs in with the credentials. The `BootstrapReady` condition becomes `True` after login works.
+
+Sync waits until `BootstrapReady` is `True`.
+The Gateway route of the app is not made until `BootstrapReady` is `True`.
+An existing route stays in place.
+The first-run setup routes of Houndarr need no login.
+The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#786).
+The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+If you delete the data volume of the app, the restriction does not return.
+The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
+When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
+The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+
+The reasons of `BootstrapReady` when it is `False`:
+
+| Reason | Meaning |
+|---|---|
+| `AdminCredentialsSecretMissing` | The operator cannot read the Secret. |
+| `AdminCredentialsIncomplete` | The Secret has no `username` or `password` key. |
+| `BootstrapCredentialsInvalid` | The user name or password is outside the Houndarr limits. |
+| `BootstrapSetupRejected` | Houndarr rejects the setup form. |
+| `BootstrapCredentialsRejected` | Houndarr rejects the credentials of an existing account. |
+| `BootstrapRecoveryRequired` | Houndarr has an account that the operator did not make. Verify the credentials or reset the account. |
+| `BootstrapRateLimited` | Houndarr limits the login rate. The operator waits. |
+| `HoundarrUnreachable` | Houndarr gives no answer. |
+| `HoundarrUnexpectedResponse` | Houndarr gives an answer that the operator cannot use. |
+| `ServiceUnavailable` | The operator cannot build the Houndarr Service URL. |
 
 ---
 

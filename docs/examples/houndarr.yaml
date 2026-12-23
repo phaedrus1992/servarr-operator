@@ -1,14 +1,30 @@
 # Houndarr — rate-limited missing/cutoff/upgrade searches against
 # Sonarr/Radarr/Lidarr/Readarr. Houndarr has no JSON registration API, so
-# houndarrSync logs in as adminCredentialsSecret's username/password and
-# drives its session/CSRF-protected settings form on every reconcile — a
-# stopgap until Houndarr gains a proper JSON API upstream.
+# houndarrSync logs in as the admin account and drives its session/CSRF-
+# protected settings form on every reconcile — a stopgap until Houndarr
+# gains a proper JSON API upstream.
+#
+# adminCredentials makes the operator set up the Houndarr admin account on
+# first run. The operator logs in with the credentials to verify the account.
+# Without adminCredentials, create the account in the Houndarr UI yourself and
+# name its Secret in houndarrSync.adminCredentialsSecret (legacy fallback).
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: houndarr-admin
+type: Opaque
+stringData:
+  username: operator # 3 to 32 characters
+  password: change-me-please # at least 8 characters
+---
 apiVersion: servarr.dev/v1alpha1
 kind: ServarrApp
 metadata:
   name: houndarr
 spec:
   app: Houndarr
+  adminCredentials:
+    secretName: houndarr-admin
   houndarrSync:
     enabled: true
-    adminCredentialsSecret: houndarr-admin

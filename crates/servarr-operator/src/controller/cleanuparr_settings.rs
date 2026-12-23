@@ -2,8 +2,6 @@
 //!
 //! Design: docs/designs/792-expose-cleanuparr-s-own-feature-toggles-in-the-crd-default-them-on.md
 
-use std::path::Path;
-
 use kube::{Client, ResourceExt};
 use serde_json::Value;
 use servarr_api::{CleanuparrClient, ConfigSection, TenantSafeMessage};
@@ -18,11 +16,11 @@ use super::cleanuparr_bootstrap::{self, Outcome};
 
 mod plan;
 mod prerequisites;
+mod queue_doc;
 mod rule_sync;
 mod rules;
+mod sections;
 mod verify;
-
-use plan::OrphanedError;
 
 /// The type name that Cleanuparr gives a Transmission download client.
 const TRANSMISSION: &str = "Transmission";
@@ -52,6 +50,10 @@ struct Snapshot {
 struct Target<'a> {
     entry: &'a CleanuparrOrphanedFiles,
     client_id: Option<String>,
+    /// The reason the client lookup failed, when it did. The orphaned section
+    /// reports this instead of a generic "no client with this name", so a
+    /// duplicate name is not reported as a missing one.
+    client_failure: Option<Failure>,
     existing: Option<Value>,
 }
 
@@ -153,55 +155,88 @@ async fn reconcile(
             format!("list download clients: {}", e.log_summary()),
         )
     })?;
-    let refs = rule_sync::resolve_refs(client, app, cfg, &saved).await?;
-    let ids = rule_sync::matched_ids(&refs);
-    let targets = resolve_targets(cfg, &refs, &snap);
+    let ids = rule_sync::read_client_ids(client, app).await?;
+    let targets = rule_sync::resolve_targets(cfg, &ids, &saved, &snap);
 
     // An explicit false is always actionable, whatever the other prerequisites say.
     let disables = disable_writes(cfg, &snap, &targets);
     let mut report = Report::default();
     run_writes(api, disables, &mut report).await;
 
-    let unmatched = rule_sync::unmatched_rule_refs(cfg, &refs);
-    if !unmatched.is_empty() {
-        return Err(failure("ConfigurationRequired", unmatched.join("; ")));
+    // Each section prepares on its own, so one bad reference or one failed read
+    // does not stop the other sections (#981).
+    let mut prepared: Vec<sections::Section> = Vec::new();
+    if cfg.queue_cleaner_enabled {
+        prepared.push(sections::queue(api, cfg, &snap).await);
     }
-    let (mut config, enable) = enable_writes(app, cfg, &snap, &targets)?;
-    let state = rule_sync::read_rule_state(api, cfg, &ids).await?;
-    config.extend(
-        rules::plan(cfg, &ids, &state, &snap.download)
-            .into_iter()
-            .map(|w| Write {
-                name: w.name,
-                kind: WriteKind::Rule(w.op),
-            }),
-    );
-    if !config.is_empty() || !enable.is_empty() {
-        prerequisites::check(client, app, cfg, api, &saved).await?;
-        // Non-destructive settings first, so a failed enable leaves the safe state.
-        run_writes(api, config, &mut report).await;
-        if report.failed.is_empty() {
-            run_writes(api, enable, &mut report).await;
+    if cfg.content_blocker_enabled {
+        prepared.push(sections::content(cfg, &snap));
+    }
+    if cfg.download_cleaner_enabled {
+        prepared.push(sections::download(api, cfg, &ids, &saved, &snap).await);
+    }
+    if cfg.orphaned_files_enabled {
+        prepared.push(sections::orphaned(app, &targets));
+    }
+
+    let mut failures = Vec::new();
+    let mut config = Vec::new();
+    let mut enable = Vec::new();
+    for section in prepared {
+        failures.extend(section.failures);
+        config.extend(section.config);
+        enable.extend(section.enable);
+    }
+    // A scan that the spec turns off must not be skipped without a message.
+    if !cfg.orphaned_files_enabled {
+        let refs = cfg.orphaned_files.iter().map(|e| &e.transmission_ref);
+        failures.extend(refs.filter_map(|r| rule_sync::find_client(&ids, &saved, r).err()));
+    }
+    let prerequisite = if config.is_empty() && enable.is_empty() {
+        Ok(())
+    } else {
+        prerequisites::check(client, app, cfg, api, &saved).await
+    };
+    match prerequisite {
+        Err(f) => failures.push(f),
+        // A failed section holds no writes, so the other sections still apply (#981).
+        Ok(()) => {
+            // Non-destructive settings first, so a failed enable leaves the safe state.
+            run_writes(api, config, &mut report).await;
+            if report.failed.is_empty() {
+                run_writes(api, enable, &mut report).await;
+            }
         }
     }
     if !report.failed.is_empty() {
-        return Err(failure("ApplyFailed", report.describe()));
+        failures.push(failure("ApplyFailed", report.describe()));
     }
-    verify::verify(api, cfg, &targets, &ids).await
+    if !failures.is_empty() {
+        return Err(sections::combine(failures));
+    }
+    let (matched, _) = rule_sync::match_cleaner_refs(cfg, &ids, &saved)?;
+    verify::verify(api, cfg, &targets, &matched).await
 }
 
 #[derive(Default)]
 struct Report {
     done: Vec<String>,
     failed: Vec<String>,
+    first_error: Option<String>,
 }
 
 impl Report {
     fn describe(&self) -> String {
+        let cause = self
+            .first_error
+            .as_ref()
+            .map(|e| format!("; cause: {e}"))
+            .unwrap_or_default();
         format!(
-            "written: [{}]; failed: [{}]; see the operator log for the cause",
+            "written: [{}]; failed: [{}]{}",
             self.done.join(", "),
-            self.failed.join(", ")
+            self.failed.join(", "),
+            cause
         )
     }
 }
@@ -216,8 +251,12 @@ async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, report: &mut Rep
         match result {
             Ok(()) => report.done.push(write.name),
             Err(e) => {
-                tracing::warn!(section = %write.name, error = %e.log_summary(),
+                let summary = e.log_summary();
+                tracing::warn!(section = %write.name, error = %summary,
                     "Cleanuparr rejected a settings write");
+                if report.first_error.is_none() {
+                    report.first_error = Some(summary);
+                }
                 report.failed.push(write.name);
             }
         }
@@ -245,29 +284,6 @@ async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
         download: read(ConfigSection::DownloadCleaner).await?,
         malware: read(ConfigSection::MalwareBlocker).await?,
     })
-}
-
-/// Match each `orphanedFiles` entry to its saved Transmission download client.
-fn resolve_targets<'a>(
-    cfg: &'a CleanuparrConfig,
-    refs: &std::collections::BTreeMap<String, Option<String>>,
-    snap: &Snapshot,
-) -> Vec<Target<'a>> {
-    cfg.orphaned_files
-        .iter()
-        .map(|entry| {
-            let client_id = refs.get(&entry.transmission_ref).cloned().flatten();
-            let existing = client_id
-                .as_deref()
-                .and_then(|id| plan::existing_orphaned(&snap.download, id))
-                .cloned();
-            Target {
-                entry,
-                client_id,
-                existing,
-            }
-        })
-        .collect()
 }
 
 fn disable_writes(cfg: &CleanuparrConfig, snap: &Snapshot, targets: &[Target<'_>]) -> Vec<Write> {
@@ -322,154 +338,6 @@ fn orphaned_write(entry: &CleanuparrOrphanedFiles, id: &str, doc: Value) -> Writ
         name: format!("orphanedFiles/{}", entry.transmission_ref),
         kind: WriteKind::Orphaned(id.to_owned(), doc),
     }
-}
-
-/// The writes that set non-destructive fields, and the writes that turn features on.
-fn enable_writes(
-    app: &ServarrApp,
-    cfg: &CleanuparrConfig,
-    snap: &Snapshot,
-    targets: &[Target<'_>],
-) -> Result<(Vec<Write>, Vec<Write>), Failure> {
-    let (mut config, mut enable) = (Vec::new(), Vec::new());
-    if cfg.content_blocker_enabled {
-        let mut doc = snap.malware.clone();
-        if let Some(with_list) = plan::with_blocklist(&doc, &cfg.blocklist_url) {
-            doc = with_list;
-            config.push(section_write(
-                "contentBlocker",
-                ConfigSection::MalwareBlocker,
-                doc.clone(),
-            ));
-        }
-        if let Some(on) = plan::with_enabled(&doc, true) {
-            enable.push(section_write(
-                "contentBlocker",
-                ConfigSection::MalwareBlocker,
-                on,
-            ));
-        }
-    }
-    if cfg.queue_cleaner_enabled {
-        // The failed-import settings are in the same document as the flag, so the flag is
-        // set on the document that already holds them.
-        let mut doc = snap.queue.clone();
-        if let Some(settings) = rules::queue_document(&doc, &cfg.queue_cleaner) {
-            doc = settings;
-            config.push(section_write(
-                "queueCleaner settings",
-                ConfigSection::QueueCleaner,
-                doc.clone(),
-            ));
-        }
-        if let Some(on) = plan::with_enabled(&doc, true) {
-            enable.push(section_write(
-                "queueCleaner",
-                ConfigSection::QueueCleaner,
-                on,
-            ));
-        }
-    }
-    if cfg.download_cleaner_enabled
-        && let Some(on) = plan::with_enabled(&snap.download, true)
-    {
-        enable.push(section_write(
-            "downloadCleaner",
-            ConfigSection::DownloadCleaner,
-            on,
-        ));
-    }
-    if cfg.orphaned_files_enabled {
-        orphaned_enable_writes(app, targets, &mut config, &mut enable)?;
-    }
-    Ok((config, enable))
-}
-
-fn orphaned_enable_writes(
-    app: &ServarrApp,
-    targets: &[Target<'_>],
-    config: &mut Vec<Write>,
-    enable: &mut Vec<Write>,
-) -> Result<(), Failure> {
-    let mounts = data_mounts(app)?;
-    let mut missing = Vec::new();
-    for target in targets {
-        let name = &target.entry.transmission_ref;
-        let Some(id) = &target.client_id else {
-            missing.push(format!(
-                "{name}: no saved Transmission download client with this name"
-            ));
-            continue;
-        };
-        let current = target.existing.as_ref();
-        let was_on = current.is_some_and(plan::is_enabled);
-        let doc = match plan::orphaned_doc(current, target.entry, was_on) {
-            Ok(doc) => doc,
-            Err(OrphanedError::PathsMissing) => {
-                missing.push(format!(
-                    "{name}: scanDirectories and orphanedDirectory are required"
-                ));
-                continue;
-            }
-            Err(OrphanedError::Invalid(problems)) => {
-                missing.push(format!("{name}: {}", problems.join(", ")));
-                continue;
-            }
-        };
-        if let Some(outside) = outside_mounts(&doc, &mounts) {
-            missing.push(format!(
-                "{name}: '{outside}' is not under a downloads mount of Cleanuparr"
-            ));
-            continue;
-        }
-        if current != Some(&doc) {
-            config.push(orphaned_write(target.entry, id, doc.clone()));
-        }
-        if let Some(on) = plan::with_enabled(&doc, true) {
-            enable.push(orphaned_write(target.entry, id, on));
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(failure("ConfigurationRequired", missing.join("; ")))
-    }
-}
-
-/// The mount paths of the Cleanuparr volumes that can hold downloads: every volume except
-/// the config volume.
-fn data_mounts(app: &ServarrApp) -> Result<Vec<String>, Failure> {
-    let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to load app defaults: {e}"),
-        )
-    })?;
-    let persistence = defaults.resolve_persistence(app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to resolve the volumes: {e}"),
-        )
-    })?;
-    Ok(persistence
-        .volumes
-        .iter()
-        .filter(|v| v.name != "config")
-        .map(|v| v.mount_path.clone())
-        .chain(persistence.nfs_mounts.iter().map(|m| m.mount_path.clone()))
-        .collect())
-}
-
-/// The first scan or quarantine directory of the document that is outside every mount.
-fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
-    let inside = |dir: &str| mounts.iter().any(|m| Path::new(dir).starts_with(m));
-    let scan = doc.get("scanDirectories")?.as_array()?;
-    let quarantine = doc.get("orphanedDirectory").and_then(Value::as_str);
-    scan.iter()
-        .filter_map(Value::as_str)
-        .chain(quarantine)
-        .find(|dir| !inside(dir))
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

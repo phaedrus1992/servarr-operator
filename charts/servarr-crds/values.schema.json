@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "operatorNamespace": {
+      "type": "string",
+      "description": "Namespace where the operator is installed (used for webhook service reference). REQUIRED when webhook.enabled=true — there is no default."
+    },
+    "webhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable the webhook server."
+        },
+        "certIssuer": {
+          "type": "string",
+          "description": "cert-manager issuer name for webhook TLS."
+        },
+        "certIssuerKind": {
+          "type": "string",
+          "description": "cert-manager issuer kind (ClusterIssuer or Issuer)."
+        }
+      }
+    }
+  }
+}

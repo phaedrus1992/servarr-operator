@@ -3,6 +3,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::types::default_true;
 use super::{CleanuparrArrStrikes, CleanuparrDownloadCleaner, CleanuparrQueueCleaner};
 
 /// The strict Cleanuparr blocklist. It is the default of `blocklistUrl`.
@@ -89,10 +90,6 @@ pub struct CleanuparrOrphanedFiles {
     /// Delete quarantined files after this many hours. Unset keeps them until you remove them.
     #[serde(default)]
     pub purge_after_hours: Option<u32>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_blocklist_url() -> String {

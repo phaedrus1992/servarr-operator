@@ -60,8 +60,9 @@ SETTINGS_FILE="/config/settings.json"
 OVERRIDE_FILE="/scripts/settings-override.json"
 AUTH_FILE=""
 TMP=""
+DEST_TMP=""
 cleanup() {{
-  rm -f "$AUTH_FILE" "$TMP"
+  rm -f "$AUTH_FILE" "$TMP" "$DEST_TMP"
 }}
 trap cleanup EXIT
 
@@ -101,7 +102,7 @@ if [ -f /run/secrets/admin/username ] && [ -f /run/secrets/admin/password ]; the
   jq -n \
     --rawfile user /run/secrets/admin/username \
     --rawfile pass /run/secrets/admin/password \
-    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n"))}}' \
+    '{{"rpc-authentication-required": true, "rpc-username": ($user | rtrimstr("\n")), "rpc-password": ($pass | rtrimstr("\n")), "rpc-whitelist-enabled": false}}' \
     > "$AUTH_FILE"
 fi
 

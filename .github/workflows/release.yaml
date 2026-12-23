@@ -51,6 +51,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+      # Keyless cosign signing in _publish.yaml needs an OIDC token (#955).
+      id-token: write
     uses: ./.github/workflows/_publish.yaml
     with:
       image-tags: |-

@@ -607,7 +607,7 @@ fn test_deployment_ssh_bastion_shell_mode_home_mounts() {
 #[test]
 fn test_networkpolicy_builder() {
     let app = make_app(AppType::Sonarr);
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
 
     assert_eq!(np.metadata.name.as_deref(), Some("test-app"));
     let spec = np.spec.unwrap();
@@ -2246,7 +2246,7 @@ fn test_networkpolicy_gateway_namespace_ingress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2288,7 +2288,7 @@ fn test_networkpolicy_ssh_bastion_ingress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2330,7 +2330,7 @@ fn test_networkpolicy_transmission_peer_port() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2371,7 +2371,7 @@ fn test_networkpolicy_internet_egress_default_denied_cidrs() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2420,7 +2420,7 @@ fn test_networkpolicy_internet_egress_custom_denied_cidrs() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2479,7 +2479,7 @@ fn test_networkpolicy_custom_egress_rules() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2539,7 +2539,7 @@ fn test_networkpolicy_ssh_bastion_nfs_egress() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2580,7 +2580,7 @@ fn test_networkpolicy_allow_dns_false() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let egress = spec.egress.unwrap();
 
@@ -2903,7 +2903,7 @@ fn test_networkpolicy_allow_same_namespace_false() {
         status: None,
     };
 
-    let np = servarr_resources::networkpolicy::build(&app).unwrap();
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
     let spec = np.spec.unwrap();
     let ingress = spec.ingress.unwrap();
 
@@ -2912,6 +2912,233 @@ fn test_networkpolicy_allow_same_namespace_false() {
     assert!(
         ingress.is_empty(),
         "With allow_same_namespace=false and no other ingress sources, ingress rules should be empty"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cleanuparr first-run bootstrap NetworkPolicy (#973)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_restricts_to_operator() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: None, // No BootstrapReady condition → bootstrap pending
+    };
+
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have exactly one rule: operator-only
+    assert_eq!(
+        ingress.len(),
+        1,
+        "Bootstrap-pending Cleanuparr should have exactly one ingress rule"
+    );
+
+    let rule = &ingress[0];
+    let peers = rule.from.as_ref().expect("rule should have from peers");
+    assert_eq!(peers.len(), 1);
+    let peer = &peers[0];
+
+    // namespaceSelector should match the operator namespace
+    let ns_sel = peer
+        .namespace_selector
+        .as_ref()
+        .expect("should have namespace_selector");
+    let ns_labels = ns_sel
+        .match_labels
+        .as_ref()
+        .expect("namespace_selector should have match_labels");
+    assert_eq!(
+        ns_labels.get("kubernetes.io/metadata.name"),
+        Some(&"operator-ns".to_string())
+    );
+
+    // podSelector should match operator pods
+    let pod_sel = peer
+        .pod_selector
+        .as_ref()
+        .expect("should have pod_selector");
+    let pod_labels = pod_sel
+        .match_labels
+        .as_ref()
+        .expect("pod_selector should have match_labels");
+    assert_eq!(
+        pod_labels.get("app.kubernetes.io/name"),
+        Some(&"servarr-operator".to_string())
+    );
+}
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_ready_opens_normal_ingress() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap-ready".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: Some(ServarrAppStatus {
+            conditions: vec![Condition {
+                condition_type: "BootstrapReady".into(),
+                status: "True".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    };
+
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule, not the operator-only rule
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Bootstrap-ready Cleanuparr should have the normal same-namespace ingress rule"
+    );
+
+    // Should NOT have the operator-only rule
+    let operator_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.namespace_selector.as_ref().is_some_and(|ns| {
+                    ns.match_labels.as_ref().is_some_and(|labels| {
+                        labels.get("kubernetes.io/metadata.name")
+                            == Some(&"operator-ns".to_string())
+                    })
+                })
+            })
+        })
+    });
+    assert!(
+        operator_rule.is_none(),
+        "Bootstrap-ready Cleanuparr should not have the operator-only ingress rule"
+    );
+}
+
+#[test]
+fn test_networkpolicy_cleanuparr_bootstrap_no_operator_namespace_falls_back() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("cleanuparr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-bootstrap-no-ns".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Cleanuparr,
+            admin_credentials: Some(AdminCredentialsSpec {
+                secret_name: "cleanuparr-admin".into(),
+            }),
+            ..Default::default()
+        },
+        status: None, // No BootstrapReady condition → bootstrap pending
+    };
+
+    // operator_namespace = None → graceful degradation to normal rules
+    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule (default config allows it)
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Without OPERATOR_NAMESPACE, bootstrap-pending Cleanuparr should fall back to normal rules"
+    );
+}
+
+#[test]
+fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
+    let app = ServarrApp {
+        metadata: ObjectMeta {
+            name: Some("sonarr".into()),
+            namespace: Some("media".into()),
+            uid: Some("uid-np-non-cleanuparr".into()),
+            ..Default::default()
+        },
+        spec: ServarrAppSpec {
+            app: AppType::Sonarr,
+            ..Default::default()
+        },
+        status: None,
+    };
+
+    // operator_namespace is set, but the app is not Cleanuparr → normal rules
+    let np = servarr_resources::networkpolicy::build(&app, Some("operator-ns")).unwrap();
+    let spec = np.spec.unwrap();
+    let ingress = spec.ingress.unwrap();
+
+    // Should have the normal same-namespace rule
+    let same_ns_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .is_some_and(|sel| sel.match_labels.is_none())
+            })
+        })
+    });
+    assert!(
+        same_ns_rule.is_some(),
+        "Non-Cleanuparr app should have normal ingress rules regardless of operator_namespace"
+    );
+
+    // Should NOT have the operator-only rule
+    let operator_rule = ingress.iter().find(|r| {
+        r.from.as_ref().is_some_and(|peers| {
+            peers.iter().any(|p| {
+                p.namespace_selector.as_ref().is_some_and(|ns| {
+                    ns.match_labels.as_ref().is_some_and(|labels| {
+                        labels.get("kubernetes.io/metadata.name")
+                            == Some(&"operator-ns".to_string())
+                    })
+                })
+            })
+        })
+    });
+    assert!(
+        operator_rule.is_none(),
+        "Non-Cleanuparr app should not have the operator-only ingress rule"
     );
 }
 
@@ -4090,4 +4317,211 @@ fn test_deployment_seerr_config_ownership_migration_is_off_by_default() {
     assert!(!has_migrate_config_ownership_container(&app));
     app.spec.app_config = Some(AppConfig::Seerr(Box::default()));
     assert!(!has_migrate_config_ownership_container(&app));
+}
+
+// ---------------------------------------------------------------------------
+// #466: drift guards for independently-maintained lists
+// ---------------------------------------------------------------------------
+
+/// The first (main) container of a built deployment.
+fn first_container(deploy: &Deployment) -> &k8s_openapi::api::core::v1::Container {
+    deploy
+        .spec
+        .as_ref()
+        .and_then(|s| s.template.spec.as_ref())
+        .and_then(|s| s.containers.first())
+        .expect("deployment must have a main container")
+}
+
+/// The pod spec of a built deployment.
+fn pod_spec(deploy: &Deployment) -> &k8s_openapi::api::core::v1::PodSpec {
+    deploy
+        .spec
+        .as_ref()
+        .and_then(|s| s.template.spec.as_ref())
+        .expect("deployment must have a pod spec")
+}
+
+/// #466 drift guard: the `AppType` -> API-key env var name match in
+/// `deployment::build` hardcodes `SONARR__AUTH__APIKEY` and friends with no
+/// compile-time link to the app name. A wrong name silently deploys the app
+/// without API key configuration taking effect. This test derives the injected
+/// env var from a real build and checks the name for each *arr app, and that a
+/// non-*arr app gets none.
+#[test]
+fn test_api_key_env_var_drift_guard() {
+    // The four Servarr v3 apps accept an API key through the ASP.NET Core
+    // double-underscore env var override. The expected name is `<APP>__AUTH__APIKEY`.
+    let arr_apps = [
+        (AppType::Sonarr, "SONARR__AUTH__APIKEY"),
+        (AppType::Radarr, "RADARR__AUTH__APIKEY"),
+        (AppType::Lidarr, "LIDARR__AUTH__APIKEY"),
+        (AppType::Prowlarr, "PROWLARR__AUTH__APIKEY"),
+    ];
+
+    for (app_type, expected_env) in arr_apps {
+        let mut app = make_app(app_type.clone());
+        app.spec.api_key_secret = Some("test-key".into());
+        let deploy = build_deployment(&app);
+        let env = first_container(&deploy).env.as_ref().unwrap();
+        let apikey = env
+            .iter()
+            .find(|e| e.name.ends_with("__AUTH__APIKEY"))
+            .unwrap_or_else(|| {
+                panic!("{app_type:?} with api_key_secret must inject an API key env var")
+            });
+        assert_eq!(
+            apikey.name, expected_env,
+            "API key env var name drifted for {app_type:?}"
+        );
+        // The value comes from the referenced Secret, not a literal.
+        let secret_ref = apikey
+            .value_from
+            .as_ref()
+            .and_then(|s| s.secret_key_ref.as_ref())
+            .expect("API key env var must use a secretKeyRef");
+        assert_eq!(secret_ref.name, "test-key");
+        assert_eq!(secret_ref.key, "api-key");
+    }
+
+    // A non-*arr app gets no API key env var even when api_key_secret is set.
+    for app_type in [AppType::Sabnzbd, AppType::Transmission, AppType::Bazarr] {
+        let mut app = make_app(app_type.clone());
+        app.spec.api_key_secret = Some("test-key".into());
+        let deploy = build_deployment(&app);
+        let env = first_container(&deploy).env.as_ref().unwrap();
+        assert!(
+            env.iter().all(|e| !e.name.ends_with("__AUTH__APIKEY")),
+            "{app_type:?} must not get an API key env var"
+        );
+    }
+}
+
+/// #466 drift guard: the Bazarr init ConfigMap (`configmap::build_bazarr_init`)
+/// and the deployment's Bazarr volume + init container (`deployment::build`)
+/// each check `AppType::Bazarr` independently, the same class of duplication as
+/// #408. This test derives the ConfigMap side from a real build and
+/// cross-checks it against the deployment side for every `AppType`, so the two
+/// cannot drift.
+#[test]
+fn test_bazarr_init_drift_guard() {
+    for app_type in &ALL_APP_TYPES {
+        let app = make_app(app_type.clone());
+        let init_cm = servarr_resources::configmap::build_bazarr_init(&app);
+        let deploy = build_deployment(&app);
+        let spec = pod_spec(&deploy);
+
+        let has_init_volume = spec
+            .volumes
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|vol| vol.name == "bazarr-init-scripts"));
+        let has_init_container = spec
+            .init_containers
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|ic| ic.name == "bazarr-init"));
+
+        if init_cm.is_some() {
+            assert!(
+                has_init_volume,
+                "Bazarr init ConfigMap exists but no bazarr-init-scripts volume for {app_type:?}"
+            );
+            assert!(
+                has_init_container,
+                "Bazarr init ConfigMap exists but no bazarr-init init container for {app_type:?}"
+            );
+        } else {
+            assert!(
+                !has_init_volume,
+                "bazarr-init-scripts volume present without an init ConfigMap for {app_type:?}"
+            );
+            assert!(
+                !has_init_container,
+                "bazarr-init init container present without an init ConfigMap for {app_type:?}"
+            );
+        }
+    }
+}
+
+/// #466 drift guard: `SSH_MANAGED_ENV` in `deployment::build` lists the env var
+/// names the operator protects from user override for the SSH bastion. Adding a
+/// new operator-managed SSH setting without updating this list could let an
+/// unsafe user override slip through. This test drives a bastion that sets every
+/// managed env var, supplies a user env var that tries to override each managed
+/// name, and checks that the operator's value wins while an unmanaged name
+/// passes through.
+#[test]
+fn test_ssh_managed_env_drift_guard() {
+    // The env var names the operator manages for SSH bastion security. This
+    // mirrors `SSH_MANAGED_ENV` in `deployment::build`; if that list grows, this
+    // test's override attempt for the new name is not covered until it is added
+    // here, which is the point of the guard.
+    let managed = [
+        "SSH_USERS",
+        "SSH_ENABLE_PASSWORD_AUTH",
+        "TCP_FORWARDING",
+        "GATEWAY_PORTS",
+        "SFTP_MODE",
+        "SFTP_CHROOT",
+    ];
+
+    // A bastion configured to set every managed env var, plus a user env var
+    // that tries to override each managed name with a sentinel value.
+    let mut app = make_app(AppType::SshBastion);
+    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
+        users: vec![SshUser {
+            name: "alice".into(),
+            uid: 1000,
+            gid: 1000,
+            mode: SshMode::Shell,
+            public_keys: "ssh-ed25519 AAAA".into(),
+            ..Default::default()
+        }],
+        enable_password_auth: false, // sets SSH_ENABLE_PASSWORD_AUTH=false
+        tcp_forwarding: true,        // sets TCP_FORWARDING=true
+        gateway_ports: true,         // sets GATEWAY_PORTS=true
+        disable_sftp: true,          // sets SFTP_MODE=false
+        sftp_chroot: "/custom".into(), // sets SFTP_CHROOT=/custom
+        motd: "hello".into(),        // sets MOTD (not managed)
+    }));
+    // User tries to override every managed name. Each must be dropped.
+    app.spec.env = managed
+        .iter()
+        .map(|name| servarr_crds::EnvVar {
+            name: (*name).to_string(),
+            value: "user-override".to_string(),
+        })
+        .collect();
+
+    let deploy = build_deployment(&app);
+    let env = first_container(&deploy).env.as_ref().unwrap();
+
+    // Each managed name appears exactly once, with the operator's value, never
+    // the user's sentinel.
+    for name in managed {
+        let occurrences: Vec<_> = env.iter().filter(|e| e.name == *name).collect();
+        assert_eq!(
+            occurrences.len(),
+            1,
+            "{name} must appear exactly once (user override dropped), got {}",
+            occurrences.len()
+        );
+        assert_ne!(
+            occurrences[0].value.as_deref(),
+            Some("user-override"),
+            "{name} kept the user override instead of the operator value"
+        );
+    }
+
+    // An unmanaged name passes through untouched.
+    app.spec.env.push(servarr_crds::EnvVar {
+        name: "CUSTOM_VAR".to_string(),
+        value: "user-value".to_string(),
+    });
+    let deploy = build_deployment(&app);
+    let env = first_container(&deploy).env.as_ref().unwrap();
+    assert!(
+        env.iter()
+            .any(|e| e.name == "CUSTOM_VAR" && e.value.as_deref() == Some("user-value")),
+        "an unmanaged user env var must pass through"
+    );
 }

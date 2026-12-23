@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Kill the current port-forwarder when the script exits, so an interrupted run
+# does not leave it running.
+PF_PID=""
+trap 'if [[ -n "$PF_PID" ]]; then kill "$PF_PID" 2>/dev/null || true; wait "$PF_PID" 2>/dev/null || true; fi' EXIT
+
 # App name -> default port mapping (from image-defaults.toml)
 declare -A APP_PORTS=(
   [bazarr]=6767
@@ -219,13 +224,14 @@ print(pods[0]["metadata"]["name"] if pods else "")
   echo "  ${deploy}: port-forward to pod/${pod}"
   PF_POD="$pod"
   kubectl port-forward "pod/${pod}" "${lport}:${rport}" &>/dev/null &
-  local pf_pid=$!
+  PF_PID=$!
   sleep 3
   local result=0
-  $check_fn "$lport" || result=$?
-  kill "$pf_pid" 2>/dev/null || true
-  wait "$pf_pid" 2>/dev/null || true
-  return $result
+  "$check_fn" "$lport" || result=$?
+  kill "$PF_PID" 2>/dev/null || true
+  wait "$PF_PID" 2>/dev/null || true
+  PF_PID=""
+  return "$result"
 }
 
 cred_pass=0
@@ -268,7 +274,7 @@ check_sonarr_auth() {
     if [[ "$login_status" != "200" ]]; then
       if [[ $(date +%s) -ge $deadline ]]; then
         echo "  media-sonarr: FAIL (expected /login to return 200, got ${login_status}" \
-             "— first-run setup wizard may still be active)"
+            "— first-run setup wizard may still be active)"
         return 1
       fi
       sleep 10
@@ -328,8 +334,7 @@ fi
 # Retry up to 60s because auth is applied by a custom-cont-init.d script that
 # runs during container startup. ---
 session_id_from() {
-  awk 'BEGIN { IGNORECASE = 1 }
-       /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
+  awk 'tolower($0) ~ /x-transmission-session-id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
 dump_transmission_pod() {
@@ -415,8 +420,8 @@ check_transmission_auth() {
 
     if [[ $(date +%s) -ge $deadline ]]; then
       echo "  media-transmission: FAIL (expected no-creds=401 and correct-creds=200," \
-           "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
-           "curl exits ${no_auth_rc} and ${with_auth_rc})"
+          "got no-creds=${status_no_auth} and correct-creds=${status_with_auth};" \
+          "curl exits ${no_auth_rc} and ${with_auth_rc})"
       dump_transmission_pod
       return 1
     fi

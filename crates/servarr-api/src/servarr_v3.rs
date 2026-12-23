@@ -7,11 +7,13 @@ use crate::sdk::sdk_client;
 mod backup;
 mod history;
 mod queue;
+mod tagging;
 
 pub use backup::BackupRun;
 pub use history::HistoryRecord;
 
 pub use queue::{QUEUE_STATES, QUEUE_STATUSES, QueueCounts};
+pub use tagging::LOOPING_TAG_LABEL;
 
 /// Which Servarr v3 application this client targets.
 ///
@@ -162,77 +164,35 @@ fn oo_str(v: &Option<Option<String>>) -> String {
 
 // --- Conversion helpers from SDK model types to our types ---
 
-fn system_status_from_sonarr(r: sonarr::models::SystemResource) -> SystemStatus {
-    SystemStatus {
-        app_name: oo_str(&r.app_name),
-        version: oo_str(&r.version),
-        build_time: r.build_time.unwrap_or_default(),
-        is_debug: r.is_debug.unwrap_or(false),
-        is_production: r.is_production.unwrap_or(false),
-        is_admin: r.is_admin.unwrap_or(false),
-        is_user_interactive: r.is_user_interactive.unwrap_or(false),
-        startup_path: oo_str(&r.startup_path),
-        app_data: oo_str(&r.app_data),
-        os_name: oo_str(&r.os_name),
-        os_version: oo_str(&r.os_version),
-        runtime_name: oo_str(&r.runtime_name),
-        runtime_version: oo_str(&r.runtime_version),
-    }
+// The four SDK crates each define their own SystemResource with the same
+// fields. One macro generates the four converters so a field change lands in
+// one place instead of four (#493).
+macro_rules! system_status_from {
+    ($name:ident, $mod:ident) => {
+        fn $name(r: $mod::models::SystemResource) -> SystemStatus {
+            SystemStatus {
+                app_name: oo_str(&r.app_name),
+                version: oo_str(&r.version),
+                build_time: r.build_time.unwrap_or_default(),
+                is_debug: r.is_debug.unwrap_or(false),
+                is_production: r.is_production.unwrap_or(false),
+                is_admin: r.is_admin.unwrap_or(false),
+                is_user_interactive: r.is_user_interactive.unwrap_or(false),
+                startup_path: oo_str(&r.startup_path),
+                app_data: oo_str(&r.app_data),
+                os_name: oo_str(&r.os_name),
+                os_version: oo_str(&r.os_version),
+                runtime_name: oo_str(&r.runtime_name),
+                runtime_version: oo_str(&r.runtime_version),
+            }
+        }
+    };
 }
 
-fn system_status_from_radarr(r: radarr::models::SystemResource) -> SystemStatus {
-    SystemStatus {
-        app_name: oo_str(&r.app_name),
-        version: oo_str(&r.version),
-        build_time: r.build_time.unwrap_or_default(),
-        is_debug: r.is_debug.unwrap_or(false),
-        is_production: r.is_production.unwrap_or(false),
-        is_admin: r.is_admin.unwrap_or(false),
-        is_user_interactive: r.is_user_interactive.unwrap_or(false),
-        startup_path: oo_str(&r.startup_path),
-        app_data: oo_str(&r.app_data),
-        os_name: oo_str(&r.os_name),
-        os_version: oo_str(&r.os_version),
-        runtime_name: oo_str(&r.runtime_name),
-        runtime_version: oo_str(&r.runtime_version),
-    }
-}
-
-fn system_status_from_lidarr(r: lidarr::models::SystemResource) -> SystemStatus {
-    SystemStatus {
-        app_name: oo_str(&r.app_name),
-        version: oo_str(&r.version),
-        build_time: r.build_time.unwrap_or_default(),
-        is_debug: r.is_debug.unwrap_or(false),
-        is_production: r.is_production.unwrap_or(false),
-        is_admin: r.is_admin.unwrap_or(false),
-        is_user_interactive: r.is_user_interactive.unwrap_or(false),
-        startup_path: oo_str(&r.startup_path),
-        app_data: oo_str(&r.app_data),
-        os_name: oo_str(&r.os_name),
-        os_version: oo_str(&r.os_version),
-        runtime_name: oo_str(&r.runtime_name),
-        runtime_version: oo_str(&r.runtime_version),
-    }
-}
-
-fn system_status_from_prowlarr(r: prowlarr::models::SystemResource) -> SystemStatus {
-    SystemStatus {
-        app_name: oo_str(&r.app_name),
-        version: oo_str(&r.version),
-        build_time: r.build_time.unwrap_or_default(),
-        is_debug: r.is_debug.unwrap_or(false),
-        is_production: r.is_production.unwrap_or(false),
-        is_admin: r.is_admin.unwrap_or(false),
-        is_user_interactive: r.is_user_interactive.unwrap_or(false),
-        startup_path: oo_str(&r.startup_path),
-        app_data: oo_str(&r.app_data),
-        os_name: oo_str(&r.os_name),
-        os_version: oo_str(&r.os_version),
-        runtime_name: oo_str(&r.runtime_name),
-        runtime_version: oo_str(&r.runtime_version),
-    }
-}
+system_status_from!(system_status_from_sonarr, sonarr);
+system_status_from!(system_status_from_radarr, radarr);
+system_status_from!(system_status_from_lidarr, lidarr);
+system_status_from!(system_status_from_prowlarr, prowlarr);
 
 fn health_from_sonarr(items: Vec<sonarr::models::HealthResource>) -> Vec<HealthCheckResult> {
     items

@@ -1119,13 +1119,24 @@ fn cleanuparr_sync_spec_defaults() {
 }
 
 #[test]
-fn houndarr_sync_spec_requires_admin_credentials_secret() {
+fn houndarr_sync_spec_reads_admin_credentials_secret() {
     let spec: HoundarrSyncSpec =
         serde_json::from_str(r#"{"enabled":true,"adminCredentialsSecret":"houndarr-admin"}"#)
             .unwrap();
     assert!(spec.enabled);
-    assert_eq!(spec.admin_credentials_secret, "houndarr-admin");
+    assert_eq!(
+        spec.admin_credentials_secret.as_deref(),
+        Some("houndarr-admin")
+    );
     assert!(spec.namespace_scope.is_none());
+}
+
+#[test]
+fn houndarr_sync_spec_admin_credentials_secret_defaults_to_none() {
+    // The generic `adminCredentials.secretName` is preferred (#786), so the
+    // legacy reference is optional and absent by default.
+    let spec: HoundarrSyncSpec = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    assert!(spec.admin_credentials_secret.is_none());
 }
 
 #[test]
