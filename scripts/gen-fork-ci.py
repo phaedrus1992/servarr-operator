@@ -33,8 +33,10 @@ concurrency:
   cancel-in-progress: true
 """
 
-# Top-level keys of ci.yaml that the fork workflow keeps as they are.
-COPIED_KEYS = ("permissions:", "env:", "defaults:")
+# Top-level keys of ci.yaml that the fork workflow keeps as they are, and the keys that
+# HEADER replaces.
+COPIED_KEYS = ("permissions", "env", "defaults")
+REPLACED_KEYS = ("name", "on", "concurrency")
 IS_FORK = "github.event.pull_request.head.repo.full_name != github.repository"
 JOB_LINE = re.compile(r"  ([A-Za-z_][A-Za-z0-9_-]*):")
 STEP_START = "      - "
@@ -67,6 +69,37 @@ def is_lead_in(line: str) -> bool:
     return not stripped or (stripped.startswith("#") and len(line) - len(stripped) <= 6)
 
 
+def copy_top_level(preamble: str) -> list[str]:
+    """Return each top-level block of ci.yaml that the fork workflow keeps."""
+    blocks: list[tuple[str, list[str]]] = []
+    pending: list[str] = []
+    for line in preamble.split("\n"):
+        if not line or line.startswith("#"):
+            pending.append(line)
+        elif line.startswith(" "):
+            if not blocks:
+                raise ValueError(f"indented line before any top-level key: {line!r}")
+            blocks[-1][1].extend([*pending, line])
+            pending = []
+        else:
+            blocks.append((line.partition(":")[0], [*pending, line]))
+            pending = []
+    unknown = [k for k, _ in blocks if k not in (*COPIED_KEYS, *REPLACED_KEYS)]
+    if unknown:
+        raise ValueError(f"unknown top-level keys {unknown}; add them to gen-fork-ci.py")
+    return ["\n".join(b).strip("\n") for k, b in blocks if k in COPIED_KEYS]
+
+
+def is_job(line: str) -> bool:
+    """Tell if a line that is not a lead-in is a job header."""
+    return line.startswith("  ") and not line.startswith("   ")
+
+
+def is_job_key(line: str) -> bool:
+    """Tell if a line that is not a lead-in is a key of a job, such as `steps:`."""
+    return line.startswith("    ") and not line.startswith("     ")
+
+
 def split_parts(lines: list[str]) -> list[list[str]]:
     """Split the lines under `jobs:` into job headers, job keys, and single steps."""
     parts: list[list[str]] = [[]]
@@ -75,15 +108,14 @@ def split_parts(lines: list[str]) -> list[list[str]]:
         if is_lead_in(line):
             pending.append(line)
             continue
-        is_job = line.startswith("  ") and not line.startswith("   ")
-        if is_job or line.startswith(STEP_START):
+        if line.startswith("    - "):
+            raise ValueError(f"write each step with a six-space '- ': {line!r}")
+        if is_job(line) or is_job_key(line) or line.startswith(STEP_START):
             parts.append(pending)
         else:
             parts[-1].extend(pending)
         pending = []
         parts[-1].append(line)
-        if is_job:
-            parts.append([])
     parts[-1].extend(pending)
     return parts
 
@@ -96,8 +128,16 @@ def disable_cache(step: list[str]) -> list[str]:
         )
         if uses is None:
             continue
-        indent = " " * (len(STEP_START))
+        indent = " " * len(STEP_START)
         entry = f"{indent}  {setting}"
+        key = f"{indent}  {setting.partition(':')[0]}:"
+        if any(line.startswith(key) for line in step):
+            return [entry if line.startswith(key) else line for line in step]
+        if any(
+            line.startswith(f"{indent}with:") and line != f"{indent}with:"
+            for line in step
+        ):
+            raise ValueError(f"write 'with:' as a block on the step that uses {action}")
         if f"{indent}with:" in step:
             at = step.index(f"{indent}with:") + 1
             return [*step[:at], entry, *step[at:]]
@@ -106,19 +146,17 @@ def disable_cache(step: list[str]) -> list[str]:
 
 
 def convert_part(part: list[str]) -> list[str]:
-    """Return one job header or step as the fork workflow needs it."""
-    if any(CACHE_ACTION in line for line in part):
+    """Return one job header, job key, or step as the fork workflow needs it."""
+    code = [i for i, line in enumerate(part) if not is_lead_in(line)]
+    if not code:
+        return part
+    first = part[code[0]]
+    if is_job(first):
+        return [*part[: code[0]], *guard_job(first), *part[code[0] + 1 :]]
+    if first.startswith(("    if:", "    name:")):
+        raise ValueError(f"a job has its own {first.strip()!r}; the fork guard needs that key")
+    if any(CACHE_ACTION in part[i] for i in code):
         return []
-    header = next(
-        (
-            i
-            for i, line in enumerate(part)
-            if not is_lead_in(line) and not line.startswith("   ")
-        ),
-        None,
-    )
-    if header is not None and part[header].startswith("  "):
-        return [*part[:header], *guard_job(part[header]), *part[header + 1 :]]
     return disable_cache(part)
 
 
@@ -127,14 +165,15 @@ def generate(source: str) -> str:
     preamble, marker, jobs = source.partition("\njobs:\n")
     if not marker:
         raise ValueError("source has no top-level 'jobs:' line")
-    copied = [b.rstrip() for b in preamble.split("\n\n") if b.startswith(COPIED_KEYS)]
+    copied = copy_top_level(preamble)
     lines = [
         line
         for part in split_parts(jobs.rstrip("\n").split("\n"))
         for line in convert_part(part)
     ]
     body = "\n".join(lines)
-    if "actions/cache" in body or CACHE_ACTION in body:
+    code = "\n".join(row for row in lines if not row.lstrip().startswith("#"))
+    if "actions/cache" in code or CACHE_ACTION in code:
         raise ValueError("a cache step is left; teach gen-fork-ci.py to remove it")
     top = "\n\n".join([HEADER.rstrip("\n"), *copied])
     return f"{top}\n\njobs:\n{body}\n"

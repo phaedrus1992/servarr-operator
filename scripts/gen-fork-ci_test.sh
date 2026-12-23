@@ -77,4 +77,44 @@ rejects 1 "no top-level 'jobs:' line"
 printf 'name: CI\n\njobs:\n  odd: # comment\n    runs-on: x\n' >"$tmp/ci.yaml"
 rejects 1 "cannot read the job header"
 
+# A comment above a key, no blank line between keys, and a job key after the cache step.
+cat >"$tmp/ci.yaml" <<'YAML'
+name: CI
+concurrency:
+  group: x
+# Lints are errors.
+env:
+  RUSTFLAGS: -Dwarnings
+jobs:
+  test:
+    steps:
+      # uses: Swatinem/rust-cache@abc
+      - name: Real step
+        run: true
+      - uses: astral-sh/setup-uv@abc
+        with:
+          enable-cache: true
+      - uses: Swatinem/rust-cache@abc
+    timeout-minutes: 5
+YAML
+gen
+out=$(cat "$tmp/fork.yaml")
+[[ $out == *$'# Lints are errors.\nenv:\n  RUSTFLAGS: -Dwarnings'* ]] || fail "env is not copied"
+[[ $out == *"name: Real step"* ]] || fail "a commented cache line removed a step"
+[[ $out == *"timeout-minutes: 5"* ]] || fail "a job key left with the cache step"
+[[ $out != *"enable-cache: true"* ]] || fail "setup-uv still caches"
+[[ $(grep -c 'enable-cache:' "$tmp/fork.yaml") -eq 1 ]] || fail "duplicate enable-cache key"
+
+printf 'name: CI\n\njobs:\n  a:\n    if: false\n' >"$tmp/ci.yaml"
+rejects 1 "the fork guard needs that key"
+
+printf 'name: CI\nshell: x\njobs:\n  a:\n    runs-on: x\n' >"$tmp/ci.yaml"
+rejects 1 "unknown top-level keys"
+
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n    - run: true\n' >"$tmp/ci.yaml"
+rejects 1 "six-space"
+
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - uses: astral-sh/setup-uv@abc\n        with: {a: 1}\n' >"$tmp/ci.yaml"
+rejects 1 "as a block"
+
 echo "gen-fork-ci: all tests passed"
