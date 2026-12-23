@@ -479,6 +479,25 @@ async fn a_missing_secret_stops_before_any_account_call() {
 }
 
 #[tokio::test]
+async fn a_transient_secret_error_is_unreadable_not_missing() {
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "GET",
+        &format!("{SECRETS}/houndarr-admin"),
+        500,
+        json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError","code":500}),
+    )
+    .await;
+
+    let outcome = run_with(&server).await;
+    assert!(!outcome.login_ready);
+    assert_eq!(reason(&outcome), "AdminCredentialsSecretUnreadable");
+    assert_eq!(outcome.retry, Some(RETRY_SOON));
+    assert_eq!(count(&server, "GET", "/login").await, 0);
+}
+
+#[tokio::test]
 async fn an_incomplete_secret_stops_before_any_account_call() {
     let server = MockServer::start().await;
     mount_secret(&server, &[("username", "operator")]).await;
