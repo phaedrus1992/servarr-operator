@@ -727,5 +727,80 @@ async fn adopt_existing_reports_a_name_that_matches_two_instances() {
         .as_ref()
         .to_string();
 
-    assert!(error.contains("more than once"), "{error}");
+    assert!(error.contains("more than one instance"), "{error}");
+}
+
+/// A mapping of `uid-sonarr-1` to 42, where instance 42 now has `name`.
+async fn mapped_to_42_named(server: &MockServer, name: &str) {
+    mount_configmap_list(
+        server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    mount_status(
+        server,
+        json!([{ "id": 42, "name": name, "type": "sonarr" }]),
+    )
+    .await;
+    mount_configmap_patch_ok(server).await;
+}
+
+#[tokio::test]
+async fn adopt_existing_keeps_the_id_of_a_renamed_instance() {
+    let server = MockServer::start().await;
+    mapped_to_42_named(&server, "renamed").await;
+    let url = "http://sonarr-1.media.svc:8989";
+    let html = form_html("renamed", "sonarr", url, 42, false, false, false);
+    mount_edit_form(&server, 42, html).await;
+    mount_register_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    assert!(posted_paths(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn adopt_existing_keeps_the_mapping_when_the_edit_form_read_fails() {
+    let server = MockServer::start().await;
+    mapped_to_42_named(&server, "renamed").await;
+    mount_register_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let error = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect_err("the sync fails")
+        .as_ref()
+        .to_string();
+
+    assert!(error.contains("edit form"), "{error}");
+    assert!(posted_paths(&server).await.is_empty());
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
+}
+
+#[tokio::test]
+async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let twin = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
+    let other = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([twin, other])).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
 }
