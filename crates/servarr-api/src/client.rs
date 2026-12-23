@@ -29,6 +29,11 @@ pub enum ApiError {
     /// and it holds no response content, so it is safe to log.
     #[error("{0}")]
     UnexpectedPage(String),
+
+    /// The server answered and did not do the write. The text is written by this crate, so it
+    /// is safe to log.
+    #[error("{0}")]
+    Rejected(&'static str),
     /// The request got no usable answer, so there is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
@@ -81,6 +86,7 @@ impl ApiError {
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, .. } => (*kind).to_string(),
             Self::UnexpectedPage(detail) => detail.clone(),
+            Self::Rejected(reason) => (*reason).to_string(),
         }
     }
 }

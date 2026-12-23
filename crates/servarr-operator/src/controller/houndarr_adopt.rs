@@ -226,7 +226,11 @@ impl SyncContext<'_> {
             return;
         }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
+            let rejected = is_rejection(&e);
             record_failure(&mut self.failed, "register", &app.name, Some(e));
+            if rejected {
+                self.forget_pending(app, kind).await;
+            }
             return;
         }
         let instance_id = match self.find_instance_id(kind, &app.name).await {
@@ -244,6 +248,15 @@ impl SyncContext<'_> {
             }
         };
         if let Err(e) = self.record(app.uid.clone(), instance_id).await {
+            self.failed.push(format!("{kind} {}: {e}", app.name));
+        }
+    }
+
+    /// Drop the pending marker of a registration that Houndarr refused, so a
+    /// same-name instance that a user creates later is not adopted (#1017).
+    async fn forget_pending(&mut self, app: &DiscoveredApp, kind: &str) {
+        self.map.pending.remove(&app.uid);
+        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
     }
@@ -354,3 +367,13 @@ pub(super) async fn adopt_existing(
 #[cfg(test)]
 #[path = "houndarr_adopt_tests.rs"]
 mod tests;
+
+/// Tell if the error proves that no instance was created. A timeout or a server
+/// error does not, because Houndarr can still finish the request.
+fn is_rejection(error: &ApiError) -> bool {
+    match error {
+        ApiError::Rejected(_) => true,
+        ApiError::ApiResponse { status, .. } => (400..500).contains(status) && *status != 408,
+        _ => false,
+    }
+}

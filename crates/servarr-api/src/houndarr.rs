@@ -241,9 +241,9 @@ impl HoundarrClient {
                 name,
                 "Houndarr accepted the form but created no instance"
             );
-            Err(ApiError::OperationFailed {
-                message: "Houndarr accepted the form but did not create the instance".to_string(),
-            })
+            Err(ApiError::Rejected(
+                "Houndarr accepted the form but did not create the instance",
+            ))
         }
     }
 
@@ -490,6 +490,10 @@ impl CrossAppSync for HoundarrClient {
     ///
     /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
     /// supports. See [`ApiError`] for other failure modes.
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no
+    /// instance, and [`ApiError::ApiResponse`] for a failure status.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         // The CSRF token MUST go in the X-CSRF-Token header, not a `csrf_token` form
@@ -524,9 +528,9 @@ impl CrossAppSync for HoundarrClient {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|location| location_is_path(location, "/login"));
             if redirects_to_login {
-                return Err(ApiError::OperationFailed {
-                    message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
-                });
+                return Err(ApiError::Rejected(
+                    "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+                ));
             }
             return self.confirm_registered(kind, &instance.name).await;
         }
@@ -843,7 +847,8 @@ mod tests {
             api_key: "key".to_string(),
         };
         let err = client.register("sonarr", &instance).await.unwrap_err();
-        assert!(err.to_string().contains("did not create"), "{err}");
+        assert!(matches!(err, ApiError::Rejected(_)), "{err:?}");
+        assert!(err.log_summary().contains("did not create"), "{err}");
     }
 
     #[tokio::test]
@@ -928,10 +933,10 @@ mod tests {
         };
         let err = client.register("radarr", &instance).await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -1331,45 +1336,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod location_and_cookie_tests {
-    use super::*;
-
-    #[test]
-    fn a_relative_location_ignores_the_query_and_fragment() {
-        assert!(location_is_path("/login?next=/x", "/login"));
-        assert!(location_is_path("/login#top", "/login"));
-        assert!(!location_is_path("/a?next=/login", "/login"));
-    }
-
-    proptest::proptest! {
-        #[test]
-        fn a_location_matches_on_its_path_only(
-            path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
-            tail in "([?#][a-z=/]{0,12})?",
-        ) {
-            let relative = format!("{path}{tail}");
-            proptest::prop_assert!(location_is_path(&relative, &path));
-            let absolute = format!("http://houndarr:8877{path}{tail}");
-            proptest::prop_assert!(location_is_path(&absolute, &path));
-            let longer = format!("{path}x{tail}");
-            proptest::prop_assert!(!location_is_path(&longer, &path));
-        }
-
-        #[test]
-        fn a_cookie_is_a_session_only_with_a_value_inside_the_quotes(
-            value in "[a-zA-Z0-9._~-]{0,20}",
-            quoted: bool,
-        ) {
-            let sent = if quoted { format!("\"{value}\"") } else { value.clone() };
-            let header = format!("houndarr_session={sent}; Path=/");
-            let extracted = extract_cookie_value(&[header.as_str()], "houndarr_session");
-            proptest::prop_assert_eq!(extracted, (!value.is_empty()).then_some(sent));
-        }
-    }
-
-    #[test]
-    fn a_quoted_empty_cookie_is_no_session() {
-        let headers = [r#"houndarr_session=""; Max-Age=0"#];
-        assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
-    }
-}
+#[path = "houndarr/location_and_cookie_tests.rs"]
+mod location_and_cookie_tests;

@@ -877,3 +877,56 @@ async fn adopt_existing_keeps_the_saved_mapping_when_it_only_observes() {
     let requests = server.received_requests().await.expect("requests");
     assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }
+
+/// The bodies of the writes of the registration map, in order.
+async fn saved_maps(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.expect("requests");
+    requests
+        .iter()
+        .filter(|r| r.method.as_str() == "PATCH")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect()
+}
+
+/// Register one app against a Houndarr that answers the create form with `status`.
+async fn saved_maps_after_a_register_answer(status: u16) -> Vec<String> {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    mount_status(&server, json!([])).await;
+    mount_configmap_patch_ok(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/settings/instances"))
+        .respond_with(ResponseTemplate::new(status))
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect_err("the registration fails");
+
+    saved_maps(&server).await
+}
+
+#[tokio::test]
+async fn a_rejected_registration_clears_the_pending_marker() {
+    // 200 with no instance is how Houndarr rejects a form.
+    for status in [400, 422, 200] {
+        let saved = saved_maps_after_a_register_answer(status).await;
+
+        let last = saved.last().expect("a write");
+        assert!(!last.contains("uid-sonarr-1"), "{status}: {saved:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_ambiguous_registration_failure_keeps_the_pending_marker() {
+    for status in [408, 500, 502] {
+        let saved = saved_maps_after_a_register_answer(status).await;
+
+        let last = saved.last().expect("a write");
+        assert!(last.contains("uid-sonarr-1"), "{status}: {saved:?}");
+    }
+}

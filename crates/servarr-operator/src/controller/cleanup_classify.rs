@@ -149,6 +149,12 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
                 RetryOutlook::NeedsManualFix
             }
             Self::InvalidApiKey | Self::InvalidUrl(_) => RetryOutlook::NeedsManualFix,
+            // A refused redirect fails the same way on every retry (#1039).
+            Self::Request(e) if e.is_redirect() => RetryOutlook::NeedsManualFix,
+            Self::Transport {
+                kind: "redirect refused",
+                ..
+            } => RetryOutlook::NeedsManualFix,
             // `Request` and `Transport` (DNS, connect, timeout, decode) and `OperationFailed` (the
             // downstream app rejected the operation with a free-text message we can't reliably
             // classify further) are left as may-self-resolve, matching the prior undifferentiated
@@ -159,6 +165,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             | Self::OperationFailed { .. }
             | Self::IncompleteSnapshot(_)
             | Self::UnexpectedPage(_)
+            | Self::Rejected(_)
             | Self::Transport { .. } => RetryOutlook::MaySelfResolve,
         }
     }
@@ -254,5 +261,53 @@ pub(super) fn cleanup_err_new(e: String, ctx: &str) -> CleanupFailure {
         tenant_msg: TenantSafeMessage::new(e),
         severity: CleanupSeverity::Transient,
         retry_outlook: RetryOutlook::NeedsManualFix,
+    }
+}
+
+#[cfg(test)]
+mod redirect_outlook_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_redirect_needs_a_manual_fix() {
+        let refused = servarr_api::ApiError::Transport {
+            kind: "redirect refused",
+            detail: String::new(),
+        };
+        let timeout = servarr_api::ApiError::Transport {
+            kind: "timeout",
+            detail: String::new(),
+        };
+
+        assert!(matches!(
+            refused.retry_outlook(),
+            RetryOutlook::NeedsManualFix
+        ));
+        assert!(matches!(
+            timeout.retry_outlook(),
+            RetryOutlook::MaySelfResolve
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_reqwest_redirect_needs_a_manual_fix() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(302).insert_header("Location", "http://other/x"),
+            )
+            .mount(&server)
+            .await;
+        let client = servarr_api::HttpClient::new(&server.uri(), None).expect("client");
+
+        let error = client
+            .get::<serde_json::Value>("x")
+            .await
+            .expect_err("the redirect is refused");
+
+        assert!(
+            matches!(error.retry_outlook(), RetryOutlook::NeedsManualFix),
+            "{error:?}"
+        );
     }
 }
