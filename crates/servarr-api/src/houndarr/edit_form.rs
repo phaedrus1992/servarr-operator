@@ -290,7 +290,7 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
     let options = option_selector().ok()?;
     let mut first = None;
     for option in control.select(&options) {
-        let value = option.attr("value").map(str::to_string);
+        let value = option_value(&option);
         if option.attr("selected").is_some() {
             return value;
         }
@@ -299,6 +299,23 @@ fn select_value(control: &ElementRef<'_>) -> Option<String> {
         }
     }
     first
+}
+
+/// The value an option submits: its `value` attribute, or its text content
+/// when the attribute is absent (HTML spec).
+fn option_value(option: &ElementRef<'_>) -> Option<String> {
+    match option.attr("value") {
+        Some(value) => Some(value.to_string()),
+        None => {
+            let text = option.text().collect::<String>();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +496,27 @@ mod tests {
         let form = parse_edit_form(&form_html(false, true, false), 7).expect("form");
         assert!(!form.controls.iter().any(|(n, _)| n == "missing_enabled"));
         assert!(form.controls.iter().any(|(n, _)| n == "cutoff_enabled"));
+    }
+
+    #[test]
+    fn a_select_option_without_a_value_submits_its_text() {
+        // HTML: an option with no value attribute submits its text content.
+        let html = form_html(true, true, true).replace(
+            r#"<select name="search_order">
+      <option value="release">Release</option>
+      <option value="quality">Quality</option>
+    </select>"#,
+            r#"<select name="search_order">
+      <option>Release</option>
+      <option>Quality</option>
+    </select>"#,
+        );
+        let form = parse_edit_form(&html, 7).expect("form");
+        assert!(
+            form.controls
+                .iter()
+                .any(|(n, v)| n == "search_order" && v == "Release")
+        );
     }
 
     proptest::proptest! {
