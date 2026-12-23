@@ -1,5 +1,6 @@
 //! A redirect must never carry an API key to another host (#1022).
 
+use servarr_api::transmission::{BasicCredentials, TransmissionClient};
 use servarr_api::{BazarrClient, HttpClient, MaintainerrClient, ProwlarrClient};
 use wiremock::matchers::{any, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -28,7 +29,11 @@ async fn redirecting_pair() -> (MockServer, MockServer) {
 async fn the_generic_client_does_not_follow_a_redirect() {
     let (origin, _target) = redirecting_pair().await;
     let client = HttpClient::new(&origin.uri(), Some("secret-key")).unwrap();
-    assert!(client.get::<serde_json::Value>("api").await.is_err());
+    let error = client.get::<serde_json::Value>("api").await.unwrap_err();
+    assert_eq!(
+        error.log_summary(),
+        "HTTP request failed (redirect refused)"
+    );
 }
 
 #[tokio::test]
@@ -50,7 +55,8 @@ async fn an_sdk_client_does_not_follow_a_redirect() {
     let (origin, _target) = redirecting_pair().await;
     let client = ProwlarrClient::new(&origin.uri(), "secret-key").unwrap();
     // A bare 302 reads as success in the generated code, so it must be an error.
-    assert!(client.delete_application(1).await.is_err());
+    let error = client.delete_application(1).await.unwrap_err();
+    assert_eq!(error.log_summary(), "redirect refused");
 }
 
 #[tokio::test]
@@ -68,4 +74,28 @@ async fn a_redirect_on_the_same_server_is_followed() {
         .await;
     let client = HttpClient::new(&server.uri(), Some("secret-key")).unwrap();
     client.get::<serde_json::Value>("api").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_transmission_client_does_not_follow_a_redirect() {
+    let (origin, _target) = redirecting_pair().await;
+    let credentials = BasicCredentials::new("admin", "secret");
+    let client = TransmissionClient::new(&origin.uri(), Some(&credentials)).unwrap();
+    let error = client.session_get().await.unwrap_err();
+    assert_eq!(
+        error.log_summary(),
+        "HTTP request failed (redirect refused)"
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_loop_on_the_same_server_stops() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/api"))
+        .expect(6)
+        .mount(&server)
+        .await;
+    let client = HttpClient::new(&server.uri(), Some("secret-key")).unwrap();
+    assert!(client.get::<serde_json::Value>("api").await.is_err());
 }

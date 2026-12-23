@@ -155,3 +155,31 @@ async fn validate_spec_allows_an_object_that_is_being_deleted() {
     let result = validate_spec(&object, Some(&object), "UPDATE", "media", &client).await;
     assert_eq!(result, Ok(()));
 }
+
+#[tokio::test]
+async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = |cpu: &str, deleted: serde_json::Value| {
+        serde_json::json!({
+            "metadata": { "deletionTimestamp": deleted },
+            "spec": { "app": "Sonarr", "resources": {
+                "limits": { "cpu": cpu, "memory": "1Gi" },
+                "requests": { "cpu": "1", "memory": "1Gi" },
+            }},
+        })
+    };
+    let stamp = serde_json::json!("2026-01-01T00:00:00Z");
+    let changed = validate_spec(
+        &object("-1", stamp.clone()),
+        Some(&object("2", stamp)),
+        "UPDATE",
+        "media",
+        &client,
+    )
+    .await;
+    assert!(changed.is_err(), "{changed:?}");
+
+    let null = object("-1", serde_json::Value::Null);
+    let result = validate_spec(&null, Some(&null), "UPDATE", "media", &client).await;
+    assert!(result.is_err(), "{result:?}");
+}

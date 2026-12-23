@@ -50,7 +50,9 @@ impl ApiError {
             Self::ApiResponse { status, .. } => format!("HTTP API error (status: {status})"),
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
-                if e.is_timeout() {
+                if e.is_redirect() {
+                    "redirect refused"
+                } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
                     "connect"

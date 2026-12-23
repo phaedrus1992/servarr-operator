@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- Refuse a redirect to another server in every client that sends credentials, so an API key cannot reach another host. A redirect on the same server, as a URL Base causes, is still followed (#1022).
+- Stop an API key from reaching another host through a redirect. The API-key and Transmission clients follow only a 307 or 308 with the same scheme, host, and port, as a URL Base causes. The Houndarr and Cleanuparr clients follow none (#1022).
 
 - Limit the Cleanuparr first-run routes to the operator pods with a NetworkPolicy until the first login works, as the `AdminAccountVerified` condition records. The first-run routes need no login, so any pod that can reach the Service could create the first account before the operator does. The chart sets the `OPERATOR_NAMESPACE` env var that the NetworkPolicy needs. A cluster that does not enforce NetworkPolicy leaves the routes open (#973).
 
@@ -104,7 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` in one of these units is below `requests.memory`. An object that is being deleted is not validated (#1002).
+- Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` or `requests.memory` uses one of these units and the limit is below the request. An update that leaves the spec of a deleting object unchanged is not validated (#1002).
 - Keep the request error message from Sonarr, Radarr, Lidarr, Prowlarr, and Seerr calls, without the URL (#1008).
 - Skip an app with no `metadata.uid` in the Houndarr sync, and report it (#1009).
 - Name the `.` and `..` segment rule in the `allowedPaths` error (#1012).
