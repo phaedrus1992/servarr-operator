@@ -163,14 +163,9 @@ impl SyncContext<'_> {
         tracing::warn!(
             app = %app.name,
             instance_id,
-            "dropping a Houndarr mapping that no longer matches an instance"
+            "a Houndarr mapping no longer matches an instance"
         );
         self.map.entries.remove(&app.uid);
-        // Adoption can stop before its own write, so the removal is saved here.
-        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
-            self.failed.push(format!("{kind} {}: {e}", app.name));
-            return false;
-        }
         true
     }
 
