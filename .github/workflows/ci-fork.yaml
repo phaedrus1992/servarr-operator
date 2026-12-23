@@ -118,7 +118,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C /usr/local/bin kubeconform
           # The default schema registry omits the CRD kind. Keep the recursive
           # references intact by retaining the definitions from Kubernetes itself.
-          curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/v1.29.0/api/openapi-spec/swagger.json |
+          curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/3f7a50f38688eb332e2a1b013678c6435d539ae6/api/openapi-spec/swagger.json |
             jq -e '{definitions, "$ref":"#/definitions/io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1.CustomResourceDefinition"}' > "$RUNNER_TEMP/customresourcedefinition.json"
           helm template test charts/servarr-crds/ --set operatorNamespace=servarr |
             kubeconform -strict -kubernetes-version 1.29.0 -schema-location "$RUNNER_TEMP/{{.ResourceKind}}.json" -schema-location default -
