@@ -24,7 +24,7 @@ async fn two_clients_with_one_name_are_not_guessed() {
         result
             .expect_err("failure")
             .message
-            .contains("no saved Transmission download client with this name")
+            .contains("more than one saved Transmission download client")
     );
     assert!(!wrote(&server, "orphaned-files-config").await);
 }

@@ -188,13 +188,16 @@ pub(super) fn orphaned(app: &ServarrApp, targets: &[Target<'_>]) -> Section {
     for target in targets {
         let name = &target.entry.transmission_ref;
         let Some(id) = &target.client_id else {
-            failures.push(prefix(
-                "orphanedFiles",
-                failure(
+            // A duplicate name carries its own reason, so it is not reported
+            // as a missing client.
+            let (reason, message) = match &target.client_failure {
+                Some(f) => (f.reason, f.message.clone()),
+                None => (
                     "ConfigurationRequired",
                     format!("{name}: no saved Transmission download client with this name"),
                 ),
-            ));
+            };
+            failures.push(prefix("orphanedFiles", failure(reason, message)));
             continue;
         };
         let current = target.existing.as_ref();
