@@ -129,7 +129,7 @@ impl HoundarrBootstrap {
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            if location.contains("/setup") {
+            if super::location_is_path(location, "/setup") {
                 return Ok(HoundarrSetupStatus::Uninitialized);
             }
             // An unknown target tells nothing about the account.
