@@ -75,7 +75,8 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
                 if !is_valid_allowed_path(path) {
                     errors.push(format!(
                         "appConfig.sshBastion.users[].restrictedRsync.allowedPaths {:?} must be \
-                         an absolute path containing no shell metacharacters",
+                         an absolute path containing no shell metacharacters \
+                         and no \".\" or \"..\" segments",
                         path
                     ));
                 }

@@ -366,6 +366,7 @@ fn ssh_bastion_inputs_path_dot_segment() {
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("allowedPaths"));
+    assert!(errors[0].contains("\".\" or \"..\" segments"), "{errors:?}");
 }
 
 #[test]
