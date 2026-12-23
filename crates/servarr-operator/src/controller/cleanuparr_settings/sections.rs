@@ -301,7 +301,17 @@ fn data_mounts(app: &ServarrApp) -> Result<Vec<String>, Failure> {
 
 /// The first scan or quarantine directory of the document that is outside every mount.
 fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
-    let inside = |dir: &str| mounts.iter().any(|m| Path::new(dir).starts_with(m));
+    let inside = |dir: &str| {
+        let path = Path::new(dir);
+        // A '..' component can escape the mount, so the path is not inside.
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        mounts.iter().any(|m| path.starts_with(m))
+    };
     let scan = doc.get("scanDirectories")?.as_array()?;
     let quarantine = doc.get("orphanedDirectory").and_then(Value::as_str);
     scan.iter()
@@ -314,6 +324,34 @@ fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_directory_that_escapes_the_mount_is_outside() {
+        // /data/../etc resolves to /etc, outside the /data mount, so the '..'
+        // component must not let it pass the inside check.
+        let doc = json!({ "scanDirectories": ["/data/../etc"] });
+        assert_eq!(
+            outside_mounts(&doc, &["/data".to_string()]).as_deref(),
+            Some("/data/../etc")
+        );
+    }
+
+    #[test]
+    fn a_sibling_prefix_is_outside() {
+        // /data2 does not start with the /data mount on component boundaries.
+        let doc = json!({ "scanDirectories": ["/data2"] });
+        assert_eq!(
+            outside_mounts(&doc, &["/data".to_string()]).as_deref(),
+            Some("/data2")
+        );
+    }
+
+    #[test]
+    fn a_directory_inside_the_mount_is_not_outside() {
+        let doc = json!({ "scanDirectories": ["/data/downloads"] });
+        assert_eq!(outside_mounts(&doc, &["/data".to_string()]), None);
+    }
 
     #[test]
     fn a_lone_service_unavailable_keeps_its_reason_and_message() {
