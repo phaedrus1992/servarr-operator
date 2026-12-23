@@ -99,9 +99,11 @@ jobs:
 
       - name: Validate rendered manifests with kubeconform
         run: |
-          set -o pipefail
+          set -euo pipefail
           KUBECONFORM_VERSION="0.8.0"
-          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz -C /usr/local/bin kubeconform
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" -o "$RUNNER_TEMP/kubeconform.tar.gz"
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C /usr/local/bin kubeconform
           # The default schema registry omits the CRD kind. Keep the recursive
           # references intact by retaining the definitions from Kubernetes itself.
           curl -fsSL https://raw.githubusercontent.com/kubernetes/kubernetes/v1.29.0/api/openapi-spec/swagger.json |
@@ -111,7 +113,7 @@ jobs:
           # The operator chart also renders a cert-manager Certificate.
           helm template test charts/servarr-operator/ |
             kubeconform -strict -kubernetes-version 1.29.0 -schema-location default \
-              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/949aa8790a8382b195262b7b0655f7c91989fb62/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
 
       - name: Lint charts with chart-testing
         uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
@@ -146,10 +148,11 @@ jobs:
 
       - name: Run editorconfig-checker
         run: |
-          set -o pipefail
+          set -euo pipefail
           EC_VERSION="4.0.2"
-          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/editorconfig-checker-linux-amd64.tar.gz" |
-            tar xz -C "$RUNNER_TEMP" editorconfig-checker
+          curl -sSfL "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/editorconfig-checker-linux-amd64.tar.gz" -o "$RUNNER_TEMP/ec.tar.gz"
+          echo "44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003  $RUNNER_TEMP/ec.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/ec.tar.gz" -C "$RUNNER_TEMP" editorconfig-checker
           # Indent-size check disabled: 218 pre-existing violations across Rust sources,
           # docs, and the Dockerfile (#986 tracks the cleanup). The remaining checks
           # (charset, line endings, final newline, trailing whitespace) pass cleanly.

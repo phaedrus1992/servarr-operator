@@ -127,7 +127,7 @@ def generate(source: str) -> str:
     preamble, marker, jobs = source.partition("\njobs:\n")
     if not marker:
         raise ValueError("source has no top-level 'jobs:' line")
-    copied = [b for b in preamble.split("\n\n") if b.startswith(COPIED_KEYS)]
+    copied = [b.rstrip() for b in preamble.split("\n\n") if b.startswith(COPIED_KEYS)]
     lines = [
         line
         for part in split_parts(jobs.rstrip("\n").split("\n"))
