@@ -566,3 +566,18 @@ async fn a_missing_gateway_flag_does_not_add_the_route_note() {
     let outcome = run_with(&server).await;
     assert!(!message(&outcome).contains("Gateway route"));
 }
+
+#[test]
+fn requeue_after_takes_the_shortest_retry_up_to_the_cap() {
+    let secs = std::time::Duration::from_secs;
+    assert_eq!(requeue_after(secs(300), [None, None]), secs(300));
+    assert_eq!(
+        requeue_after(secs(300), [Some(secs(15)), Some(secs(900))]),
+        secs(15)
+    );
+    assert_eq!(requeue_after(secs(300), [None, Some(secs(900))]), secs(900));
+    assert_eq!(
+        requeue_after(secs(300), [Some(secs(86400)), None]),
+        secs(3600)
+    );
+}
