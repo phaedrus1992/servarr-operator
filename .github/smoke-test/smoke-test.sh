@@ -81,7 +81,7 @@ for app in "${APPS[@]}"; do
 
   # Start port-forward in background
   kubectl port-forward "deployment/${app}" "${local_port}:${port}" &
-  pf_pid=$!
+  PF_PID=$!
 
   # Wait for port-forward to be ready
   sleep 3
@@ -90,8 +90,9 @@ for app in "${APPS[@]}"; do
   status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "http://localhost:${local_port}/" 2>/dev/null || echo "000")
 
   # Kill port-forward
-  kill "$pf_pid" 2>/dev/null || true
-  wait "$pf_pid" 2>/dev/null || true
+  kill "$PF_PID" 2>/dev/null || true
+  wait "$PF_PID" 2>/dev/null || true
+  PF_PID=""
 
   if [[ "$status" == "000" ]]; then
     echo "FAIL (no response)"
