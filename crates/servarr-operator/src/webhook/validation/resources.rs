@@ -86,7 +86,10 @@ fn parse_cpu(s: &str) -> Option<u64> {
     if let Some(m) = s.strip_suffix('m') {
         m.parse().ok()
     } else {
-        s.parse::<f64>().ok().map(|v| (v * 1000.0) as u64)
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| (v * 1000.0) as u64)
     }
 }
 

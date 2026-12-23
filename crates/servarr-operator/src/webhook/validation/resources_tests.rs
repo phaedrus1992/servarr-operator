@@ -35,6 +35,19 @@ fn parse_cpu_100m() {
     assert_eq!(parse_cpu("100m"), Some(100));
 }
 
+#[test]
+fn parse_cpu_negative_is_rejected() {
+    assert_eq!(parse_cpu("-1"), None);
+    assert_eq!(parse_cpu("-0.5"), None);
+}
+
+#[test]
+fn parse_cpu_non_finite_is_rejected() {
+    assert_eq!(parse_cpu("NaN"), None);
+    assert_eq!(parse_cpu("inf"), None);
+    assert_eq!(parse_cpu("-inf"), None);
+}
+
 // ── parse_memory ──
 
 #[test]
