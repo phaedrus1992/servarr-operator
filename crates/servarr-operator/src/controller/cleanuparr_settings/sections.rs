@@ -3,12 +3,12 @@
 //! Each section prepares on its own, so one bad reference or one failed read
 //! does not stop the writes of the other sections.
 
-use std::path::Path;
+mod mounts;
 
-use serde_json::Value;
 use servarr_api::{CleanuparrClient, ConfigSection};
-use servarr_crds::{AppDefaults, CleanuparrConfig, ServarrApp};
+use servarr_crds::{CleanuparrConfig, ServarrApp};
 
+use self::mounts::{data_mounts, outside_mounts};
 use super::plan::OrphanedError;
 use super::queue_doc;
 use super::{
@@ -65,6 +65,7 @@ pub(super) fn combine(failures: Vec<Failure>) -> Failure {
         .iter()
         .find(|r| failures.iter().any(|f| f.reason == **r))
         .copied()
+        .or_else(|| failures.first().map(|f| f.reason))
         .unwrap_or("ReadFailed");
     let mut parts: Vec<String> = Vec::new();
     for r in REASON_ORDER {
@@ -274,52 +275,6 @@ fn prefix(section: &str, f: Failure) -> Failure {
 
 fn prefix_text(section: &str, message: String) -> String {
     format!("{section}: {message}")
-}
-
-/// The mount paths of the Cleanuparr volumes that can hold downloads: every volume except
-/// the config volume.
-fn data_mounts(app: &ServarrApp) -> Result<Vec<String>, Failure> {
-    let defaults = AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to load app defaults: {e}"),
-        )
-    })?;
-    let persistence = defaults.resolve_persistence(app).map_err(|e| {
-        failure(
-            "ServiceUnavailable",
-            format!("failed to resolve the volumes: {e}"),
-        )
-    })?;
-    Ok(persistence
-        .volumes
-        .iter()
-        .filter(|v| v.name != "config")
-        .map(|v| v.mount_path.clone())
-        .chain(persistence.nfs_mounts.iter().map(|m| m.mount_path.clone()))
-        .collect())
-}
-
-/// The first scan or quarantine directory of the document that is outside every mount.
-fn outside_mounts(doc: &Value, mounts: &[String]) -> Option<String> {
-    let inside = |dir: &str| {
-        let path = Path::new(dir);
-        // A '..' component can escape the mount, so the path is not inside.
-        if path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return false;
-        }
-        mounts.iter().any(|m| path.starts_with(m))
-    };
-    let scan = doc.get("scanDirectories")?.as_array()?;
-    let quarantine = doc.get("orphanedDirectory").and_then(Value::as_str);
-    scan.iter()
-        .filter_map(Value::as_str)
-        .chain(quarantine)
-        .find(|dir| !inside(dir))
-        .map(str::to_owned)
 }
 
 #[cfg(test)]
