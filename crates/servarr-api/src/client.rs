@@ -50,7 +50,9 @@ impl ApiError {
             Self::ApiResponse { status, .. } => format!("HTTP API error (status: {status})"),
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
-                if e.is_timeout() {
+                if e.is_redirect() {
+                    "redirect refused"
+                } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
                     "connect"
@@ -99,6 +101,7 @@ impl HttpClient {
 
         let inner = reqwest::Client::builder()
             .default_headers(headers)
+            .redirect(crate::redirect::same_origin())
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;

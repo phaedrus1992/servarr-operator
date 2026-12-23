@@ -241,6 +241,59 @@ fn ssh_security_context_both_flags_missing_chown() {
     assert!(errors[0].contains("CHOWN"));
 }
 
+// ── user.shell validation ──
+
+fn spec_with_shell(shell: Option<&str>) -> ServarrAppSpec {
+    let mut spec = minimal_spec(AppType::SshBastion);
+    spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
+        users: vec![SshUser {
+            name: "alice".into(),
+            uid: 1000,
+            gid: 1000,
+            mode: SshMode::Shell,
+            shell: shell.map(str::to_owned),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    spec
+}
+
+#[test]
+fn ssh_bastion_inputs_shell_valid() {
+    let spec = spec_with_shell(Some("/bin/bash"));
+    let mut errors = Vec::new();
+    validate_ssh_bastion_inputs(&spec, &mut errors);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+}
+
+#[test]
+fn ssh_bastion_inputs_shell_relative() {
+    let spec = spec_with_shell(Some("bash"));
+    let mut errors = Vec::new();
+    validate_ssh_bastion_inputs(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("shell"));
+}
+
+#[test]
+fn ssh_bastion_inputs_shell_with_colon() {
+    let spec = spec_with_shell(Some("/bin/bash:/etc/passwd"));
+    let mut errors = Vec::new();
+    validate_ssh_bastion_inputs(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("shell"));
+}
+
+#[test]
+fn ssh_bastion_inputs_shell_with_newline() {
+    let spec = spec_with_shell(Some("/bin/bash\n/bin/sh"));
+    let mut errors = Vec::new();
+    validate_ssh_bastion_inputs(&spec, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("shell"));
+}
+
 // ── validate_ssh_bastion_inputs ──
 
 fn ssh_bastion_spec_with_user(name: &str, allowed_paths: Vec<String>) -> ServarrAppSpec {
@@ -366,6 +419,7 @@ fn ssh_bastion_inputs_path_dot_segment() {
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("allowedPaths"));
+    assert!(errors[0].contains("\".\" or \"..\" segments"), "{errors:?}");
 }
 
 #[test]
@@ -376,55 +430,28 @@ fn ssh_bastion_inputs_path_clean() {
     assert_eq!(errors.len(), 0);
 }
 
-// ── user.shell validation ──
-
-fn spec_with_shell(shell: Option<&str>) -> ServarrAppSpec {
-    let mut spec = minimal_spec(AppType::SshBastion);
-    spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-        users: vec![SshUser {
-            name: "alice".into(),
-            uid: 1000,
-            gid: 1000,
-            mode: SshMode::Shell,
-            shell: shell.map(str::to_owned),
-            ..Default::default()
-        }],
-        ..Default::default()
-    }));
-    spec
+proptest::proptest! {
+    #[test]
+    fn an_accepted_allowed_path_is_absolute_without_dot_segments(
+        path in "[/a. $;`\"]{0,12}",
+    ) {
+        if is_valid_allowed_path(&path) {
+            proptest::prop_assert!(path.starts_with('/'));
+            proptest::prop_assert!(path.split('/').all(|part| part != "." && part != ".."));
+            proptest::prop_assert!(!path.contains(['$', '`', '"']));
+        }
+    }
 }
 
-#[test]
-fn ssh_bastion_inputs_shell_valid() {
-    let spec = spec_with_shell(Some("/bin/bash"));
-    let mut errors = Vec::new();
-    validate_ssh_bastion_inputs(&spec, &mut errors);
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-}
-
-#[test]
-fn ssh_bastion_inputs_shell_relative() {
-    let spec = spec_with_shell(Some("bash"));
-    let mut errors = Vec::new();
-    validate_ssh_bastion_inputs(&spec, &mut errors);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("shell"));
-}
-
-#[test]
-fn ssh_bastion_inputs_shell_with_colon() {
-    let spec = spec_with_shell(Some("/bin/bash:/etc/passwd"));
-    let mut errors = Vec::new();
-    validate_ssh_bastion_inputs(&spec, &mut errors);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("shell"));
-}
-
-#[test]
-fn ssh_bastion_inputs_shell_with_newline() {
-    let spec = spec_with_shell(Some("/bin/bash\n/bin/sh"));
-    let mut errors = Vec::new();
-    validate_ssh_bastion_inputs(&spec, &mut errors);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("shell"));
+proptest::proptest! {
+    #[test]
+    fn a_plain_path_is_accepted_and_a_dot_segment_is_not(
+        parts in proptest::collection::vec("[a-z0-9]{1,8}", 1..5),
+        dots in "[.]{1,2}",
+    ) {
+        let plain = format!("/{}", parts.join("/"));
+        proptest::prop_assert!(is_valid_allowed_path(&plain));
+        let dotted = format!("{plain}/{dots}");
+        proptest::prop_assert!(!is_valid_allowed_path(&dotted));
+    }
 }

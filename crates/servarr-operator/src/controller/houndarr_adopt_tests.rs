@@ -647,3 +647,42 @@ async fn adopt_existing_reports_an_unreadable_edit_form() {
 
     assert!(error.contains("edit form"), "{error}");
 }
+
+#[tokio::test]
+async fn adopt_existing_skips_an_app_with_no_uid() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    mount_status(&server, json!([])).await;
+    mount_register_ok(&server).await;
+    mount_configmap_patch_ok(&server).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let mut no_uid = discovered("sonarr-1", AppType::Sonarr);
+    no_uid.uid = String::new();
+
+    let error = adopt_existing(
+        &client,
+        &app(false, None),
+        &houndarr,
+        &[no_uid, discovered("sonarr-2", AppType::Sonarr)],
+    )
+    .await
+    .expect_err("an app with no uid is a reported failure");
+    assert!(error.to_string().contains("no metadata.uid"), "{error}");
+
+    let requests = server.received_requests().await.expect("requests");
+    let registered: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/settings/instances")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        registered.iter().any(|body| body.contains("sonarr-2")),
+        "{registered:?}"
+    );
+    assert!(
+        !registered.iter().any(|body| body.contains("sonarr-1")),
+        "{registered:?}"
+    );
+}
