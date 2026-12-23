@@ -28,8 +28,7 @@ impl BazarrClient {
         }
         // 30s request timeout and 10s connect timeout to match other API clients.
         let http = Client::builder()
-            // reqwest keeps a custom API key header on a cross-host redirect.
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(crate::redirect::same_origin())
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;

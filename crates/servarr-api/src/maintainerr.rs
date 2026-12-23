@@ -117,8 +117,7 @@ impl MaintainerrClient {
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
-            // reqwest keeps a custom API key header on a cross-host redirect.
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(crate::redirect::same_origin())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(ApiError::Request)?;

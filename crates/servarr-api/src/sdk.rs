@@ -17,13 +17,16 @@ pub(crate) fn sdk_client() -> reqwest012::Client {
     reqwest012::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(crate::redirect::same_origin_012())
         .build()
         .expect("cannot build the SDK HTTP client: check the TLS setup of the image")
 }
 
 /// The class of a request that got no usable answer. The text is safe to log.
 pub(crate) fn transport_kind(error: &reqwest012::Error) -> &'static str {
-    if error.is_timeout() {
+    if error.is_redirect() {
+        "redirect refused"
+    } else if error.is_timeout() {
         "request timed out"
     } else if error.is_connect() {
         "connection failed"
@@ -36,10 +39,12 @@ pub(crate) fn transport_kind(error: &reqwest012::Error) -> &'static str {
 
 impl From<reqwest012::Error> for ApiError {
     fn from(error: reqwest012::Error) -> Self {
-        Self::Transport {
-            kind: transport_kind(&error),
-            detail: error.without_url().to_string(),
-        }
+        let kind = transport_kind(&error);
+        // The message of reqwest does not include its cause.
+        let error = error.without_url();
+        let causes = std::iter::successors(std::error::Error::source(&error), |e| e.source());
+        let detail = causes.fold(error.to_string(), |text, cause| format!("{text}: {cause}"));
+        Self::Transport { kind, detail }
     }
 }
 
@@ -49,10 +54,9 @@ macro_rules! sdk_error {
         impl<T: std::fmt::Debug> From<$sdk::apis::Error<T>> for ApiError {
             fn from(error: $sdk::apis::Error<T>) -> Self {
                 // The direct conversion strips the URL, which can hold credentials.
-                let error = match error {
-                    $sdk::apis::Error::Reqwest(cause) => return cause.into(),
-                    other => other,
-                };
+                if let $sdk::apis::Error::Reqwest(cause) = error {
+                    return cause.into();
+                }
                 let detail = format!("{error:?}");
                 let kind = match &error {
                     $sdk::apis::Error::ResponseError(response) => {
@@ -144,7 +148,7 @@ mod tests {
         match ApiError::from(error) {
             ApiError::Transport { kind, detail } => {
                 assert_eq!(kind, "connection failed");
-                assert_ne!(detail, kind, "the reqwest message is lost");
+                assert!(detail.contains("Connection refused"), "no cause: {detail}");
                 assert!(!detail.contains("secret"), "detail leaked: {detail}");
                 assert!(!detail.contains("127.0.0.1"), "detail leaked: {detail}");
             }

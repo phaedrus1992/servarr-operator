@@ -197,7 +197,7 @@ impl TransmissionClient {
         let mut rpc_url = Url::parse(base_url)?;
         rpc_url.set_path(RPC_PATH);
 
-        let mut builder = reqwest::Client::builder();
+        let mut builder = reqwest::Client::builder().redirect(crate::redirect::same_origin());
         if let Some(creds) = credentials {
             builder = builder.default_headers({
                 let mut headers = reqwest::header::HeaderMap::new();
