@@ -99,6 +99,8 @@ impl HttpClient {
 
         let inner = reqwest::Client::builder()
             .default_headers(headers)
+            // reqwest keeps a custom API key header on a cross-host redirect.
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;
