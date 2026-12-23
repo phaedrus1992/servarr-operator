@@ -988,3 +988,14 @@ async fn a_refused_app_does_not_adopt_a_later_instance_of_its_name() {
     assert!(posted_paths(&server).await.is_empty());
     assert!(saved_maps(&server).await.is_empty());
 }
+
+proptest::proptest! {
+    #[test]
+    fn only_a_client_error_other_than_a_timeout_is_a_rejection(status in 100u16..600) {
+        let error = ApiError::ApiResponse { status, body: String::new() };
+
+        let expected = (400..500).contains(&status) && status != 408;
+
+        proptest::prop_assert_eq!(super::is_rejection(&error), expected);
+    }
+}

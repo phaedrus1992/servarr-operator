@@ -371,10 +371,6 @@ pub(super) async fn adopt_existing(
     Ok(context.unmanaged)
 }
 
-#[cfg(test)]
-#[path = "houndarr_adopt_tests.rs"]
-mod tests;
-
 /// Tell if the error proves that no instance was created. A timeout or a server
 /// error does not, because Houndarr can still finish the request.
 fn is_rejection(error: &ApiError) -> bool {
@@ -384,3 +380,7 @@ fn is_rejection(error: &ApiError) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "houndarr_adopt_tests.rs"]
+mod tests;

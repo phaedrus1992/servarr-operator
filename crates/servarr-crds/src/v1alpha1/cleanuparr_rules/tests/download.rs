@@ -250,3 +250,18 @@ fn each_seeding_number_below_its_limit_is_refused_on_its_own() {
         assert!(has(&errors, "-1 or more"), "{extra}: {errors:?}");
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn a_root_dir_is_refused_only_for_a_dot_segment(
+        segments in proptest::collection::vec("([a-z]{1,4}|\\.|\\.\\.|\\.[a-z]{1,3})", 1..5),
+    ) {
+        let dir = format!("/{}", segments.join("/"));
+        let spec = download(json!({"unlinked": [{"transmissionRef": "t", "categories": ["a"],
+            "ignoredRootDirs": [dir]}]}));
+
+        let dotted = segments.iter().any(|s| s == "." || s == "..");
+
+        proptest::prop_assert_eq!(!spec.validate("d").is_empty(), dotted);
+    }
+}
