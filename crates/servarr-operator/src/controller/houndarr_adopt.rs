@@ -160,6 +160,11 @@ impl SyncContext<'_> {
             self.update_modes(app, instance_id).await;
             return false;
         }
+        tracing::warn!(
+            app = %app.name,
+            instance_id,
+            "a Houndarr mapping no longer matches an instance"
+        );
         self.map.entries.remove(&app.uid);
         true
     }

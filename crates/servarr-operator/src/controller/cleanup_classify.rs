@@ -158,6 +158,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             | Self::Request(_)
             | Self::OperationFailed { .. }
             | Self::IncompleteSnapshot(_)
+            | Self::UnexpectedPage(_)
             | Self::Transport { .. } => RetryOutlook::MaySelfResolve,
         }
     }
