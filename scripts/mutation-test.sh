@@ -51,6 +51,9 @@ while [[ $# -gt 0 ]]; do
       echo "error: $1 needs a directory argument" >&2
       exit 70
     fi
+    # Resolve to an absolute path, because the script cd's to the repo root
+    # before running cargo-mutants.
+    output_dir="$(cd "$output_dir" 2>/dev/null && pwd)" || output_dir="$PWD/$output_dir"
     shift 2
     ;;
   --output=*)
@@ -59,6 +62,9 @@ while [[ $# -gt 0 ]]; do
       echo "error: --output needs a directory argument" >&2
       exit 70
     fi
+    # Resolve to an absolute path, because the script cd's to the repo root
+    # before running cargo-mutants.
+    output_dir="$(cd "$output_dir" 2>/dev/null && pwd)" || output_dir="$PWD/$output_dir"
     shift
     ;;
   *)
