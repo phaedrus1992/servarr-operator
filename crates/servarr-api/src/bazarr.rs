@@ -28,6 +28,7 @@ impl BazarrClient {
         }
         // 30s request timeout and 10s connect timeout to match other API clients.
         let http = Client::builder()
+            .redirect(crate::redirect::same_origin())
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()?;

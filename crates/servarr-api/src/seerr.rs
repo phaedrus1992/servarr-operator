@@ -2,7 +2,7 @@ use crate::bounded_body::BoundedBody;
 use serde::Serialize;
 
 use crate::client::ApiError;
-use crate::sdk::{sdk_client, transport_kind};
+use crate::sdk::sdk_client;
 
 /// Client for the Seerr settings API.
 ///
@@ -121,10 +121,7 @@ impl SeerrClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| ApiError::Transport {
-                kind: transport_kind(&e),
-                detail: e.without_url().to_string(),
-            })?;
+            .map_err(ApiError::from)?;
         if resp.status().is_success() {
             Ok(())
         } else {

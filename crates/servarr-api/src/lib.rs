@@ -10,6 +10,7 @@ pub mod k8s;
 pub mod maintainerr;
 pub mod plex;
 pub mod prowlarr;
+mod redirect;
 pub mod sabnzbd;
 mod sdk;
 pub mod seerr;

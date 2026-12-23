@@ -117,6 +117,7 @@ impl MaintainerrClient {
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .redirect(crate::redirect::same_origin())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(ApiError::from)?;
