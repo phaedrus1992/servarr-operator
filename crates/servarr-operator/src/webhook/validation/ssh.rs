@@ -125,3 +125,7 @@ fn is_valid_shell_path(shell: &str) -> bool {
 #[cfg(test)]
 #[path = "ssh_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ssh_paths_tests.rs"]
+mod path_tests;

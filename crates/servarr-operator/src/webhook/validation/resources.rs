@@ -142,3 +142,7 @@ fn parse_memory(s: &str) -> Option<u64> {
 #[cfg(test)]
 #[path = "resources_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "resources_quantity_tests.rs"]
+mod quantity_tests;

@@ -29,6 +29,11 @@ pub(super) async fn validate_spec(
     namespace: &str,
     client: &Client,
 ) -> Result<(), String> {
+    // A rule that a stored object breaks must not block the removal of its finalizer.
+    if object.pointer("/metadata/deletionTimestamp").is_some() {
+        return Ok(());
+    }
+
     let spec = object
         .get("spec")
         .ok_or_else(|| "missing spec field".to_string())?;

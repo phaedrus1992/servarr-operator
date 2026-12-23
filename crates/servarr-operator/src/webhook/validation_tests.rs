@@ -141,3 +141,17 @@ async fn validate_spec_duplicate_check_error_sanitizes_message() {
         "must not leak the raw API server message: {err}"
     );
 }
+
+#[tokio::test]
+async fn validate_spec_allows_an_object_that_is_being_deleted() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = serde_json::json!({
+        "metadata": { "deletionTimestamp": "2026-01-01T00:00:00Z" },
+        "spec": { "app": "Sonarr", "resources": {
+            "limits": { "cpu": "-1", "memory": "1Gi" },
+            "requests": { "cpu": "1", "memory": "1Gi" },
+        }},
+    });
+    let result = validate_spec(&object, Some(&object), "UPDATE", "media", &client).await;
+    assert_eq!(result, Ok(()));
+}
