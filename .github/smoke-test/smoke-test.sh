@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Kill the current port-forwarder when the script exits, so an interrupted run
+# does not leave it running.
+PF_PID=""
+trap 'if [[ -n "$PF_PID" ]]; then kill "$PF_PID" 2>/dev/null || true; wait "$PF_PID" 2>/dev/null || true; fi' EXIT
+
 # App name -> default port mapping (from image-defaults.toml)
 declare -A APP_PORTS=(
   [bazarr]=6767
@@ -217,12 +222,13 @@ print(pods[0]["metadata"]["name"] if pods else "")
     return 1
   fi
   kubectl port-forward "pod/${pod}" "${lport}:${rport}" &>/dev/null &
-  local pf_pid=$!
+  PF_PID=$!
   sleep 3
   local result=0
   "$check_fn" "$lport" || result=$?
-  kill "$pf_pid" 2>/dev/null || true
-  wait "$pf_pid" 2>/dev/null || true
+  kill "$PF_PID" 2>/dev/null || true
+  wait "$PF_PID" 2>/dev/null || true
+  PF_PID=""
   return "$result"
 }
 
