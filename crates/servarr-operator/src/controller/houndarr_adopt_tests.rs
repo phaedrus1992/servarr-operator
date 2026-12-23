@@ -707,3 +707,25 @@ async fn adopt_existing_reports_an_unreadable_edit_form() {
 
     assert!(error.contains("edit form"), "{error}");
 }
+
+#[tokio::test]
+async fn adopt_existing_reports_a_name_that_matches_two_instances() {
+    let server = MockServer::start().await;
+    mount_configmap_not_found(&server).await;
+    // Two instances share the name, so the name-only path cannot pick one.
+    let twin = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
+    let twin2 = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([twin, twin2])).await;
+
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let error = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect_err("the sync fails")
+        .as_ref()
+        .to_string();
+
+    assert!(error.contains("more than once"), "{error}");
+}

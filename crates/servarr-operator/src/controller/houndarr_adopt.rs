@@ -92,7 +92,21 @@ impl SyncContext<'_> {
         kind: &str,
         instances: &[RegisteredInstance],
     ) {
-        let existing = instances.iter().find(|i| i.name == app.name);
+        // A name that matches more than one instance is refused, as in
+        // find_instance_id, so the mapping never points at the wrong one.
+        let matches: Vec<&RegisteredInstance> =
+            instances.iter().filter(|i| i.name == app.name).collect();
+        let existing = match matches.len() {
+            0 => None,
+            1 => Some(matches[0]),
+            _ => {
+                self.failed.push(format!(
+                    "{kind} {}: Houndarr reports {} more than once",
+                    app.name, app.name
+                ));
+                return;
+            }
+        };
         if let Some(instance_id) = self.map.entries.get(&app.uid).copied() {
             // A deleted instance, or a reset Houndarr database, leaves a stale entry. A
             // rename keeps the ID while no other instance holds the app name.
