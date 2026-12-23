@@ -842,4 +842,44 @@ async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
     adopt_existing(&client, &app(false, None), &houndarr, &apps)
         .await
         .expect("sync ok");
+
+    let posted = posted_paths(&server).await;
+    assert!(
+        !posted.iter().any(|p| p == "/settings/instances"),
+        "{posted:?}"
+    );
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
+}
+
+#[tokio::test]
+async fn adopt_existing_saves_the_removal_of_a_stale_mapping() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let renamed = json!({ "id": 42, "name": "other", "type": "sonarr" });
+    let namesake = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([renamed, namesake])).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    let posted = posted_paths(&server).await;
+    assert!(posted.is_empty(), "{posted:?}");
+    let requests = server.received_requests().await.expect("requests");
+    let saved: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method.as_str() == "PATCH")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(!saved[0].contains("uid-sonarr-1"), "{saved:?}");
 }
