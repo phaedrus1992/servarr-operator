@@ -529,3 +529,16 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod option_value_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_option_without_a_value_submits_an_empty_string() {
+        let html = scraper::Html::parse_fragment("<select><option></option></select>");
+        let selector = scraper::Selector::parse("option").expect("selector");
+        let option = html.select(&selector).next().expect("option");
+        assert_eq!(option_value(&option).as_deref(), Some(""));
+    }
+}
