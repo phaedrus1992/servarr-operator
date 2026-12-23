@@ -332,8 +332,7 @@ fi
 # Retry up to 60s because auth is applied by a custom-cont-init.d script that
 # runs during container startup. ---
 session_id_from() {
-  awk 'BEGIN { IGNORECASE = 1 }
-      /X-Transmission-Session-Id:/ { sub(/\r$/, "", $2); print $2; exit }'
+  awk 'tolower($0) ~ /x-transmission-session-id:/ { sub(/\r$/, "", $2); print $2; exit }'
 }
 
 # Dump what the pod actually has, so a wrong-answer run is diagnosable from CI alone.
