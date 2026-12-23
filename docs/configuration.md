@@ -1489,7 +1489,8 @@ The reasons of `BootstrapReady` when it is `False`:
 
 | Reason | Meaning |
 |---|---|
-| `AdminCredentialsSecretMissing` | The operator cannot read the Secret. |
+| `AdminCredentialsSecretMissing` | The Secret does not exist. |
+| `AdminCredentialsSecretUnreadable` | The Kubernetes API did not let the operator read the Secret. |
 | `AdminCredentialsIncomplete` | The Secret has no `username` or `password` key. |
 | `BootstrapCredentialsInvalid` | The user name or password is outside the Houndarr limits. |
 | `BootstrapSetupRejected` | Houndarr rejects the setup form. |
