@@ -9,7 +9,7 @@ use url::Url;
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("HTTP request failed: {0}")]
-    Request(#[from] reqwest::Error),
+    Request(reqwest::Error),
     #[error("Invalid base URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
     #[error("API returned {status}: {body}")]
@@ -27,6 +27,14 @@ pub enum ApiError {
     /// The request got no usable answer, so there is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
+}
+
+/// Strip the request URL from a `reqwest::Error`, because Sabnzbd and Tautulli
+/// send API keys as query parameters and the URL can carry credentials.
+impl From<reqwest::Error> for ApiError {
+    fn from(e: reqwest::Error) -> Self {
+        Self::Request(e.without_url())
+    }
 }
 
 impl ApiError {
@@ -233,10 +241,9 @@ mod tests {
             "expected ApiError::Request, got {err:?}"
         );
 
-        // The raw error still carries the URL (that's the bug this fix guards against) —
-        // assert the precondition holds, so this test would fail loudly if reqwest ever
-        // stopped including it, rather than passing for the wrong reason.
-        assert!(err.to_string().contains("SUPER-SECRET-KEY"));
+        // The raw error no longer carries the URL, because the From impl strips it
+        // with without_url(). Assert that the secret is gone from the raw Display.
+        assert!(!err.to_string().contains("SUPER-SECRET-KEY"));
 
         let summary = err.log_summary();
         assert!(!summary.contains("SUPER-SECRET-KEY"));
