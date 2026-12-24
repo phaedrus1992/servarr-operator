@@ -94,7 +94,7 @@ pub fn build(
     };
     let security = app.spec.security.as_ref().unwrap_or(&defaults.security);
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let resources = app.spec.resources.as_ref().unwrap_or(&defaults.resources);
+    let resources = app.spec.resources.as_ref();
     // Always merge the app-type default persistence with the spec so that
     // app-type-specific PVCs (e.g. SshBastion's host-keys) are preserved even
     // when a MediaStack injects NFS mounts via stack defaults.
@@ -135,8 +135,8 @@ pub fn build(
     let readiness = build_probe(&effective_probes.readiness, svc_spec);
     let startup = build_startup_probe(&effective_probes.liveness, svc_spec);
 
-    let mut limits = quantities(&resources.limits);
-    let mut requests = quantities(&resources.requests);
+    let mut limits = quantities(resources.map(|r| &r.limits), &defaults.resources.limits);
+    let mut requests = quantities(resources.map(|r| &r.requests), &defaults.resources.requests);
 
     // Merge GPU device plugin resources (limits == requests required by device plugins)
     if let Some(ref gpu) = app.spec.gpu {
@@ -1102,13 +1102,29 @@ fn shell_to_apk_package(shell: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// The values that are set. The API server refuses an empty quantity.
-fn quantities(list: &ResourceList) -> BTreeMap<String, Quantity> {
-    [("cpu", &list.cpu), ("memory", &list.memory)]
-        .into_iter()
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(name, value)| (name.to_owned(), Quantity(value.clone())))
-        .collect()
+/// Each value of the spec, or the app default when the spec leaves it empty. The API
+/// server refuses an empty quantity.
+fn quantities(given: Option<&ResourceList>, default: &ResourceList) -> BTreeMap<String, Quantity> {
+    let cpu = given.map_or("", |list| &list.cpu);
+    let memory = given.map_or("", |list| &list.memory);
+    [
+        ("cpu", cpu, &default.cpu),
+        ("memory", memory, &default.memory),
+    ]
+    .into_iter()
+    .map(|(name, value, fallback)| {
+        (
+            name,
+            if value.is_empty() {
+                fallback.as_str()
+            } else {
+                value
+            },
+        )
+    })
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| (name.to_owned(), Quantity(value.to_owned())))
+    .collect()
 }
 
 fn build_probe(config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
