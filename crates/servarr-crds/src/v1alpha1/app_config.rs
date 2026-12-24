@@ -218,7 +218,9 @@ pub enum SshMode {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RestrictedRsyncConfig {
-    /// Paths that users are allowed to rsync from.
+    /// Paths that users are allowed to rsync from. Each path is absolute, with no
+    /// empty, `.`, or `..` segment. The bastion does not use `rrsync`. Its own
+    /// wrapper script checks each requested source path against this list.
     #[serde(default)]
     pub allowed_paths: Vec<String>,
 }

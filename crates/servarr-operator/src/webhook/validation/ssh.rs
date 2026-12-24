@@ -76,7 +76,7 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
                     errors.push(format!(
                         "appConfig.sshBastion.users[].restrictedRsync.allowedPaths {:?} must be \
                          an absolute path containing no shell metacharacters \
-                         and no \".\" or \"..\" segments",
+                         and no empty, \".\" or \"..\" segments",
                         path
                     ));
                 }
@@ -111,7 +111,14 @@ fn is_valid_allowed_path(path: &str) -> bool {
         && !path
             .chars()
             .any(|c| matches!(c, '"' | '\\' | '$' | '`') || c.is_whitespace())
-        && !path.split('/').any(|seg| seg == "." || seg == "..")
+        && has_plain_segments(path)
+}
+
+/// One trailing slash is permitted, and `/` alone is the root.
+fn has_plain_segments(path: &str) -> bool {
+    let inner = path.strip_prefix('/').unwrap_or(path);
+    let inner = inner.strip_suffix('/').unwrap_or(inner);
+    inner.is_empty() || inner.split('/').all(|seg| !matches!(seg, "" | "." | ".."))
 }
 
 fn is_valid_shell_path(shell: &str) -> bool {

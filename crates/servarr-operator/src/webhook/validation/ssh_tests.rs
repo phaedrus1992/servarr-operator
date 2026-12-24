@@ -419,7 +419,24 @@ fn ssh_bastion_inputs_path_dot_segment() {
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("allowedPaths"));
-    assert!(errors[0].contains("\".\" or \"..\" segments"), "{errors:?}");
+    assert!(
+        errors[0].contains("empty, \".\" or \"..\" segments"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn ssh_bastion_inputs_path_empty_segment() {
+    for path in ["/data//x", "//data", "/data//"] {
+        assert!(!is_valid_allowed_path(path), "{path}");
+    }
+}
+
+#[test]
+fn ssh_bastion_inputs_path_root_and_trailing_slash() {
+    for path in ["/", "/data/media/"] {
+        assert!(is_valid_allowed_path(path), "{path}");
+    }
 }
 
 #[test]
