@@ -94,12 +94,7 @@ jobs:
           cp -f /tmp/bin-amd64/servarr-operator /tmp/docker-context/servarr-operator-amd64
           cp -f /tmp/bin-arm64/servarr-operator /tmp/docker-context/servarr-operator-arm64
 
-          cat > /tmp/docker-context/Dockerfile <<'DOCKERFILE'
-          FROM gcr.io/distroless/static-debian12:nonroot
-          ARG TARGETARCH
-          COPY servarr-operator-${TARGETARCH} /servarr-operator
-          ENTRYPOINT ["/servarr-operator"]
-          DOCKERFILE
+          bash scripts/release-dockerfile.sh > /tmp/docker-context/Dockerfile
 
       - name: Build tag flags
         id: tags

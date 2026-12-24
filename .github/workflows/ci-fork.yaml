@@ -136,6 +136,9 @@ jobs:
       - name: Test the CRD generation script
         run: bash scripts/generate-crds_test.sh
 
+      - name: Test the release Dockerfile script
+        run: bash scripts/release-dockerfile_test.sh
+
       - name: Test the AppArmor unload script
         run: bash scripts/unload-transmission-apparmor_test.sh
 
@@ -428,7 +431,7 @@ jobs:
 
       # The coverage steps live in one composite action shared with _ci.yaml (#968).
       - name: Run coverage
-        uses: ./.github/actions/coverage
+        uses: ./.github/actions/coverage # zizmor: ignore[self-repository] actionlint rejects the $/ form
 
       - name: Post coverage summary
         if: always()
