@@ -1,8 +1,8 @@
 //! The reads that prove a sent write. A failure here does not undo the write.
 
-use super::{HoundarrClient, SearchModeFlags};
 use crate::client::{ApiError, MODE_READ_BACK, REGISTRATION_READ_BACK};
 use crate::cross_app_sync::CrossAppSync;
+use crate::houndarr::{HoundarrClient, SearchModeFlags};
 
 /// Say which read-back failed, with the log-safe cause.
 fn read_back_failure(kind: &'static str, error: &ApiError) -> ApiError {

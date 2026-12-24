@@ -6,6 +6,15 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::tests::{edit_form_html, mount_successful_login};
 use super::*;
 
+#[tokio::test]
+async fn an_instance_that_is_gone_after_the_update_fails_it() {
+    let empty = serde_json::json!({ "instances": [] });
+    let read_back = ResponseTemplate::new(200).set_body_json(empty);
+    let message = mode_update_with_read_back(read_back).await.to_string();
+    assert!(message.contains("accepted the update"), "{message}");
+    assert!(message.contains("instance 7 is gone"), "{message}");
+}
+
 /// Send a mode update whose `/api/status` read-back gets `read_back`.
 async fn mode_update_with_read_back(read_back: ResponseTemplate) -> ApiError {
     let server = MockServer::start().await;
@@ -51,7 +60,7 @@ async fn a_failed_mode_read_back_says_that_the_update_was_sent() {
         ),
         (
             ResponseTemplate::new(303).insert_header("Location", "/login"),
-            "session",
+            "session expired",
         ),
     ] {
         let summary = mode_update_with_read_back(read_back).await.log_summary();
