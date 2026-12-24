@@ -8,11 +8,10 @@
 # already give that same incremental-build benefit (BuildKit persists them across builds on
 # a given builder instance, independent of image layers), so cargo-chef's extra stages and
 # its own separately-versioned base image would be redundant complexity here. It also let
-# the build silently run rustc 1.93 while rust-toolchain.toml pins 1.98.0 — using the
-# official rust image with an explicit tag keeps this in sync with that pin instead.
+# the build silently run an older rustc than intended. The official rust image is pinned
+# by digest, and the comment below the FROM line records its version.
 FROM rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
-# ^ rust:1.98.0-bookworm (multi-arch index digest, covers amd64 + arm64) — keep in sync
-# with rust-toolchain.toml's pinned channel.
+# ^ rust:1.98.0-bookworm (multi-arch index digest, covers amd64 + arm64).
 WORKDIR /build
 
 # TARGETARCH is set by buildx to the platform actually being built for. A plain `docker
@@ -38,4 +37,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 # ^ static-debian12:nonroot (multi-arch index digest, covers amd64 + arm64)
 COPY --from=builder /build/servarr-operator /servarr-operator
+# The base image is already nonroot. The number lets Kubernetes check runAsNonRoot.
+USER 65532:65532
 ENTRYPOINT ["/servarr-operator"]
