@@ -17,24 +17,24 @@ multi-arch image + Helm charts to GHCR and creates the GitHub Release.
   ```
 
 3. Cut a prep branch off the newest release line (`release/N.x`, e.g.
-  `release/1.x`) and run the version bump. This bumps the shared workspace
+  `release/2.x`) and run the version bump. This bumps the shared workspace
   version, rolls `CHANGELOG.md`, bumps both `charts/*/Chart.yaml`, and makes a
   single `chore(release): X.Y.Z` commit. It does NOT tag or push.
 
   ```bash
-  git checkout release/1.x && git pull
+  git checkout release/2.x && git pull
   git switch -c chore/release-prep
   cargo release <patch|minor|major>
   ```
 
   Add `--execute` to actually apply (cargo-release defaults to a dry run).
 
-4. Open a PR for the prep branch into `release/1.x` and merge it.
+4. Open a PR for the prep branch into `release/2.x` and merge it.
 
-5. Tag the merged commit on `release/1.x` and push the tag:
+5. Tag the merged commit on `release/2.x` and push the tag:
 
   ```bash
-  git checkout release/1.x && git pull
+  git checkout release/2.x && git pull
   git tag vX.Y.Z
   git push origin vX.Y.Z
   ```
@@ -42,7 +42,7 @@ multi-arch image + Helm charts to GHCR and creates the GitHub Release.
   `release.yaml` then verifies the tag matches the version and changelog,
   builds, and publishes.
 
-  Forward-merging `release/1.x` back into `main` (so `main` carries the
+  Forward-merging `release/2.x` back into `main` (so `main` carries the
   release fixes) is automated separately — see issue #124.
 
 ## Notes
