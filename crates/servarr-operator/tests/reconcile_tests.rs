@@ -3303,13 +3303,17 @@ async fn test_ssh_bastion_reconcile() {
 
     // The wrapper ConfigMap of an earlier release is deleted.
     let old_config = "/api/v1/namespaces/test/configmaps/test-bastion-restricted-rsync";
+    let mut owned = configmap_response("test-bastion-restricted-rsync", "test");
+    owned["metadata"]["ownerReferences"] = serde_json::json!([{
+        "apiVersion": "servarr.dev/v1alpha1",
+        "kind": "ServarrApp",
+        "name": "test-bastion",
+        "uid": "test-uid-bastion",
+    }]);
     for verb in ["GET", "DELETE"] {
         Mock::given(method(verb))
             .and(path(old_config))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(configmap_response("test-bastion-restricted-rsync", "test")),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(owned.clone()))
             .named("remove-restricted-rsync-cm")
             .expect(1..)
             .mount(&mock_server)

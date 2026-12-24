@@ -2,9 +2,10 @@
 
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::Client;
-use kube::api::{Api, DeleteParams};
-use servarr_api::k8s::is_kube_not_found;
+use kube::api::Api;
 use servarr_crds::{AppType, ServarrApp};
+
+use super::owned_delete::delete_if_owned;
 
 /// A ConfigMap that stays behind does no harm, so a failure is only logged. It must not
 /// stop the reconcile, which also removes keys and accounts.
@@ -14,14 +15,7 @@ pub(super) async fn delete_wrapper_config(client: &Client, app: &ServarrApp, nam
     }
     let name = servarr_resources::common::child_name(app, "restricted-rsync");
     let api = Api::<ConfigMap>::namespaced(client.clone(), namespace);
-    // A read first keeps a delete request out of each reconcile.
-    let removed = match api.get(&name).await {
-        Ok(_) => api.delete(&name, &DeleteParams::default()).await.map(drop),
-        Err(e) => Err(e),
-    };
-    if let Err(error) = removed
-        && !is_kube_not_found(&error)
-    {
+    if let Err(error) = delete_if_owned(&api, &name, app).await {
         tracing::warn!(
             %name,
             %namespace,

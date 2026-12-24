@@ -51,6 +51,7 @@ mod houndarr_adopt;
 mod houndarr_bootstrap;
 mod loop_analysis;
 mod observation;
+mod owned_delete;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
@@ -956,6 +957,23 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     if needs_rollout_on_secret_change && let Some(ref ac) = app.spec.admin_credentials {
         tracing::debug!(%name, secret_name = %ac.secret_name, "patching admin credentials checksum");
         patch_admin_credentials_checksum(client, &app, &ac.secret_name).await?;
+    }
+
+    for route in tcp_routes::delete_unwanted(client, &app, &ns).await {
+        publish_event(
+            &recorder,
+            &obj_ref,
+            TenantEvent {
+                type_: EventType::Warning,
+                reason: "StaleRouteNotDeleted",
+                note: TenantSafeMessage::new(format!(
+                    "Cannot delete the TCPRoute {route}. Its port stays open. Delete it by \
+                     hand, or grant the operator get and delete on tcproutes."
+                )),
+                action: "DeleteRoute",
+            },
+        )
+        .await;
     }
 
     // Build and apply HTTPRoute or TCPRoute (if gateway enabled)
