@@ -775,6 +775,7 @@ The bastion does not use `rrsync`.
 Its own wrapper script enforces both limits.
 A `Match User` block with `ForceCommand` sends each SSH request of an `rsync` or `restricted-rsync` user to it, so SFTP, shells, and port forwards are refused.
 The `shell` field has no effect for these two modes.
+A custom image must include `/etc/ssh/sshd_config.d` in its `sshd_config`, or SFTP skips the wrapper; `panubo/sshd` does from 1.8.0.
 A `restricted-rsync` user needs at least one `allowedPaths` entry.
 
 `allowedPaths` limits the source paths of a pull.

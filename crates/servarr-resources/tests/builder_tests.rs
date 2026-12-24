@@ -4486,7 +4486,6 @@ fn test_ssh_managed_env_drift_guard() {
         "SSH_ENABLE_PASSWORD_AUTH",
         "TCP_FORWARDING",
         "GATEWAY_PORTS",
-        "DISABLE_SFTP",
         "SFTP_CHROOT",
     ];
 
@@ -4553,4 +4552,20 @@ fn test_ssh_managed_env_drift_guard() {
             .any(|e| e.name == "CUSTOM_VAR" && e.value.as_deref() == Some("user-value")),
         "an unmanaged user env var must pass through"
     );
+}
+
+#[test]
+fn test_ssh_bastion_keeps_a_user_disable_sftp_entry() {
+    let mut app = make_app(AppType::SshBastion);
+    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig::default()));
+    app.spec.env = vec![servarr_crds::EnvVar {
+        name: "DISABLE_SFTP".to_string(),
+        value: "true".to_string(),
+    }];
+
+    let deploy = build_deployment(&app);
+
+    let env = first_container(&deploy).env.as_ref().unwrap();
+    let found = env.iter().find(|e| e.name == "DISABLE_SFTP");
+    assert_eq!(found.and_then(|e| e.value.as_deref()), Some("true"));
 }

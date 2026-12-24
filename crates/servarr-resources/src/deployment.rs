@@ -765,7 +765,6 @@ fn build_env_vars(
         "TCP_FORWARDING",
         "GATEWAY_PORTS",
         "SFTP_MODE",
-        "DISABLE_SFTP",
         "SFTP_CHROOT",
     ];
 

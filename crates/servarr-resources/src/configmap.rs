@@ -57,21 +57,20 @@ pub fn build_ssh_bastion_restricted_rsync(app: &ServarrApp) -> Option<ConfigMap>
             })
             .unwrap_or_default();
 
-        // Warn if RestrictedRsync mode is configured without restricted_rsync settings (misconfiguration).
-        if user.mode == SshMode::RestrictedRsync && user.restricted_rsync.is_none() {
+        // The webhook refuses this, but a stored object or a disabled webhook gets here.
+        if user.mode == SshMode::RestrictedRsync && allowed_paths.is_empty() {
             tracing::warn!(
                 user = %user.name,
-                "RestrictedRsync mode configured but no restricted_rsync path list — \
-                 defaulting to unrestricted rsync (likely a misconfiguration)"
+                "restricted-rsync user has no allowedPaths, so the bastion refuses each request"
             );
         }
 
         let script = RESTRICTED_RSYNC
-            .replace("  __ALLOWED_PATHS__", &allowed_paths)
             .replace(
                 "__REQUIRE_ALLOWLIST__",
                 &(user.mode == SshMode::RestrictedRsync).to_string(),
-            );
+            )
+            .replace("  __ALLOWED_PATHS__", &allowed_paths);
 
         data.insert(format!("restricted-rsync-{}.sh", user.name), script);
     }

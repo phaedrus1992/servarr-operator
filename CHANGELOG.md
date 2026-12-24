@@ -88,9 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- Stop an SSH bastion `rsync` or `restricted-rsync` login from changing files on the server. The wrapper required `--sender` but passed each other option through, so `rsync --remove-source-files` deleted the files that it copied. The wrapper now accepts only a fixed list of pull options, and with `allowedPaths` it refuses the options that follow symlinks. A client that uses `-s` (`--secluded-args`) or `--files-from` is now refused. Releases 1.0.0, 1.0.1, and 1.0.3 and later are affected.
+- Stop an SSH bastion `rsync` or `restricted-rsync` login from changing files on the server. The wrapper required `--sender` but passed each other option through, so `rsync --remove-source-files` deleted the files that it copied. The wrapper now accepts only a fixed list of pull options, and with `allowedPaths` it refuses the options that follow symlinks. A client that uses `-s` (`--secluded-args`) or `--files-from` is now refused. All releases since 1.0.0 are affected.
 
-- Stop an SSH bastion `rsync` or `restricted-rsync` user from skipping the wrapper with SFTP. `sshd` serves SFTP itself and never started the wrapper, so such a user could read, write, and delete each file that their UID can. A `ForceCommand` now sends each request to the wrapper. An SFTP client of these users no longer connects.
+- Stop an SSH bastion `rsync` or `restricted-rsync` user from skipping the wrapper with SFTP. `sshd` serves SFTP itself and never started the wrapper, so such a user could read, write, and delete each file that their UID can. A `ForceCommand` now sends each request to the wrapper. It needs an sshd image that includes `/etc/ssh/sshd_config.d`, which `panubo/sshd` does from 1.8.0. An SFTP client of these users no longer connects.
 
 - Refuse a `restricted-rsync` user without `allowedPaths`, which gave read access to every path. Such a user now gets nothing, and an update of the object is refused.
 
@@ -114,7 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Reject an empty segment such as `/data//x` in the SSH bastion `allowedPaths` (#975). An update of an object that holds one is now refused.
 - Say that the Houndarr search-mode update was sent when its read-back fails (#1057).
 - Read a Houndarr session cookie as cleared when a later `Set-Cookie` clears it (#1007).
-- Make `disableSftp` turn SFTP off. It set an environment variable that the image does not read.
+- Make `disableSftp` turn SFTP off. It set `SFTP_MODE=false`, which the image ignores. An object that already sets it loses SFTP now, and `scp` from OpenSSH 9.0 or later then needs `scp -O`.
 - Ignore the `shell` field of an `rsync` or `restricted-rsync` SSH bastion user.
 - Create the NFS server export folders without a shell, so a path cannot run a command.
 - Apply the SSH bastion Secret and ConfigMap before the Deployment that mounts them.
