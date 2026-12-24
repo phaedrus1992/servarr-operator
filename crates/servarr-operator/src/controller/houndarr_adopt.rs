@@ -181,7 +181,8 @@ impl SyncContext<'_> {
         instance: &RegisteredInstance,
     ) {
         // A pending UID marks a registration of the operator that lost its mapping.
-        if !self.adopt && !self.map.pending.contains(&app.uid) {
+        let lost = self.map.pending.contains(&app.uid) && !self.map.refused.contains(&app.uid);
+        if !self.adopt && !lost {
             self.unmanaged.push(app.name.clone());
             return;
         }
@@ -220,15 +221,20 @@ impl SyncContext<'_> {
             api_key: app.api_key.clone(),
         };
         // Saved before the create call, so a lost read-back or write is recovered.
+        // A retry after a refusal stays marked until the create call returns (#1055).
         self.map.pending.insert(app.uid.clone());
         if let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
             return;
         }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
+            let refused = is_rejection(&e);
             record_failure(&mut self.failed, "register", &app.name, Some(e));
+            self.mark_refused(app, kind, refused).await;
             return;
         }
+        // A lost read-back after this point must still adopt the new instance.
+        self.mark_refused(app, kind, false).await;
         let instance_id = match self.find_instance_id(kind, &app.name).await {
             Ok(Some(id)) => id,
             Ok(None) => {
@@ -244,6 +250,20 @@ impl SyncContext<'_> {
             }
         };
         if let Err(e) = self.record(app.uid.clone(), instance_id).await {
+            self.failed.push(format!("{kind} {}: {e}", app.name));
+        }
+    }
+
+    /// Record whether Houndarr refused the last registration, so a same-name
+    /// instance that a user creates later is not adopted (#1017). The map is
+    /// written only when the answer changes.
+    async fn mark_refused(&mut self, app: &DiscoveredApp, kind: &str, refused: bool) {
+        let changed = if refused {
+            self.map.refused.insert(app.uid.clone())
+        } else {
+            self.map.refused.remove(&app.uid)
+        };
+        if changed && let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
     }
@@ -271,6 +291,7 @@ impl SyncContext<'_> {
     /// Record one UID to instance ID in the mapping and write it out (#924).
     async fn record(&mut self, uid: String, instance_id: i64) -> Result<(), String> {
         self.map.pending.remove(&uid);
+        self.map.refused.remove(&uid);
         self.map.entries.insert(uid, instance_id);
         write_map(self.kube, self.app, &self.map).await
     }
@@ -349,6 +370,16 @@ pub(super) async fn adopt_existing(
         return Err(TenantSafeMessage::new(message));
     }
     Ok(context.unmanaged)
+}
+
+/// Tell if the error proves that no instance was created. A timeout or a server
+/// error does not, because Houndarr can still finish the request.
+fn is_rejection(error: &ApiError) -> bool {
+    match error {
+        ApiError::Rejected(_) => true,
+        ApiError::ApiResponse { status, .. } => (400..500).contains(status) && *status != 408,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
