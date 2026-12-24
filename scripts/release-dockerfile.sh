@@ -14,10 +14,14 @@ fi
 
 # Print the only line of the source file that matches the pattern.
 only_line() {
-  local lines
-  lines="$(grep -E "$1" "$source_file" || true)"
+  local lines status=0
+  lines="$(grep -E "$1" "$source_file")" || status=$?
+  if ((status > 1)); then
+    printf 'Cannot read %s: grep failed. Give the path of a Dockerfile.\n' "$source_file" >&2
+    return 1
+  fi
   if [[ -z "$lines" || "$lines" == *$'\n'* ]]; then
-    printf 'Cannot read %s: expected one line that matches "%s".\n' "$source_file" "$1" >&2
+    printf 'Cannot use %s: keep exactly one line that matches "%s".\n' "$source_file" "$1" >&2
     return 1
   fi
   printf '%s\n' "$lines"
