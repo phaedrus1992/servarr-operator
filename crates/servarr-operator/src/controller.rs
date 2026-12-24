@@ -58,8 +58,10 @@ mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
+mod ssh_users;
 mod sync_steps;
 mod tcp_routes;
+mod wrapper_cleanup;
 
 mod servarr_access;
 mod transmission_access;
@@ -558,6 +560,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     // The bastion Secret and ConfigMap come first: a new pod mounts keys of them with
     // subPath, and a key that does not exist yet becomes a directory.
+    wrapper_cleanup::delete_wrapper_config(client, &app, &ns).await?;
+
     // Build and apply SSH bastion authorized-keys Secret
     if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
         let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
@@ -569,12 +573,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             .map_err(Error::Kube)?;
     }
 
-    // The sshd settings of the SSH bastion and the file server, before the Deployment.
-    let sshd_settings = [
-        servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app),
-        servarr_resources::file_server::build_config(&app),
-    ];
-    for cm in sshd_settings.into_iter().flatten() {
+    // The sshd settings of the file server, before the Deployment.
+    if let Some(cm) = servarr_resources::file_server::build_config(&app) {
         let cm_name = cm.metadata.name.as_deref().unwrap_or(&name);
         let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &ns);
         tracing::debug!(%name, cm_name, "SSA: applying sshd settings ConfigMap");
@@ -2318,6 +2318,7 @@ async fn update_status(
     ];
     let admin_account = admin_account::verified_condition(app, bootstraps, &now);
     for cond in [
+        ssh_users::skipped_condition(app, &now),
         admin_account,
         rpc_auth,
         transmission_settings,

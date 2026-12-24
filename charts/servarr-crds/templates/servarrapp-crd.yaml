@@ -747,10 +747,6 @@ spec:
                     type: object
                   sshBastion:
                     properties:
-                      disableSftp:
-                        default: false
-                        description: 'Disable SFTP subsystem (default: false).'
-                        type: boolean
                       enablePasswordAuth:
                         default: false
                         description: 'Whether to allow password authentication (default: false).'
@@ -763,14 +759,6 @@ spec:
                         default: ''
                         description: Message of the day shown on login.
                         type: string
-                      sftpChroot:
-                        default: '%h'
-                        description: 'SFTP chroot directory (default: "%h" for user home).'
-                        type: string
-                      tcpForwarding:
-                        default: false
-                        description: 'Whether to allow TCP forwarding (default: false).'
-                        type: boolean
                       users:
                         default: []
                         description: SSH users to provision on the bastion.
@@ -783,7 +771,9 @@ spec:
                               type: integer
                             mode:
                               default: shell
-                              description: 'SSH access mode for this user: shell, sftp, scp, rsync, or restricted-rsync.'
+                              description: |-
+                                Only `shell` is accepted. The other values stay so that stored objects still load;
+                                a user with one gets no account. Move such a user to a `FileServer`.
                               enum:
                               - shell
                               - sftp
@@ -798,20 +788,6 @@ spec:
                               default: ''
                               description: SSH public keys (one per line).
                               type: string
-                            restrictedRsync:
-                              description: Restricted rsync configuration (only applies when mode is restricted-rsync).
-                              nullable: true
-                              properties:
-                                allowedPaths:
-                                  default: []
-                                  description: |-
-                                    Paths that users are allowed to rsync from. Each path is absolute, with no
-                                    empty, `.`, or `..` segment. The bastion does not use `rrsync`. Its own
-                                    wrapper script checks each requested source path against this list.
-                                  items:
-                                    type: string
-                                  type: array
-                              type: object
                             shell:
                               description: 'Override login shell (only applies when mode is shell; default: /bin/sh).'
                               nullable: true

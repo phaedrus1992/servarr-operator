@@ -12,9 +12,7 @@ use settings::{
     validate_download_loop_detection, validate_houndarr_admin_credentials,
     validate_indexer_definition_names, validate_seerr_migration, validate_transmission_settings,
 };
-use ssh::{
-    validate_ssh_bastion_inputs, validate_ssh_security_context, validate_ssh_shell_override,
-};
+use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
 use storage::{validate_persistence_collisions, validate_removed_default_volumes};
 
 mod file_server;
@@ -103,9 +101,6 @@ pub(super) async fn validate_spec(
 
     // Rule 9: IndexerDefinition names must be alphanumeric with optional hyphens
     validate_indexer_definition_names(&parsed, &mut errors);
-
-    // Rule 10: SSH bastion shell overrides not allowed in restricted modes
-    validate_ssh_shell_override(&parsed, &mut errors);
 
     // Rule 10b: Cleanuparr settings keep to the allowed blocklists and safe directories (#792)
     validate_cleanuparr_config(&parsed, &mut errors);

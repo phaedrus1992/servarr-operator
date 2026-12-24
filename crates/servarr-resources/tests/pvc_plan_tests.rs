@@ -195,7 +195,6 @@ fn ssh_home_claims_are_in_claim_names() {
                 uid: 1000,
                 gid: 1000,
                 mode: servarr_crds::SshMode::Shell,
-                restricted_rsync: None,
                 public_keys: String::new(),
                 shell: None,
             }],

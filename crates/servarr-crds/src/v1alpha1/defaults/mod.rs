@@ -381,23 +381,13 @@ pub fn operator_reserved_mounts(spec: &super::ServarrAppSpec) -> Vec<(&'static s
         ));
     }
     if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| !u.public_keys.is_empty())
+        && sc
+            .users
+            .iter()
+            .any(|u| u.mode == super::SshMode::Shell && !u.public_keys.is_empty())
     {
         reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
         reserved.push(("/etc/authorized_keys", "authorized-keys"));
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| {
-            matches!(
-                u.mode,
-                super::SshMode::Rsync | super::SshMode::RestrictedRsync
-            )
-        })
-    {
-        reserved.push((
-            "/etc/ssh/sshd_config.d/10-servarr-rsync.conf",
-            "restricted-rsync",
-        ));
     }
     reserved
 }
@@ -444,16 +434,6 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
         if !sc.host_whitelist.is_empty() {
             reserved.push("sabnzbd-scripts");
         }
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| {
-            matches!(
-                u.mode,
-                super::SshMode::RestrictedRsync | super::SshMode::Rsync
-            )
-        })
-    {
-        reserved.push("restricted-rsync");
     }
     reserved
 }

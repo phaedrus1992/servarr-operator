@@ -10,7 +10,7 @@ pub mod pvc;
 pub mod secret;
 pub mod seerr_migration;
 pub mod service;
-mod ssh_bastion;
+pub mod ssh_bastion;
 pub mod tcproute;
 mod transmission_pod;
 pub use transmission_pod::effective_user_settings;

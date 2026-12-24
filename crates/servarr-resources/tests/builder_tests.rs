@@ -427,7 +427,6 @@ fn test_pvc_ssh_bastion_shell_mode_creates_home_pvcs() {
                         uid: 1001,
                         gid: 1001,
                         mode: SshMode::Shell,
-                        restricted_rsync: None,
                         shell: None,
                         public_keys: String::new(),
                     },
@@ -436,7 +435,6 @@ fn test_pvc_ssh_bastion_shell_mode_creates_home_pvcs() {
                         uid: 1002,
                         gid: 1002,
                         mode: SshMode::Shell,
-                        restricted_rsync: None,
                         shell: None,
                         public_keys: String::new(),
                     },
@@ -494,7 +492,6 @@ fn test_pvc_ssh_bastion_non_shell_mode_no_home_pvcs() {
                     uid: 1001,
                     gid: 1001,
                     mode: SshMode::Sftp,
-                    restricted_rsync: None,
                     shell: None,
                     public_keys: String::new(),
                 }],
@@ -536,7 +533,6 @@ fn test_deployment_ssh_bastion_shell_mode_home_mounts() {
                     uid: 1001,
                     gid: 1001,
                     mode: SshMode::Shell,
-                    restricted_rsync: None,
                     shell: None,
                     public_keys: "ssh-ed25519 AAAA".into(),
                 }],
@@ -1058,7 +1054,6 @@ fn test_secret_ssh_app_users_with_empty_keys_returns_none() {
                     uid: 1000,
                     gid: 1000,
                     mode: SshMode::Shell,
-                    restricted_rsync: None,
                     shell: None,
                     public_keys: String::new(),
                 }],
@@ -1090,7 +1085,6 @@ fn test_secret_ssh_app_valid_users_returns_secret() {
                         uid: 1000,
                         gid: 1000,
                         mode: SshMode::Shell,
-                        restricted_rsync: None,
                         shell: None,
                         public_keys: "ssh-ed25519 AAAA alice@host".into(),
                     },
@@ -1099,7 +1093,6 @@ fn test_secret_ssh_app_valid_users_returns_secret() {
                         uid: 1001,
                         gid: 1001,
                         mode: SshMode::Shell,
-                        restricted_rsync: None,
                         shell: None,
                         public_keys: "ssh-rsa BBBB bob@host".into(),
                     },
@@ -1565,140 +1558,6 @@ fn test_configmap_sabnzbd_empty_host_whitelist_returns_none() {
     assert!(
         cm.is_none(),
         "SABnzbd with empty host_whitelist should return None"
-    );
-}
-
-#[test]
-fn test_configmap_ssh_bastion_restricted_rsync() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("bastion".into()),
-            namespace: Some("infra".into()),
-            uid: Some("uid-ssh-rr".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::SshBastion,
-            app_config: Some(AppConfig::SshBastion(SshBastionConfig {
-                users: vec![SshUser {
-                    name: "backup".into(),
-                    uid: 1000,
-                    gid: 1000,
-                    mode: SshMode::RestrictedRsync,
-                    restricted_rsync: Some(RestrictedRsyncConfig {
-                        allowed_paths: vec!["/data/backups".into(), "/media".into()],
-                    }),
-                    shell: None,
-                    public_keys: "ssh-ed25519 AAAA".into(),
-                }],
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let cm = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app);
-    assert!(
-        cm.is_some(),
-        "SSH bastion in RestrictedRsync mode should produce a ConfigMap"
-    );
-    let cm = cm.unwrap();
-    let data = cm.data.unwrap();
-    assert!(data.contains_key("restricted-rsync-backup.sh"));
-    let script = &data["restricted-rsync-backup.sh"];
-    assert!(script.contains("/data/backups"));
-    assert!(script.contains("/media"));
-    assert!(
-        script.contains("--sender"),
-        "script must enforce read-only via --sender check"
-    );
-    assert!(
-        !script.contains("READONLY"),
-        "READONLY variable must not exist; read-only is always enforced"
-    );
-}
-
-#[test]
-fn test_configmap_ssh_bastion_rsync_mode_produces_configmap() {
-    // SshMode::Rsync should also produce the read-only rsync wrapper, without path restrictions.
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("bastion".into()),
-            namespace: Some("infra".into()),
-            uid: Some("uid-ssh-rsync".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::SshBastion,
-            app_config: Some(AppConfig::SshBastion(SshBastionConfig {
-                users: vec![SshUser {
-                    name: "backup".into(),
-                    uid: 1000,
-                    gid: 1000,
-                    mode: SshMode::Rsync,
-                    restricted_rsync: None,
-                    shell: None,
-                    public_keys: "ssh-ed25519 AAAA".into(),
-                }],
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let cm = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app);
-    assert!(
-        cm.is_some(),
-        "SshMode::Rsync should produce a restricted-rsync ConfigMap"
-    );
-    let script = &cm.unwrap().data.unwrap()["restricted-rsync-backup.sh"];
-    assert!(
-        script.contains("--sender"),
-        "script must enforce read-only via --sender check"
-    );
-    // No allowed paths configured — ALLOWED_PATHS array must be empty
-    assert!(
-        script.contains("ALLOWED_PATHS=(\n\n)") || script.contains("ALLOWED_PATHS=(\n)"),
-        "Rsync mode must have empty ALLOWED_PATHS"
-    );
-}
-
-#[test]
-fn test_configmap_ssh_bastion_restricted_rsync_non_ssh_returns_none() {
-    let app = make_app(AppType::Sonarr);
-    let cm = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app);
-    assert!(
-        cm.is_none(),
-        "Non-SSH app should return None for restricted-rsync ConfigMap"
-    );
-}
-
-#[test]
-fn test_configmap_ssh_bastion_interactive_mode_returns_none() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("bastion".into()),
-            namespace: Some("infra".into()),
-            uid: Some("uid-ssh-int".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::SshBastion,
-            app_config: Some(AppConfig::SshBastion(SshBastionConfig {
-                users: vec![],
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let cm = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app);
-    assert!(
-        cm.is_none(),
-        "SSH bastion with no rsync-mode users should return None for restricted-rsync"
     );
 }
 
@@ -3116,57 +2975,6 @@ fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_deployment_ssh_bastion_advanced_env_vars() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("bastion-advanced".into()),
-            namespace: Some("infra".into()),
-            uid: Some("uid-ssh-adv".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::SshBastion,
-            app_config: Some(AppConfig::SshBastion(SshBastionConfig {
-                users: vec![SshUser {
-                    name: "admin".into(),
-                    uid: 1000,
-                    gid: 1000,
-                    mode: SshMode::Shell,
-                    restricted_rsync: None,
-                    shell: None,
-                    public_keys: "ssh-ed25519 AAAA".into(),
-                }],
-                tcp_forwarding: true,
-                gateway_ports: true,
-                disable_sftp: true,
-                motd: "Welcome to bastion".into(),
-                sftp_chroot: "/chroot".into(),
-                ..Default::default()
-            })),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let deploy = build_deployment(&app);
-    let pod_spec = deploy.spec.unwrap().template.spec.unwrap();
-    let container = &pod_spec.containers[0];
-    let env = container.env.as_ref().unwrap();
-
-    let find_env = |name: &str| -> Option<String> {
-        env.iter()
-            .find(|e| e.name == name)
-            .and_then(|e| e.value.clone())
-    };
-
-    assert_eq!(find_env("TCP_FORWARDING"), Some("true".into()));
-    assert_eq!(find_env("GATEWAY_PORTS"), Some("true".into()));
-    assert_eq!(find_env("DISABLE_SFTP"), Some("true".into()));
-    assert_eq!(find_env("MOTD"), Some("Welcome to bastion".into()));
-    assert_eq!(find_env("SFTP_CHROOT"), Some("/chroot".into()));
-}
-
-#[test]
 fn test_deployment_ssh_bastion_managed_env_ignored() {
     let app = ServarrApp {
         metadata: ObjectMeta {
@@ -3183,7 +2991,6 @@ fn test_deployment_ssh_bastion_managed_env_ignored() {
                     uid: 1000,
                     gid: 1000,
                     mode: SshMode::Shell,
-                    restricted_rsync: None,
                     shell: None,
                     public_keys: "ssh-ed25519 AAAA".into(),
                 }],
@@ -3267,7 +3074,6 @@ fn test_deployment_ssh_bastion_host_keys_preserved_with_nfs_mounts() {
                     uid: 1000,
                     gid: 1000,
                     mode: SshMode::Sftp,
-                    restricted_rsync: None,
                     shell: None,
                     public_keys: "ssh-ed25519 AAAA".into(),
                 }],
@@ -3789,7 +3595,7 @@ fn test_sshbastion_gateway_defaults_to_tcp() {
     );
 }
 
-fn make_bastion(public_keys: &str, rsync_allowed_flags: Option<Vec<String>>) -> ServarrApp {
+fn make_bastion(public_keys: &str) -> ServarrApp {
     ServarrApp {
         metadata: ObjectMeta {
             name: Some("bastion".into()),
@@ -3804,10 +3610,7 @@ fn make_bastion(public_keys: &str, rsync_allowed_flags: Option<Vec<String>>) -> 
                     name: "alice".into(),
                     uid: 1001,
                     gid: 1001,
-                    mode: SshMode::Rsync,
-                    restricted_rsync: rsync_allowed_flags.map(|flags| RestrictedRsyncConfig {
-                        allowed_paths: flags,
-                    }),
+                    mode: SshMode::Shell,
                     shell: None,
                     public_keys: public_keys.into(),
                 }],
@@ -3821,8 +3624,8 @@ fn make_bastion(public_keys: &str, rsync_allowed_flags: Option<Vec<String>>) -> 
 
 #[test]
 fn test_config_checksum_changes_on_bastion_key_rotation() {
-    let a = make_bastion("ssh-ed25519 AAAAC3 alice1", None);
-    let b = make_bastion("ssh-ed25519 AAAAC3 alice2", None);
+    let a = make_bastion("ssh-ed25519 AAAAC3 alice1");
+    let b = make_bastion("ssh-ed25519 AAAAC3 alice2");
     let ca = servarr_resources::deployment::config_checksum(&a);
     let cb = servarr_resources::deployment::config_checksum(&b);
     assert!(
@@ -3832,20 +3635,6 @@ fn test_config_checksum_changes_on_bastion_key_rotation() {
     assert_ne!(ca, cb, "checksum must change when public_keys rotate");
 }
 
-#[test]
-fn test_config_checksum_changes_on_rsync_flag_change() {
-    let a = make_bastion("ssh-ed25519 AAAAC3 alice", Some(vec!["--archive".into()]));
-    let b = make_bastion(
-        "ssh-ed25519 AAAAC3 alice",
-        Some(vec!["--archive".into(), "--compress".into()]),
-    );
-    let ca = servarr_resources::deployment::config_checksum(&a);
-    let cb = servarr_resources::deployment::config_checksum(&b);
-    assert_ne!(
-        ca, cb,
-        "checksum must change when allowed rsync flags change"
-    );
-}
 // ============================================================
 // Config Checksum Audit Tests (#160)
 // ============================================================
@@ -4221,13 +4010,13 @@ fn test_operator_reserved_volume_names_matches_build_volumes() {
         ..Default::default()
     }));
 
-    let mut ssh_bastion_with_rsync_user = make_app(AppType::SshBastion);
-    ssh_bastion_with_rsync_user.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
+    let mut ssh_bastion_with_shell_user = make_app(AppType::SshBastion);
+    ssh_bastion_with_shell_user.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
         users: vec![SshUser {
             name: "carol".into(),
             uid: 1002,
             gid: 1002,
-            mode: SshMode::Rsync,
+            mode: SshMode::Shell,
             public_keys: "ssh-ed25519 CCCC".into(),
             ..Default::default()
         }],
@@ -4237,7 +4026,7 @@ fn test_operator_reserved_volume_names_matches_build_volumes() {
     let mut scenarios: Vec<ServarrApp> = ALL_APP_TYPES.iter().cloned().map(make_app).collect();
     scenarios.push(sabnzbd_tar_unpack);
     scenarios.push(sabnzbd_host_whitelist);
-    scenarios.push(ssh_bastion_with_rsync_user);
+    scenarios.push(ssh_bastion_with_shell_user);
 
     for app in &scenarios {
         let expected = expected_reserved_volume_names(app);
@@ -4409,129 +4198,4 @@ fn test_bazarr_init_drift_guard() {
             );
         }
     }
-}
-
-/// #466 drift guard: `SSH_MANAGED_ENV` in `deployment::build` lists the env var
-/// names the operator protects from user override for the SSH bastion. Adding a
-/// new operator-managed SSH setting without updating this list could let an
-/// unsafe user override slip through. This test drives a bastion that sets every
-/// managed env var, supplies a user env var that tries to override each managed
-/// name, and checks that the operator's value wins while an unmanaged name
-/// passes through.
-#[test]
-fn test_ssh_managed_env_drift_guard() {
-    // The env var names the operator manages for SSH bastion security. This
-    // mirrors `SSH_MANAGED_ENV` in `deployment::build`; if that list grows, this
-    // test's override attempt for the new name is not covered until it is added
-    // here, which is the point of the guard.
-    let managed = [
-        "SSH_USERS",
-        "SSH_ENABLE_PASSWORD_AUTH",
-        "TCP_FORWARDING",
-        "GATEWAY_PORTS",
-        "SFTP_CHROOT",
-    ];
-
-    // A bastion configured to set every managed env var, plus a user env var
-    // that tries to override each managed name with a sentinel value.
-    let mut app = make_app(AppType::SshBastion);
-    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-        users: vec![SshUser {
-            name: "alice".into(),
-            uid: 1000,
-            gid: 1000,
-            mode: SshMode::Shell,
-            public_keys: "ssh-ed25519 AAAA".into(),
-            ..Default::default()
-        }],
-        enable_password_auth: false, // sets SSH_ENABLE_PASSWORD_AUTH=false
-        tcp_forwarding: true,        // sets TCP_FORWARDING=true
-        gateway_ports: true,         // sets GATEWAY_PORTS=true
-        disable_sftp: true,          // sets DISABLE_SFTP=true
-        sftp_chroot: "/custom".into(), // sets SFTP_CHROOT=/custom
-        motd: "hello".into(),        // sets MOTD (not managed)
-    }));
-    // User tries to override every managed name. Each must be dropped.
-    // SFTP_MODE is protected too, although the operator never sets it.
-    app.spec.env = managed
-        .iter()
-        .chain([&"SFTP_MODE"])
-        .map(|name| servarr_crds::EnvVar {
-            name: (*name).to_string(),
-            value: "user-override".to_string(),
-        })
-        .collect();
-
-    let deploy = build_deployment(&app);
-    let env = first_container(&deploy).env.as_ref().unwrap();
-    assert!(env.iter().all(|e| e.name != "SFTP_MODE"), "{env:?}");
-
-    // Each managed name appears exactly once, with the operator's value, never
-    // the user's sentinel.
-    for name in managed {
-        let occurrences: Vec<_> = env.iter().filter(|e| e.name == *name).collect();
-        assert_eq!(
-            occurrences.len(),
-            1,
-            "{name} must appear exactly once (user override dropped), got {}",
-            occurrences.len()
-        );
-        assert_ne!(
-            occurrences[0].value.as_deref(),
-            Some("user-override"),
-            "{name} kept the user override instead of the operator value"
-        );
-    }
-
-    // An unmanaged name passes through untouched.
-    app.spec.env.push(servarr_crds::EnvVar {
-        name: "CUSTOM_VAR".to_string(),
-        value: "user-value".to_string(),
-    });
-    let deploy = build_deployment(&app);
-    let env = first_container(&deploy).env.as_ref().unwrap();
-    assert!(
-        env.iter()
-            .any(|e| e.name == "CUSTOM_VAR" && e.value.as_deref() == Some("user-value")),
-        "an unmanaged user env var must pass through"
-    );
-}
-
-#[test]
-fn test_ssh_bastion_keeps_a_user_disable_sftp_entry() {
-    let mut app = make_app(AppType::SshBastion);
-    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig::default()));
-    app.spec.env = vec![servarr_crds::EnvVar {
-        name: "DISABLE_SFTP".to_string(),
-        value: "true".to_string(),
-    }];
-
-    let deploy = build_deployment(&app);
-
-    let env = first_container(&deploy).env.as_ref().unwrap();
-    let found = env.iter().find(|e| e.name == "DISABLE_SFTP");
-    assert_eq!(found.and_then(|e| e.value.as_deref()), Some("true"));
-}
-
-#[test]
-fn test_ssh_bastion_disable_sftp_replaces_a_user_entry() {
-    let mut app = make_app(AppType::SshBastion);
-    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-        disable_sftp: true,
-        ..Default::default()
-    }));
-    app.spec.env = vec![servarr_crds::EnvVar {
-        name: "DISABLE_SFTP".to_string(),
-        value: "false".to_string(),
-    }];
-
-    let deploy = build_deployment(&app);
-
-    let env = first_container(&deploy).env.as_ref().unwrap();
-    let found: Vec<_> = env
-        .iter()
-        .filter(|e| e.name == "DISABLE_SFTP")
-        .map(|e| e.value.as_deref())
-        .collect();
-    assert_eq!(found, [Some("true")]);
 }

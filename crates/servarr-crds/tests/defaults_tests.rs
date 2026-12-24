@@ -1002,23 +1002,6 @@ fn resolve_persistence_errors_on_reserved_volume_names_missing_fixed_path() {
             },
             "sabnzbd-scripts",
         ),
-        (
-            AppType::SshBastion,
-            |app| {
-                app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-                    users: vec![SshUser {
-                        name: "alice".into(),
-                        uid: 1000,
-                        gid: 1000,
-                        mode: SshMode::RestrictedRsync,
-                        public_keys: "ssh-ed25519 AAAA".into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }));
-            },
-            "restricted-rsync",
-        ),
     ];
 
     for (app_type, setup, reserved_name) in cases {

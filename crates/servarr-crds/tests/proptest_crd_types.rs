@@ -410,11 +410,6 @@ fn arb_ssh_mode() -> impl Strategy<Value = SshMode> {
     ]
 }
 
-fn arb_restricted_rsync_config() -> impl Strategy<Value = RestrictedRsyncConfig> {
-    prop::collection::vec(arb_string(), 0..3)
-        .prop_map(|allowed_paths| RestrictedRsyncConfig { allowed_paths })
-}
-
 prop_compose! {
     // Named bindings so `uid`/`gid` (both `i64`) can't be silently swapped.
     fn arb_ssh_user()(
@@ -422,11 +417,10 @@ prop_compose! {
         uid in any::<i64>(),
         gid in any::<i64>(),
         mode in arb_ssh_mode(),
-        restricted_rsync in prop::option::of(arb_restricted_rsync_config()),
         shell in arb_opt_string(),
         public_keys in arb_string(),
     ) -> SshUser {
-        SshUser { name, uid, gid, mode, restricted_rsync, shell, public_keys }
+        SshUser { name, uid, gid, mode, shell, public_keys }
     }
 }
 
@@ -436,20 +430,14 @@ prop_compose! {
     fn arb_ssh_bastion_config()(
         users in prop::collection::vec(arb_ssh_user(), 0..3),
         enable_password_auth in any::<bool>(),
-        tcp_forwarding in any::<bool>(),
         gateway_ports in any::<bool>(),
         motd in arb_string(),
-        disable_sftp in any::<bool>(),
-        sftp_chroot in arb_string(),
     ) -> SshBastionConfig {
         SshBastionConfig {
             users,
             enable_password_auth,
-            tcp_forwarding,
             gateway_ports,
             motd,
-            disable_sftp,
-            sftp_chroot,
         }
     }
 }

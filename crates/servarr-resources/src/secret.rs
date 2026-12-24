@@ -31,11 +31,13 @@ pub fn build_api_key(app: &ServarrApp, key: &str) -> Option<Secret> {
 /// Each user gets a key in the Secret with their public keys.
 pub fn build_authorized_keys(app: &ServarrApp) -> Option<Secret> {
     let users: Vec<(&str, &str)> = match app.spec.app_config {
-        Some(AppConfig::SshBastion(ref sc)) if app.spec.app == AppType::SshBastion => sc
-            .users
-            .iter()
-            .map(|u| (u.name.as_str(), u.public_keys.as_str()))
-            .collect(),
+        Some(AppConfig::SshBastion(ref sc)) if app.spec.app == AppType::SshBastion => {
+            crate::ssh_bastion::shell_users(&sc.users)
+                .0
+                .into_iter()
+                .map(|u| (u.name.as_str(), u.public_keys.as_str()))
+                .collect()
+        }
         Some(AppConfig::FileServer(ref fs)) if app.spec.app == AppType::FileServer => fs
             .users
             .iter()
