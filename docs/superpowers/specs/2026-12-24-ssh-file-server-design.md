@@ -31,6 +31,7 @@ This design gives each group its own server, so that a mistake in one setting ca
 ## Anti-goals
 
 - An upgrade that gives any existing user more access than before.
+  The one exception is TCP forwarding for jump host users, which the owner chose on 2026-12-24.
 
 ## Approaches
 
@@ -92,6 +93,8 @@ A change to the `folders` list restarts the pod.
 The `SshBastion` app type stays and becomes only the jump host.
 It mounts no media.
 Its users get a shell, with TCP forwarding on.
+The `tcpForwarding` setting is removed, so a stored `false` has no effect after the upgrade.
+The upgrade guide MUST say this.
 Gateway ports stay off by default.
 
 ## Upgrade
