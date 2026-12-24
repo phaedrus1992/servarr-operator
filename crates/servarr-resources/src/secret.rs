@@ -42,7 +42,7 @@ pub fn build_authorized_keys(app: &ServarrApp) -> Option<Secret> {
         Some(AppConfig::FileServer(ref fs)) if app.spec.app == AppType::FileServer => fs
             .users
             .iter()
-            .filter(|u| u.is_buildable())
+            .filter(|u| u.can_log_in())
             .map(|u| (u.name.as_str(), u.public_keys.as_str()))
             .collect(),
         _ => return None,

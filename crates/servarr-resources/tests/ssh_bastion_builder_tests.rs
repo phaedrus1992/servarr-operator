@@ -331,18 +331,30 @@ fn a_shell_user_with_an_unsafe_shell_gets_no_account() {
 }
 
 proptest::proptest! {
-    /// Each user is kept or named as skipped, and each kept user is a shell user.
+    /// Each user is kept or named as skipped, and each kept user is a safe shell user.
     #[test]
-    fn shell_users_loses_no_user(names in proptest::collection::vec("[a-z;]{1,6}", 0..6)) {
-        let users: Vec<servarr_crds::SshUser> = names
+    fn shell_users_loses_no_user(
+        drawn in proptest::collection::vec(
+            ("[a-z;]{1,6}", proptest::bool::ANY, proptest::option::of("/bin/[a-z:,]{1,4}")),
+            0..6,
+        ),
+    ) {
+        let users: Vec<servarr_crds::SshUser> = drawn
             .iter()
-            .map(|name| servarr_crds::SshUser {
+            .map(|(name, shell_mode, shell)| servarr_crds::SshUser {
                 name: name.clone(),
+                mode: if *shell_mode { SshMode::Shell } else { SshMode::Rsync },
+                shell: shell.clone(),
                 ..Default::default()
             })
             .collect();
         let (kept, skipped) = servarr_resources::ssh_bastion::shell_users(&users);
         proptest::prop_assert_eq!(kept.len() + skipped.len(), users.len());
-        proptest::prop_assert!(kept.iter().all(|u| !u.name.contains(';')));
+        for user in kept {
+            proptest::prop_assert_eq!(&user.mode, &SshMode::Shell);
+            proptest::prop_assert!(!user.name.contains(';'));
+            let shell = user.shell.as_deref().unwrap_or("/bin/sh");
+            proptest::prop_assert!(!shell.contains([':', ',']), "{}", shell);
+        }
     }
 }

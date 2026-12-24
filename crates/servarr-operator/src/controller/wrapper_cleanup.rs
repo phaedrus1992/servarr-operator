@@ -20,8 +20,12 @@ pub(super) async fn delete_wrapper_config(client: &Client, app: &ServarrApp, nam
             %name,
             %namespace,
             %error,
-            "Cannot delete the old rsync wrapper ConfigMap. Delete it by hand, or grant the \
+            "Cannot check or delete the old rsync wrapper ConfigMap. Delete it by hand, or grant the \
              operator get and delete on configmaps."
         );
     }
 }
+
+#[cfg(test)]
+#[path = "wrapper_cleanup_tests.rs"]
+mod tests;

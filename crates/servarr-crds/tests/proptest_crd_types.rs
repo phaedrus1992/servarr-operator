@@ -1048,3 +1048,22 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    /// A user can log in exactly when the account is buildable and one line holds a key.
+    #[test]
+    fn log_in_needs_an_account_and_a_key_line(
+        lines in proptest::collection::vec("[ \t]{0,2}(#?[a-z ]{0,6})?", 0..5),
+        uid in 0i64..2000,
+    ) {
+        let user = FileUser {
+            name: "alice".into(),
+            uid,
+            gid: 1000,
+            public_keys: lines.join("\n"),
+            ..Default::default()
+        };
+        let has_key = lines.iter().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+        prop_assert_eq!(user.can_log_in(), user.is_buildable() && has_key);
+    }
+}

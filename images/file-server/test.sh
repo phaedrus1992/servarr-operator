@@ -2,7 +2,7 @@
 # Access test of the file server image. It builds the image, starts it with
 # read-only volumes, and checks what a sync user can and cannot do.
 # Usage: images/file-server/test.sh   (needs a running Docker engine)
-set -euo pipefail
+set -Eeuo pipefail
 trap 'echo "FAIL line $LINENO: $BASH_COMMAND" >&2' ERR
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,6 +88,7 @@ refuses() {
     pass "$1"
   else
     fail "$1"
+    echo "  wanted a failure with: $2; got: $out" >&2
   fi
 }
 # No file under /tmp/out holds the text that the user must not read. Each command

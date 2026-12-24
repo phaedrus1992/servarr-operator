@@ -65,7 +65,7 @@ pub(super) async fn delete_unwanted(
             continue;
         }
         if let Err(error) = delete_if_owned(&api, &name, app).await {
-            tracing::warn!(%name, %namespace, %error, "Cannot delete the old TCPRoute");
+            tracing::warn!(%name, %namespace, %error, "Cannot check or delete the old TCPRoute");
             failed.push(name);
         }
     }

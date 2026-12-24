@@ -53,8 +53,8 @@ impl FileUser {
     /// Whether the server makes an account for this user. Password login is off, so a
     /// user with no key line can never log in.
     pub fn can_log_in(&self) -> bool {
-        let key = |line: &str| !line.trim().is_empty() && !line.trim().starts_with('#');
-        self.is_buildable() && self.public_keys.lines().any(key)
+        let mut lines = self.public_keys.lines().map(str::trim);
+        self.is_buildable() && lines.any(|l| !l.is_empty() && !l.starts_with('#'))
     }
 
     /// Whether the uid is free for a sync account.

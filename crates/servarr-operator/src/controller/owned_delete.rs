@@ -30,7 +30,13 @@ where
         .flatten()
         .any(|owner| Some(&owner.uid) == app.uid().as_ref());
     if !owned {
-        tracing::warn!(%name, "keeping an object that this app does not own");
+        tracing::warn!(
+            %name,
+            namespace = existing.meta().namespace.as_deref().unwrap_or_default(),
+            kind = std::any::type_name::<K>(),
+            app = %app.name_any(),
+            "keeping an object that this app does not own"
+        );
         return Ok(());
     }
     match api.delete(name, &DeleteParams::default()).await {
