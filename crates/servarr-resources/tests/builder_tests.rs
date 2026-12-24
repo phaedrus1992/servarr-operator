@@ -4569,3 +4569,26 @@ fn test_ssh_bastion_keeps_a_user_disable_sftp_entry() {
     let found = env.iter().find(|e| e.name == "DISABLE_SFTP");
     assert_eq!(found.and_then(|e| e.value.as_deref()), Some("true"));
 }
+
+#[test]
+fn test_ssh_bastion_disable_sftp_replaces_a_user_entry() {
+    let mut app = make_app(AppType::SshBastion);
+    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
+        disable_sftp: true,
+        ..Default::default()
+    }));
+    app.spec.env = vec![servarr_crds::EnvVar {
+        name: "DISABLE_SFTP".to_string(),
+        value: "false".to_string(),
+    }];
+
+    let deploy = build_deployment(&app);
+
+    let env = first_container(&deploy).env.as_ref().unwrap();
+    let found: Vec<_> = env
+        .iter()
+        .filter(|e| e.name == "DISABLE_SFTP")
+        .map(|e| e.value.as_deref())
+        .collect();
+    assert_eq!(found, [Some("true")]);
+}

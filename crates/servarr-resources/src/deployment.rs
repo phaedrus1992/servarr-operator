@@ -824,6 +824,8 @@ fn build_env_vars(
             });
         }
         if sc.disable_sftp {
+            // Two entries of one name fail the apply of the Deployment.
+            env.retain(|existing| existing.name != "DISABLE_SFTP");
             env.push(EnvVar {
                 name: "DISABLE_SFTP".into(),
                 value: Some("true".into()),
