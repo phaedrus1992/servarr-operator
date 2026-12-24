@@ -29,7 +29,13 @@ pub enum ApiError {
     /// and it holds no response content, so it is safe to log.
     #[error("{0}")]
     UnexpectedPage(String),
-    /// The request got no usable answer, so there is no HTTP status.
+
+    /// The server answered and refused the request or did not do the write. This crate
+    /// writes the text, so it is safe to log.
+    #[error("{0}")]
+    Rejected(&'static str),
+    /// The request got no usable answer, or the read-back of a sent registration failed.
+    /// There is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
 }
@@ -42,7 +48,19 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
+/// The `Transport` kind of a redirect that the client did not follow.
+pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
+
 impl ApiError {
+    /// Tell if the client refused to follow a redirect. A retry gets the same answer.
+    pub fn is_redirect_refused(&self) -> bool {
+        match self {
+            Self::Request(e) => e.is_redirect(),
+            Self::Transport { kind, .. } => *kind == REDIRECT_REFUSED,
+            _ => false,
+        }
+    }
+
     /// Returns a log-safe summary that excludes response body content.
     ///
     /// Use for credential-bearing API calls where the response body from the
@@ -64,7 +82,7 @@ impl ApiError {
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
                 if e.is_redirect() {
-                    "redirect refused"
+                    REDIRECT_REFUSED
                 } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
@@ -81,6 +99,7 @@ impl ApiError {
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, .. } => (*kind).to_string(),
             Self::UnexpectedPage(detail) => detail.clone(),
+            Self::Rejected(reason) => (*reason).to_string(),
         }
     }
 }

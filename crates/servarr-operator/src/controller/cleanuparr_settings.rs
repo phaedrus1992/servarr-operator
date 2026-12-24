@@ -214,7 +214,12 @@ async fn reconcile(
     if !failures.is_empty() {
         return Err(sections::combine(failures));
     }
-    let (matched, _) = rule_sync::match_cleaner_refs(cfg, &ids, &saved)?;
+    // The rules of a disabled cleaner are not applied, so there is nothing to match (#1018).
+    let matched = if cfg.download_cleaner_enabled {
+        rule_sync::match_cleaner_refs(cfg, &ids, &saved)?.0
+    } else {
+        std::collections::BTreeMap::new()
+    };
     verify::verify(api, cfg, &targets, &matched).await
 }
 

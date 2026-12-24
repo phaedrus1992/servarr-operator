@@ -233,7 +233,19 @@ impl HoundarrClient {
 
     /// Read the new instance back, so a success status is not the only proof.
     async fn confirm_registered(&self, kind: &str, name: &str) -> Result<(), ApiError> {
-        if self.list_registered(kind).await?.iter().any(|n| n == name) {
+        // The create form is already sent, so a failed read proves nothing about it (#1017).
+        let names = self
+            .list_registered(kind)
+            .await
+            .map_err(|e| {
+                let detail = e.log_summary();
+                tracing::warn!(kind, name, error = %detail, "cannot read the new Houndarr instance back");
+                ApiError::Transport {
+                    kind: "the registration read-back failed",
+                    detail,
+                }
+            })?;
+        if names.iter().any(|n| n == name) {
             Ok(())
         } else {
             tracing::warn!(
@@ -241,9 +253,9 @@ impl HoundarrClient {
                 name,
                 "Houndarr accepted the form but created no instance"
             );
-            Err(ApiError::OperationFailed {
-                message: "Houndarr accepted the form but did not create the instance".to_string(),
-            })
+            Err(ApiError::Rejected(
+                "Houndarr accepted the form but did not create the instance",
+            ))
         }
     }
 
@@ -277,8 +289,9 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Request`] when the request fails, and
-    /// [`ApiError::ApiResponse`] for a non-success status.
+    /// Returns [`ApiError::Request`] when the request fails,
+    /// [`ApiError::Rejected`] when Houndarr redirects to `/login`, and
+    /// [`ApiError::ApiResponse`] for any other non-success status.
     async fn status_instances(&self) -> Result<Vec<StatusInstance>, ApiError> {
         let resp = self
             .client
@@ -287,6 +300,7 @@ impl HoundarrClient {
             .send()
             .await
             .map_err(ApiError::from)?;
+        refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -310,7 +324,8 @@ impl HoundarrClient {
     /// # Errors
     ///
     /// Returns [`ApiError::OperationFailed`] if `kind` is not one Houndarr
-    /// supports. See [`ApiError`] for other failure modes.
+    /// supports, and [`ApiError::Rejected`] when Houndarr redirects to `/login`.
+    /// See [`ApiError`] for other failure modes.
     pub async fn list_instances(&self, kind: &str) -> Result<Vec<RegisteredInstance>, ApiError> {
         Self::validate_kind(kind)?;
         Ok(self
@@ -335,7 +350,8 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::ApiResponse`] for a non-success status (404 when
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
+    /// [`ApiError::ApiResponse`] for any other non-success status (404 when
     /// the instance is gone), and [`ApiError::UnexpectedPage`] when the page
     /// is not the expected edit form. See [`crate::edit_form`] for the
     /// validation rules.
@@ -350,6 +366,7 @@ impl HoundarrClient {
             .send()
             .await
             .map_err(ApiError::from)?;
+        refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -375,10 +392,10 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] when the session expired or the
-    /// readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
-    /// not the expected edit form. See
-    /// [`ApiError`] for other failure modes.
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
+    /// [`ApiError::OperationFailed`] when the readback disagrees, and
+    /// [`ApiError::UnexpectedPage`] when the page is not the expected edit form.
+    /// See [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(
         &self,
         instance_id: i64,
@@ -406,22 +423,9 @@ impl HoundarrClient {
             .await
             .map_err(ApiError::from)?;
 
+        refuse_login_redirect(&resp)?;
         let status = resp.status();
-        if status.is_redirection() {
-            // A redirect back to /login means the session expired or the CSRF
-            // token rotated mid-sync. The client never follows the redirect,
-            // so this must not pass as a success.
-            let redirects_to_login = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location_is_path(location, "/login"));
-            if redirects_to_login {
-                return Err(ApiError::OperationFailed {
-                    message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
-                });
-            }
-        } else if !status.is_success() {
+        if !status.is_redirection() && !status.is_success() {
             let status = status.as_u16();
             let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Houndarr error response body");
@@ -470,6 +474,23 @@ impl HoundarrClient {
     }
 }
 
+/// A redirect to `/login` means the session expired or the CSRF token rotated.
+/// The client follows no redirect, so each request checks for one.
+fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
+    let redirects_to_login = resp.status().is_redirection()
+        && resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|location| location_is_path(location, "/login"));
+    if redirects_to_login {
+        return Err(ApiError::Rejected(
+            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+        ));
+    }
+    Ok(())
+}
+
 impl CrossAppSync for HoundarrClient {
     /// # Errors
     ///
@@ -488,8 +509,10 @@ impl CrossAppSync for HoundarrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
-    /// supports. See [`ApiError`] for other failure modes.
+    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr supports,
+    /// [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no instance,
+    /// [`ApiError::ApiResponse`] for a failure status of the create form, and
+    /// [`ApiError::Transport`] when the read-back fails. See [`ApiError`] for other modes.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         // The CSRF token MUST go in the X-CSRF-Token header, not a `csrf_token` form
@@ -512,25 +535,10 @@ impl CrossAppSync for HoundarrClient {
             .await
             .map_err(ApiError::from)?;
 
+        // A login redirect is not the documented "303 = created" answer.
+        refuse_login_redirect(&resp)?;
         let status = resp.status();
-        if status.is_redirection() {
-            // A redirect back to /login means the session expired or the CSRF token
-            // rotated mid-sync -- that must not be conflated with the documented
-            // "303 = created" success case, since the client built with
-            // redirect::Policy::none() never follows it to find out otherwise.
-            let redirects_to_login = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location_is_path(location, "/login"));
-            if redirects_to_login {
-                return Err(ApiError::OperationFailed {
-                    message: "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".to_string(),
-                });
-            }
-            return self.confirm_registered(kind, &instance.name).await;
-        }
-        if status.is_success() {
+        if status.is_redirection() || status.is_success() {
             self.confirm_registered(kind, &instance.name).await
         } else {
             let status = status.as_u16();
@@ -843,7 +851,8 @@ mod tests {
             api_key: "key".to_string(),
         };
         let err = client.register("sonarr", &instance).await.unwrap_err();
-        assert!(err.to_string().contains("did not create"), "{err}");
+        assert!(matches!(err, ApiError::Rejected(_)), "{err:?}");
+        assert!(err.log_summary().contains("did not create"), "{err}");
     }
 
     #[tokio::test]
@@ -928,11 +937,67 @@ mod tests {
         };
         let err = client.register("radarr", &instance).await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_back_is_not_a_refusal() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/settings/instances"))
+            .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+        let instance = RegisteredArrInstance {
+            name: "Sonarr1".to_string(),
+            base_url: "http://sonarr:8989".to_string(),
+            api_key: "key".to_string(),
+        };
+
+        let err = client.register("sonarr", &instance).await.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ApiError::Transport {
+                    kind: "the registration read-back failed",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_redirect_on_a_status_read_is_a_rejection() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/login"))
+            .mount(&server)
+            .await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+
+        let status = client.list_instances("sonarr").await.unwrap_err();
+        let form = client.get_instance_form(1).await.unwrap_err();
+
+        assert!(matches!(status, ApiError::Rejected(_)), "{status:?}");
+        assert!(matches!(form, ApiError::Rejected(_)), "{form:?}");
     }
 
     #[tokio::test]
@@ -1322,54 +1387,14 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 }
 
 #[cfg(test)]
-mod location_and_cookie_tests {
-    use super::*;
-
-    #[test]
-    fn a_relative_location_ignores_the_query_and_fragment() {
-        assert!(location_is_path("/login?next=/x", "/login"));
-        assert!(location_is_path("/login#top", "/login"));
-        assert!(!location_is_path("/a?next=/login", "/login"));
-    }
-
-    proptest::proptest! {
-        #[test]
-        fn a_location_matches_on_its_path_only(
-            path in "/[a-z]{1,8}(/[a-z]{1,8}){0,2}",
-            tail in "([?#][a-z=/]{0,12})?",
-        ) {
-            let relative = format!("{path}{tail}");
-            proptest::prop_assert!(location_is_path(&relative, &path));
-            let absolute = format!("http://houndarr:8877{path}{tail}");
-            proptest::prop_assert!(location_is_path(&absolute, &path));
-            let longer = format!("{path}x{tail}");
-            proptest::prop_assert!(!location_is_path(&longer, &path));
-        }
-
-        #[test]
-        fn a_cookie_is_a_session_only_with_a_value_inside_the_quotes(
-            value in "[a-zA-Z0-9._~-]{0,20}",
-            quoted: bool,
-        ) {
-            let sent = if quoted { format!("\"{value}\"") } else { value.clone() };
-            let header = format!("houndarr_session={sent}; Path=/");
-            let extracted = extract_cookie_value(&[header.as_str()], "houndarr_session");
-            proptest::prop_assert_eq!(extracted, (!value.is_empty()).then_some(sent));
-        }
-    }
-
-    #[test]
-    fn a_quoted_empty_cookie_is_no_session() {
-        let headers = [r#"houndarr_session=""; Max-Age=0"#];
-        assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
-    }
-}
+#[path = "houndarr/location_and_cookie_tests.rs"]
+mod location_and_cookie_tests;
