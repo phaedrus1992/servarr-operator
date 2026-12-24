@@ -166,7 +166,7 @@ impl SyncContext<'_> {
             instance_id,
             "a Houndarr mapping no longer matches an instance"
         );
-        // Only a name that another instance holds proves a rename. Without it, the ID can
+        // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
         // belong to an unrelated instance of a reset Houndarr database.
         if named_elsewhere && instances.iter().any(|i| i.id == instance_id) {
             self.map.orphaned.insert(instance_id, kind.to_owned());
