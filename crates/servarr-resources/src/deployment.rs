@@ -765,6 +765,7 @@ fn build_env_vars(
         "TCP_FORWARDING",
         "GATEWAY_PORTS",
         "SFTP_MODE",
+        "DISABLE_SFTP",
         "SFTP_CHROOT",
     ];
 
@@ -825,8 +826,8 @@ fn build_env_vars(
         }
         if sc.disable_sftp {
             env.push(EnvVar {
-                name: "SFTP_MODE".into(),
-                value: Some("false".into()),
+                name: "DISABLE_SFTP".into(),
+                value: Some("true".into()),
                 ..Default::default()
             });
         }

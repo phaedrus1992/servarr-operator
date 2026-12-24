@@ -3218,7 +3218,7 @@ fn test_deployment_ssh_bastion_advanced_env_vars() {
 
     assert_eq!(find_env("TCP_FORWARDING"), Some("true".into()));
     assert_eq!(find_env("GATEWAY_PORTS"), Some("true".into()));
-    assert_eq!(find_env("SFTP_MODE"), Some("false".into()));
+    assert_eq!(find_env("DISABLE_SFTP"), Some("true".into()));
     assert_eq!(find_env("MOTD"), Some("Welcome to bastion".into()));
     assert_eq!(find_env("SFTP_CHROOT"), Some("/chroot".into()));
 }
@@ -4486,7 +4486,7 @@ fn test_ssh_managed_env_drift_guard() {
         "SSH_ENABLE_PASSWORD_AUTH",
         "TCP_FORWARDING",
         "GATEWAY_PORTS",
-        "SFTP_MODE",
+        "DISABLE_SFTP",
         "SFTP_CHROOT",
     ];
 
@@ -4505,13 +4505,15 @@ fn test_ssh_managed_env_drift_guard() {
         enable_password_auth: false, // sets SSH_ENABLE_PASSWORD_AUTH=false
         tcp_forwarding: true,        // sets TCP_FORWARDING=true
         gateway_ports: true,         // sets GATEWAY_PORTS=true
-        disable_sftp: true,          // sets SFTP_MODE=false
+        disable_sftp: true,          // sets DISABLE_SFTP=true
         sftp_chroot: "/custom".into(), // sets SFTP_CHROOT=/custom
         motd: "hello".into(),        // sets MOTD (not managed)
     }));
     // User tries to override every managed name. Each must be dropped.
+    // SFTP_MODE is protected too, although the operator never sets it.
     app.spec.env = managed
         .iter()
+        .chain([&"SFTP_MODE"])
         .map(|name| servarr_crds::EnvVar {
             name: (*name).to_string(),
             value: "user-override".to_string(),
@@ -4520,6 +4522,7 @@ fn test_ssh_managed_env_drift_guard() {
 
     let deploy = build_deployment(&app);
     let env = first_container(&deploy).env.as_ref().unwrap();
+    assert!(env.iter().all(|e| e.name != "SFTP_MODE"), "{env:?}");
 
     // Each managed name appears exactly once, with the operator's value, never
     // the user's sentinel.
