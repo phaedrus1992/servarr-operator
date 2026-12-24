@@ -223,10 +223,10 @@ impl AppDefaults {
             &reserved_names,
         )?;
         for volume in &persistence.volumes {
-            validate_no_parent_segment(&volume.mount_path)?;
+            validate_no_dot_segment(&volume.mount_path)?;
         }
         for mount in &persistence.nfs_mounts {
-            validate_no_parent_segment(&mount.mount_path)?;
+            validate_no_dot_segment(&mount.mount_path)?;
         }
 
         Ok(persistence)
@@ -598,9 +598,14 @@ fn validate_no_duplicate_names_in_override(spec: &PersistenceSpec) -> Result<(),
 /// remaining case — a `..` that resolves to some other, non-colliding path — so a literal,
 /// non-canonical `mountPath` (e.g. `/config/../scratch`) never reaches the generated pod
 /// spec unchanged (#487).
-fn validate_no_parent_segment(path: &str) -> Result<(), String> {
-    if path.split('/').any(|segment| segment == "..") {
-        return Err(format!("mountPath '{path}' must not contain '..' segments"));
+fn validate_no_dot_segment(path: &str) -> Result<(), String> {
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(format!(
+            "mountPath '{path}' must not contain '.' or '..' segments"
+        ));
     }
     Ok(())
 }
