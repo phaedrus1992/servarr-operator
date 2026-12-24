@@ -3,6 +3,7 @@
 # read-only volumes, and checks what a sync user can and cannot do.
 # Usage: images/file-server/test.sh   (needs a running Docker engine)
 set -euo pipefail
+trap 'echo "FAIL line $LINENO: $BASH_COMMAND" >&2' ERR
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 id="fs-test-$$"
@@ -107,12 +108,7 @@ sftp_batch() {
 }
 sftp_allows() { if sftp_batch "$1" "$3" >/dev/null 2>&1; then pass "$2"; else fail "$2"; fi; }
 sftp_refuses() {
-  local out
-  if ! out="$(sftp_batch "$1" "$4" 2>&1)" && [[ "$out" == *"$3"* ]]; then
-    pass "$2"
-  else
-    fail "$2"
-  fi
+  refuses "$2" "$3" "echo '$4' | sftp $opts -P 2223 -b - $1@$server"
 }
 
 allows "rsync pulls a file" \
@@ -133,21 +129,16 @@ sftp_refuses alice "SFTP refuses a delete" "Permission denied" "rm movies/film.m
 sftp_refuses alice "SFTP refuses a file outside the folder" "not found" "get /etc/passwd /tmp/passwd"
 
 for port in 2222 2223; do
-  refuses "port $port refuses a local forward" "session-up" \
-    "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -L 9000:127.0.0.1:2222 alice@$server & p=\$!; sleep 2; (echo | nc -w 2 127.0.0.1 9000 | grep -q SSH); r=\$?; kill -0 \$p 2>/dev/null && echo session-up; kill \$p 2>/dev/null; exit \$r"
+  refuses "port $port refuses a local forward" "administratively prohibited" \
+    "ssh -o LogLevel=INFO $opts -p $port -o ExitOnForwardFailure=yes -N -L 9000:127.0.0.1:2222 alice@$server & p=\$!; sleep 2; (echo | nc -w 2 127.0.0.1 9000 | grep -q SSH); r=\$?; kill \$p 2>/dev/null; exit \$r"
   refuses "port $port refuses a remote forward" "remote port forwarding failed" \
     "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -R 9001:127.0.0.1:22 alice@$server & p=\$!; sleep 2; kill \$p 2>/dev/null"
 done
 
 # The server refuses each option that makes rsync follow a symlink on its side.
 for option in -L -k --copy-unsafe-links; do
-  # The client fails here, and only the text of the refusal matters.
-  out="$(client "rsync -e '$rsh' -r $option alice@$server:movies/ /tmp/opt/" 2>&1 || true)"
-  if [[ "$out" == *"option $option has been disabled"* ]]; then
-    pass "rsync refuses $option"
-  else
-    fail "rsync refuses $option"
-  fi
+  refuses "rsync refuses $option" "option $option has been disabled" \
+    "rsync -e '$rsh' -r $option alice@$server:movies/ /tmp/opt/"
 done
 
 for target in to-bob:bob-secret to-passwd:root:x:; do

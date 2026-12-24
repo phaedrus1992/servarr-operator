@@ -4,8 +4,8 @@
 # group ID or use one that the image has.
 set -euo pipefail
 
-# Name the user when a command below fails.
-trap 'echo "entry.sh: cannot set up SSH_USERS entry ${entry:-}" >&2' ERR
+# Name the command, and the user when one is at work.
+trap 'echo "entry.sh: failed: $BASH_COMMAND (SSH_USERS entry: ${entry:-none})" >&2' ERR
 
 # A user with no mounted folder still needs a folder, and ChrootDirectory needs one
 # that only root can write.
@@ -26,6 +26,7 @@ for entry in "${entries[@]}"; do
     groupadd -g "$gid" "g$gid"
   fi
 done
+trap - ERR
 
 # With SSH_GROUPS set, the base script makes no group for a user. The root group exists.
 export SSH_GROUPS=root:0
