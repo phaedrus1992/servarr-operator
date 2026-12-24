@@ -49,13 +49,13 @@ pub fn config_checksum(app: &ServarrApp) -> Option<String> {
     // authorized-keys is copied by an init container at startup; key rotation
     // requires a pod restart to take effect.
     if let Some(secret) = crate::secret::build_authorized_keys(app)
-        && let Some(data) = secret.string_data.as_ref()
+        && let Some(data) = secret.data.as_ref()
     {
         let mut keys: Vec<_> = data.keys().collect();
         keys.sort();
         for key in keys {
             hasher.update(key.as_bytes());
-            hasher.update(data[key].as_bytes());
+            hasher.update(&data[key].0);
         }
         has_data = true;
     }

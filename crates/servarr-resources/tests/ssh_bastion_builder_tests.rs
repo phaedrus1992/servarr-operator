@@ -152,7 +152,7 @@ fn a_non_shell_user_gets_no_account_key_or_home() {
         assert!(pod.contains("ssh-home-admin"), "{pod}");
 
         let keys = servarr_resources::secret::build_authorized_keys(&app)
-            .and_then(|s| s.string_data)
+            .and_then(|s| s.data)
             .expect("keys");
         assert_eq!(keys.keys().collect::<Vec<_>>(), ["admin"], "{mode:?}");
 

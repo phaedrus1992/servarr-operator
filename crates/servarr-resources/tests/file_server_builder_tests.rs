@@ -207,7 +207,7 @@ fn keys_and_settings_are_single_read_only_files() {
         ]
     );
     let data = secret::build_authorized_keys(&app)
-        .and_then(|s| s.string_data)
+        .and_then(|s| s.data)
         .expect("keys");
     assert_eq!(data.keys().collect::<Vec<_>>(), ["alice"]);
 }

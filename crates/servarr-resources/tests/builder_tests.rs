@@ -1121,10 +1121,10 @@ fn test_secret_ssh_app_valid_users_returns_secret() {
     assert_eq!(secret.metadata.namespace.as_deref(), Some("media"));
     assert_eq!(secret.type_.as_deref(), Some("Opaque"));
 
-    let string_data = secret.string_data.unwrap();
-    assert_eq!(string_data.len(), 2);
-    assert_eq!(string_data["alice"], "ssh-ed25519 AAAA alice@host");
-    assert_eq!(string_data["bob"], "ssh-rsa BBBB bob@host");
+    let data = secret.data.expect("data");
+    assert_eq!(data.len(), 2);
+    assert_eq!(data["alice"].0, b"ssh-ed25519 AAAA alice@host");
+    assert_eq!(data["bob"].0, b"ssh-rsa BBBB bob@host");
 
     // Owner references should be set
     let owner_refs = secret.metadata.owner_references.unwrap();

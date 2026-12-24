@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A public key that you remove from a user now also leaves the `authorized-keys` Secret. Releases before 2.0.0 kept it, so the SSH bastion still accepted the key (#1060).
 - Close the holes of the SSH bastion file users. An `rsync` login could change files or skip its limit, and the `sftp` and `scp` modes gave a normal shell. Those modes are gone, and the file server limits each user with read-only mounts and `sshd` settings (#1060).
 
 

@@ -1,3 +1,4 @@
+use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use servarr_crds::{AppConfig, AppType, ServarrApp};
@@ -50,7 +51,7 @@ pub fn build_authorized_keys(app: &ServarrApp) -> Option<Secret> {
     let mut data = BTreeMap::new();
     for (name, keys) in users {
         if !keys.is_empty() {
-            data.insert(name.to_string(), keys.to_string());
+            data.insert(name.to_string(), ByteString(keys.as_bytes().to_vec()));
         }
     }
 
@@ -66,7 +67,9 @@ pub fn build_authorized_keys(app: &ServarrApp) -> Option<Secret> {
             owner_references: Some(vec![common::owner_reference(app)]),
             ..Default::default()
         },
-        string_data: Some(data),
+        // Server-side apply keeps a key that `stringData` drops, so a removed public key
+        // would stay in the Secret.
+        data: Some(data),
         type_: Some("Opaque".into()),
         ..Default::default()
     })
