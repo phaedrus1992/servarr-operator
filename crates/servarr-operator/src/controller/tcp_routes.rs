@@ -64,3 +64,7 @@ async fn delete_old_sftp_route(
         tracing::warn!(%name, %error, "Cannot delete the old SFTP TCPRoute. Delete it by hand.");
     }
 }
+
+#[cfg(test)]
+#[path = "tcp_routes_tests.rs"]
+mod tests;
