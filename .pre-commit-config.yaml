@@ -102,7 +102,8 @@ repos:
         # enums are externally constructible, and these are the only sanitized renderers
         # for them — narrowing them would leave the leaky Display impl as the sole external
         # accessor). Non-blocking (no -D) since those 3 findings are permanent by design.
-        entry: cargo hawk check --manifest-path Cargo.toml --exclude-crate servarr_api --exclude-crate servarr_crds -W hawk::unnecessary_public -W hawk::unnecessary_restricted_visibility
+        # The toolchain matches the hawk job in ci.yaml (#1076).
+        entry: env RUSTUP_TOOLCHAIN=1.100.1 cargo hawk check --manifest-path Cargo.toml --exclude-crate servarr_api --exclude-crate servarr_crds -W hawk::unnecessary_public -W hawk::unnecessary_restricted_visibility
         language: system
         pass_filenames: false
         stages: [pre-push]
