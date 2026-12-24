@@ -22,7 +22,11 @@ The webhook refuses a create or an update that holds one of those modes.
 
 **TCP forwarding is now always on for jump host users**, also for a resource that has `tcpForwarding: false`.
 The `tcpForwarding` setting is removed.
-`disableSftp`, `sftpChroot`, and `restrictedRsync` are removed too.
+`disableSftp` and `sftpChroot` are removed too.
+`restrictedRsync` stays in the schema, and the 2.0 operator ignores it.
+A 1.x operator still reads it, so it keeps its path limit after you install the new CRDs.
+Remove `restrictedRsync` only after the 2.0 operator runs.
+Before you go back to 1.x, delete each `FileServer`, because 1.x cannot read one.
 `gatewayPorts` stays off unless you set it.
 
 ## Old and new configuration

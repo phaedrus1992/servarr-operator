@@ -787,6 +787,17 @@ spec:
                                     default: ''
                                     description: SSH public keys (one per line).
                                     type: string
+                                  restrictedRsync:
+                                    description: Ignored since 2.0.0. See `RestrictedRsyncConfig`.
+                                    nullable: true
+                                    properties:
+                                      allowedPaths:
+                                        default: []
+                                        description: Ignored since 2.0.0.
+                                        items:
+                                          type: string
+                                        type: array
+                                    type: object
                                   shell:
                                     description: 'Override login shell (only applies when mode is shell; default: /bin/sh).'
                                     nullable: true

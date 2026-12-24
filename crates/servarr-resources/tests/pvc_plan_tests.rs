@@ -191,6 +191,7 @@ fn ssh_home_claims_are_in_claim_names() {
     app.spec.app_config = Some(servarr_crds::AppConfig::SshBastion(
         servarr_crds::SshBastionConfig {
             users: vec![servarr_crds::SshUser {
+                restricted_rsync: None,
                 name: "ranger".into(),
                 uid: 1000,
                 gid: 1000,

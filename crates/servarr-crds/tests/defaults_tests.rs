@@ -797,6 +797,7 @@ fn resolve_persistence_mount_path_collisions() {
     fn with_ssh_bastion_authorized_key(app: &mut ServarrApp) {
         app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
             users: vec![SshUser {
+                restricted_rsync: None,
                 name: "alice".into(),
                 uid: 1000,
                 gid: 1000,

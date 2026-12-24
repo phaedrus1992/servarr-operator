@@ -420,7 +420,7 @@ prop_compose! {
         shell in arb_opt_string(),
         public_keys in arb_string(),
     ) -> SshUser {
-        SshUser { name, uid, gid, mode, shell, public_keys }
+        SshUser { restricted_rsync: None, name, uid, gid, mode, shell, public_keys }
     }
 }
 
@@ -987,4 +987,16 @@ proptest::proptest! {
         proptest::prop_assert_eq!(back.sonarr.map(|i| i.url), config.sonarr.map(|i| i.url));
         proptest::prop_assert_eq!(back.radarr.map(|i| i.url), config.radarr.map(|i| i.url));
     }
+}
+
+/// A 1.x operator that runs against the new CRD still needs the stored path list.
+#[test]
+fn stored_restricted_rsync_paths_survive_a_round_trip() {
+    let stored = serde_json::json!({
+        "name": "backup", "uid": 1001, "gid": 1001, "mode": "restricted-rsync",
+        "restrictedRsync": { "allowedPaths": ["/movies"] },
+    });
+    let user: SshUser = serde_json::from_value(stored).expect("stored user");
+    let written = serde_json::to_value(&user).expect("user as JSON");
+    assert_eq!(written["restrictedRsync"]["allowedPaths"][0], "/movies");
 }

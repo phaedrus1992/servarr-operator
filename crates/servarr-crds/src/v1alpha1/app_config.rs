@@ -172,6 +172,9 @@ pub struct SshUser {
     /// a user with one gets no account. Move such a user to a `FileServer`.
     #[serde(default)]
     pub mode: SshMode,
+    /// Ignored since 2.0.0. See `RestrictedRsyncConfig`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_rsync: Option<super::RestrictedRsyncConfig>,
     /// Override login shell (only applies when mode is shell; default: /bin/sh).
     #[serde(default)]
     pub shell: Option<String>,

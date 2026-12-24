@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Removed
 
 - **Breaking:** remove the `sftp`, `scp`, `rsync`, and `restricted-rsync` users of the SSH bastion. It is now only a jump host, and a stored user with one of these modes gets no account. Move such users to a `FileServer`; see `docs/upgrade-2.0.md` (#1060).
-- **Breaking:** remove `tcpForwarding`, `disableSftp`, `sftpChroot`, and `restrictedRsync`. TCP forwarding is now always on for jump host users, also with a stored `tcpForwarding: false`.
+- **Breaking:** remove `tcpForwarding`, `disableSftp`, and `sftpChroot`, and ignore `restrictedRsync`. TCP forwarding is now always on for jump host users, also with a stored `tcpForwarding: false`.
 - The bastion no longer gets NFS mounts from a `MediaStack`, or NFS egress rules.
 
 ### Security

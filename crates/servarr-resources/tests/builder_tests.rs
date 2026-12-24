@@ -423,6 +423,7 @@ fn test_pvc_ssh_bastion_shell_mode_creates_home_pvcs() {
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![
                     SshUser {
+                        restricted_rsync: None,
                         name: "alice".into(),
                         uid: 1001,
                         gid: 1001,
@@ -431,6 +432,7 @@ fn test_pvc_ssh_bastion_shell_mode_creates_home_pvcs() {
                         public_keys: String::new(),
                     },
                     SshUser {
+                        restricted_rsync: None,
                         name: "bob".into(),
                         uid: 1002,
                         gid: 1002,
@@ -488,6 +490,7 @@ fn test_pvc_ssh_bastion_non_shell_mode_no_home_pvcs() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "alice".into(),
                     uid: 1001,
                     gid: 1001,
@@ -529,6 +532,7 @@ fn test_deployment_ssh_bastion_shell_mode_home_mounts() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "alice".into(),
                     uid: 1001,
                     gid: 1001,
@@ -1050,6 +1054,7 @@ fn test_secret_ssh_app_users_with_empty_keys_returns_none() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "alice".into(),
                     uid: 1000,
                     gid: 1000,
@@ -1081,6 +1086,7 @@ fn test_secret_ssh_app_valid_users_returns_secret() {
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![
                     SshUser {
+                        restricted_rsync: None,
                         name: "alice".into(),
                         uid: 1000,
                         gid: 1000,
@@ -1089,6 +1095,7 @@ fn test_secret_ssh_app_valid_users_returns_secret() {
                         public_keys: "ssh-ed25519 AAAA alice@host".into(),
                     },
                     SshUser {
+                        restricted_rsync: None,
                         name: "bob".into(),
                         uid: 1001,
                         gid: 1001,
@@ -2987,6 +2994,7 @@ fn test_deployment_ssh_bastion_managed_env_ignored() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "user1".into(),
                     uid: 1000,
                     gid: 1000,
@@ -3070,6 +3078,7 @@ fn test_deployment_ssh_bastion_host_keys_preserved_with_nfs_mounts() {
             }),
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "admin".into(),
                     uid: 1000,
                     gid: 1000,
@@ -3607,6 +3616,7 @@ fn make_bastion(public_keys: &str) -> ServarrApp {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "alice".into(),
                     uid: 1001,
                     gid: 1001,
@@ -3891,6 +3901,7 @@ fn test_operator_reserved_mounts_matches_build_volume_mounts() {
     ssh_bastion_with_keys.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
         users: vec![
             SshUser {
+                restricted_rsync: None,
                 name: "alice".into(),
                 uid: 1000,
                 gid: 1000,
@@ -3899,6 +3910,7 @@ fn test_operator_reserved_mounts_matches_build_volume_mounts() {
                 ..Default::default()
             },
             SshUser {
+                restricted_rsync: None,
                 name: "bob".into(),
                 uid: 1001,
                 gid: 1001,
@@ -4013,6 +4025,7 @@ fn test_operator_reserved_volume_names_matches_build_volumes() {
     let mut ssh_bastion_with_shell_user = make_app(AppType::SshBastion);
     ssh_bastion_with_shell_user.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
         users: vec![SshUser {
+            restricted_rsync: None,
             name: "carol".into(),
             uid: 1002,
             gid: 1002,

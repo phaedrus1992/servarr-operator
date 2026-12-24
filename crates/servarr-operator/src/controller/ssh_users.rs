@@ -35,6 +35,7 @@ mod tests {
     #[test]
     fn status_names_each_skipped_user() {
         let user = |name: &str, mode: SshMode| SshUser {
+            restricted_rsync: None,
             name: name.into(),
             mode,
             ..Default::default()

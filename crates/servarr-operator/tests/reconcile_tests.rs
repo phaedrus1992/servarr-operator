@@ -3266,6 +3266,7 @@ async fn test_ssh_bastion_reconcile() {
         app: AppType::SshBastion,
         app_config: Some(AppConfig::SshBastion(SshBastionConfig {
             users: vec![SshUser {
+                restricted_rsync: None,
                 name: "testuser".into(),
                 uid: 1000,
                 gid: 1000,

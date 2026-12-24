@@ -23,6 +23,7 @@ fn test_deployment_ssh_bastion_shell_package_installed() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "alice".into(),
                     uid: 1001,
                     gid: 1001,
@@ -75,6 +76,7 @@ fn test_deployment_ssh_bastion_default_shell_no_install() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "bob".into(),
                     uid: 1002,
                     gid: 1002,
@@ -106,6 +108,7 @@ fn jump_host(modes: &[(&str, SshMode)]) -> ServarrApp {
     let users = modes
         .iter()
         .map(|(name, mode)| SshUser {
+            restricted_rsync: None,
             name: (*name).into(),
             uid: 1000,
             gid: 1000,
@@ -194,6 +197,7 @@ fn test_deployment_ssh_bastion_init_containers() {
             app: AppType::SshBastion,
             app_config: Some(AppConfig::SshBastion(SshBastionConfig {
                 users: vec![SshUser {
+                    restricted_rsync: None,
                     name: "backup".into(),
                     uid: 1000,
                     gid: 1000,

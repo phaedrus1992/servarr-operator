@@ -200,6 +200,7 @@ fn spec_with_shell(shell: Option<&str>) -> ServarrAppSpec {
     let mut spec = minimal_spec(AppType::SshBastion);
     spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
         users: vec![SshUser {
+            restricted_rsync: None,
             name: "alice".into(),
             uid: 1000,
             gid: 1000,
@@ -253,6 +254,7 @@ fn ssh_bastion_spec_with_user(name: &str) -> ServarrAppSpec {
     let mut spec = minimal_spec(AppType::SshBastion);
     spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
         users: vec![SshUser {
+            restricted_rsync: None,
             name: name.into(),
             uid: 1000,
             gid: 1000,
