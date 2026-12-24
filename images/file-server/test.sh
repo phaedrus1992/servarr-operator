@@ -79,14 +79,14 @@ fail() {
   failures=$((failures + 1))
 }
 allows() { if client "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
-# A client that does not reach the server refuses nothing.
+# The client must fail, with the text of the refusal. A client that fails for another
+# reason, such as a lost connection or a rejected key, refuses nothing.
 refuses() {
   local out
-  if out="$(client "$2" 2>&1)" ||
-    grep -qE 'Connection (refused|timed out)|Could not resolve' <<<"$out"; then
-    fail "$1"
-  else
+  if ! out="$(client "$3" 2>&1)" && [[ "$out" == *"$2"* ]]; then
     pass "$1"
+  else
+    fail "$1"
   fi
 }
 # No file under /tmp/out holds the text that the user must not read. Each command
@@ -106,29 +106,36 @@ sftp_batch() {
   printf '%s\n' "$2" | client "sftp $opts -P 2223 -b - $1@$server"
 }
 sftp_allows() { if sftp_batch "$1" "$3" >/dev/null 2>&1; then pass "$2"; else fail "$2"; fi; }
-sftp_refuses() { if sftp_batch "$1" "$3" >/dev/null 2>&1; then fail "$2"; else pass "$2"; fi; }
+sftp_refuses() {
+  local out
+  if ! out="$(sftp_batch "$1" "$4" 2>&1)" && [[ "$out" == *"$3"* ]]; then
+    pass "$2"
+  else
+    fail "$2"
+  fi
+}
 
 allows "rsync pulls a file" \
   "rsync -e '$rsh' alice@$server:movies/film.mkv /tmp/film && grep -q alice-film /tmp/film"
-refuses "rsync refuses a push" \
+refuses "rsync refuses a push" "sending to read-only server is not allowed" \
   "echo x >/tmp/new && rsync -e '$rsh' /tmp/new alice@$server:movies/new"
-refuses "rsync refuses --remove-source-files" \
+refuses "rsync refuses --remove-source-files" "option --remove-source-files has been disabled" \
   "mkdir -p /tmp/r && rsync -e '$rsh' --remove-source-files alice@$server:movies/film.mkv /tmp/r/"
-refuses "rsync refuses a .. path" \
+refuses "rsync refuses a .. path" "do not use .. in arg" \
   "rsync -e '$rsh' alice@$server:../bob/movies/secret /tmp/secret"
-refuses "the rsync port refuses a command" "ssh $opts -p 2222 alice@$server id"
-refuses "the SFTP port refuses a command" "ssh $opts -p 2223 alice@$server id"
-refuses "the rsync port refuses SFTP" "echo ls | sftp $opts -P 2222 -b - alice@$server"
+refuses "the rsync port refuses a command" "SSH_ORIGINAL_COMMAND does not run rsync" "ssh $opts -p 2222 alice@$server id"
+refuses "the SFTP port refuses a command" "allows sftp connections only" "ssh $opts -p 2223 alice@$server id"
+refuses "the rsync port refuses SFTP" "Connection closed" "echo ls | sftp $opts -P 2222 -b - alice@$server"
 
 sftp_allows alice "SFTP gets a file" "get movies/film.mkv /tmp/sftp-film"
-sftp_refuses alice "SFTP refuses a put" "put /ck/id.pub movies/new"
-sftp_refuses alice "SFTP refuses a delete" "rm movies/film.mkv"
-sftp_refuses alice "SFTP refuses a file outside the folder" "get /etc/passwd /tmp/passwd"
+sftp_refuses alice "SFTP refuses a put" "Permission denied" "put /ck/id.pub movies/new"
+sftp_refuses alice "SFTP refuses a delete" "Permission denied" "rm movies/film.mkv"
+sftp_refuses alice "SFTP refuses a file outside the folder" "not found" "get /etc/passwd /tmp/passwd"
 
 for port in 2222 2223; do
-  refuses "port $port refuses a local forward" \
-    "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -L 9000:127.0.0.1:2222 alice@$server & p=\$!; sleep 2; (echo | nc -w 2 127.0.0.1 9000 | grep -q SSH); r=\$?; kill \$p 2>/dev/null; exit \$r"
-  refuses "port $port refuses a remote forward" \
+  refuses "port $port refuses a local forward" "session-up" \
+    "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -L 9000:127.0.0.1:2222 alice@$server & p=\$!; sleep 2; (echo | nc -w 2 127.0.0.1 9000 | grep -q SSH); r=\$?; kill -0 \$p 2>/dev/null && echo session-up; kill \$p 2>/dev/null; exit \$r"
+  refuses "port $port refuses a remote forward" "remote port forwarding failed" \
     "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -R 9001:127.0.0.1:22 alice@$server & p=\$!; sleep 2; kill \$p 2>/dev/null"
 done
 
@@ -152,7 +159,7 @@ for target in to-bob:bob-secret to-passwd:root:x:; do
     "printf '%s\\n' 'get movies/film.mkv /tmp/out/film' 'get movies/$link /tmp/out/f' | sftp $opts -P 2223 -b - alice@$server" "$text"
 done
 
-refuses "a password login is refused" \
+refuses "a password login is refused" "Permission denied (publickey" \
   "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o BatchMode=yes -p 2222 alice@$server true"
 
 sftp_allows carol "a user with no folder sees an empty list" "ls"
