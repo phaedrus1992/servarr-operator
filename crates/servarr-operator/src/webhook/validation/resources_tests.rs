@@ -1,96 +1,8 @@
+use super::super::quantity::{Amount, parse_quantity};
 use servarr_crds::*;
 
 use super::super::testhelpers::minimal_spec;
 use super::*;
-
-// ── parse_cpu ──
-
-#[test]
-fn parse_cpu_empty_string() {
-    assert_eq!(parse_cpu(""), None);
-}
-
-#[test]
-fn parse_cpu_millicores() {
-    assert_eq!(parse_cpu("500m"), Some(500));
-}
-
-#[test]
-fn parse_cpu_whole_cores() {
-    assert_eq!(parse_cpu("1"), Some(1000));
-}
-
-#[test]
-fn parse_cpu_fractional_cores() {
-    assert_eq!(parse_cpu("2.5"), Some(2500));
-}
-
-#[test]
-fn parse_cpu_quarter_core() {
-    assert_eq!(parse_cpu("0.25"), Some(250));
-}
-
-#[test]
-fn parse_cpu_100m() {
-    assert_eq!(parse_cpu("100m"), Some(100));
-}
-
-// ── parse_memory ──
-
-#[test]
-fn parse_memory_empty_string() {
-    assert_eq!(parse_memory(""), None);
-}
-
-#[test]
-fn parse_memory_raw_bytes() {
-    assert_eq!(parse_memory("1024"), Some(1024));
-}
-
-#[test]
-fn parse_memory_ki() {
-    assert_eq!(parse_memory("1Ki"), Some(1024));
-}
-
-#[test]
-fn parse_memory_mi() {
-    assert_eq!(parse_memory("1Mi"), Some(1_048_576));
-}
-
-#[test]
-fn parse_memory_gi() {
-    assert_eq!(parse_memory("1Gi"), Some(1_073_741_824));
-}
-
-#[test]
-fn parse_memory_ti() {
-    assert_eq!(parse_memory("1Ti"), Some(1_099_511_627_776));
-}
-
-#[test]
-fn parse_memory_k_decimal() {
-    assert_eq!(parse_memory("1K"), Some(1_000));
-}
-
-#[test]
-fn parse_memory_m_decimal() {
-    assert_eq!(parse_memory("1M"), Some(1_000_000));
-}
-
-#[test]
-fn parse_memory_g_decimal() {
-    assert_eq!(parse_memory("1G"), Some(1_000_000_000));
-}
-
-#[test]
-fn parse_memory_t_decimal() {
-    assert_eq!(parse_memory("1T"), Some(1_000_000_000_000));
-}
-
-#[test]
-fn parse_memory_512mi() {
-    assert_eq!(parse_memory("512Mi"), Some(536_870_912));
-}
 
 // ── validate_port_ranges ──
 
@@ -354,71 +266,7 @@ fn gateway_hosts_tcp_route_non_empty_hosts_rejected() {
     assert!(errors[0].contains("TCP"));
 }
 
-// ── untrusted quantities (#1002) ──
-
-#[test]
-fn parse_cpu_negative_is_rejected() {
-    assert_eq!(parse_cpu("-1"), None);
-    assert_eq!(parse_cpu("-0.5"), None);
-}
-
-#[test]
-fn parse_cpu_non_finite_is_rejected() {
-    assert_eq!(parse_cpu("NaN"), None);
-    assert_eq!(parse_cpu("inf"), None);
-    assert_eq!(parse_cpu("-inf"), None);
-}
-
-#[test]
-fn is_negative_or_non_finite_matches_only_bad_values() {
-    for value in ["-1", "-100m", "NaN", "inf"] {
-        assert!(is_negative_or_non_finite(value), "{value}");
-    }
-    for value in ["", "0", "500m", "1.5", "100u"] {
-        assert!(!is_negative_or_non_finite(value), "{value}");
-    }
-}
-
-#[test]
-fn parse_memory_overflow_is_none() {
-    assert_eq!(parse_memory("18446744073709551615Ki"), None);
-    assert_eq!(parse_memory("16Ei"), None);
-}
-
-#[test]
-fn parse_memory_reads_every_kubernetes_suffix() {
-    for (value, bytes) in [
-        ("1k", 1_000),
-        ("1P", 1_000_000_000_000_000),
-        ("1E", 1_000_000_000_000_000_000),
-        ("1Pi", 1 << 50),
-        ("1Ei", 1 << 60),
-    ] {
-        assert_eq!(parse_memory(value), Some(bytes), "{value}");
-    }
-}
-
-proptest::proptest! {
-    #[test]
-    fn parse_cpu_never_panics(value in ".*") {
-        let _ = parse_cpu(&value);
-    }
-
-    #[test]
-    fn parse_memory_never_panics(value in "[0-9]{0,25}(k|K|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?|.*") {
-        let _ = parse_memory(&value);
-    }
-
-    #[test]
-    fn parse_cpu_millicores_agree_with_cores(n in 0u64..=1_000) {
-        proptest::prop_assert_eq!(parse_cpu(&format!("{n}")), parse_cpu(&format!("{}m", n * 1000)));
-    }
-
-    #[test]
-    fn parse_memory_binary_units_agree_with_bytes(n in 0u64..=1_000_000) {
-        proptest::prop_assert_eq!(parse_memory(&format!("{n}Ki")), parse_memory(&format!("{}", n * 1024)));
-    }
-}
+// ── untrusted quantities (#1002, #1023) ──
 
 fn bounds_errors(cpu: (&str, &str), memory: (&str, &str)) -> Vec<String> {
     let spec: ServarrAppSpec = serde_json::from_value(serde_json::json!({
@@ -435,20 +283,121 @@ fn bounds_errors(cpu: (&str, &str), memory: (&str, &str)) -> Vec<String> {
 }
 
 #[test]
-fn a_bad_cpu_quantity_is_a_validation_error() {
-    for (limit, request, field) in [("-1", "500m", "limits"), ("1", "NaN", "requests")] {
-        let errors = bounds_errors((limit, request), ("1Gi", "1Gi"));
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(
-            errors[0].contains(&format!("resources.{field}.cpu")),
-            "{errors:?}"
-        );
-    }
-}
-
-#[test]
 fn a_new_memory_suffix_reaches_the_bounds_comparison() {
     let errors = bounds_errors(("1", "1"), ("1k", "1Pi"));
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("resources.limits.memory"), "{errors:?}");
+}
+
+#[test]
+fn every_kubernetes_quantity_form_is_accepted() {
+    for cpu in ["500m", "1", "1.5", ".5", "0.5m", "100u", "1e3", "+2", "0"] {
+        let errors = bounds_errors((cpu, cpu), ("", ""));
+        assert!(errors.is_empty(), "cpu {cpu}: {errors:?}");
+    }
+    for memory in [
+        "128974848",
+        "129e6",
+        "129M",
+        "123Mi",
+        "1.5Gi",
+        "1k",
+        "1Ei",
+        "0",
+    ] {
+        let errors = bounds_errors(("", ""), (memory, memory));
+        assert!(errors.is_empty(), "memory {memory}: {errors:?}");
+    }
+}
+
+#[test]
+fn an_invalid_quantity_is_a_validation_error() {
+    for bad in [
+        "abc", "-1", "-1Gi", "NaN", "inf", "1 Gi", "1gb", "16Ei", "1e30",
+    ] {
+        for (cpu, memory, field) in [
+            ((bad, ""), ("", ""), "resources.limits.cpu"),
+            (("", bad), ("", ""), "resources.requests.cpu"),
+            (("", ""), (bad, ""), "resources.limits.memory"),
+            (("", ""), ("", bad), "resources.requests.memory"),
+        ] {
+            let errors = bounds_errors(cpu, memory);
+            assert_eq!(errors.len(), 1, "{field} {bad}: {errors:?}");
+            assert!(errors[0].contains(field), "{field} {bad}: {errors:?}");
+        }
+    }
+}
+
+#[test]
+fn fractional_values_reach_the_bounds_comparison() {
+    for (cpu, memory, field) in [
+        (("", ""), ("1Gi", "1.5Gi"), "resources.limits.memory"),
+        (("", ""), ("1G", "1Gi"), "resources.limits.memory"),
+        (("0.5m", "1m"), ("", ""), "resources.limits.cpu"),
+        (("100u", "1m"), ("", ""), "resources.limits.cpu"),
+    ] {
+        let errors = bounds_errors(cpu, memory);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains(field), "{errors:?}");
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn any_quantity_text_is_handled_without_a_panic(value in "[-+.0-9eEikKMGTPmun ]{0,30}|.*") {
+        let _ = bounds_errors((&value, &value), (&value, &value));
+    }
+}
+
+/// The amount of a text that must parse.
+fn amount(text: &str) -> Amount {
+    parse_quantity(text).unwrap_or_else(|reason| panic!("{text} {reason}"))
+}
+
+#[test]
+fn the_edges_of_the_grammar_give_the_expected_reason() {
+    // A part below one billionth rounds up, however small it is.
+    assert_eq!(amount("123e-100"), amount("1n"));
+    assert_eq!(amount("1e-100"), amount("1n"));
+    assert_eq!(amount("-0"), amount("0"));
+    assert_eq!(amount("+0"), amount("0"));
+    assert_eq!(
+        parse_quantity("1e99999999999"),
+        Err("is not a Kubernetes quantity")
+    );
+    assert_eq!(
+        parse_quantity("1.0000000000000000000000000000000000000001"),
+        Err("has too many digits")
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn amounts_order_as_their_numbers_across_suffixes(
+        a in 0u64..=1_000_000, b in 0u64..=1_000_000,
+    ) {
+        let kibi = amount(&format!("{a}Ki"));
+        let units = amount(&format!("{b}"));
+        proptest::prop_assert_eq!(kibi.cmp(&units), (a * 1024).cmp(&b));
+    }
+
+    #[test]
+    fn forms_of_one_number_are_equal(n in 0u64..=1_000_000) {
+        let whole = amount(&format!("{n}"));
+        proptest::prop_assert_eq!(amount(&format!("{n}000m")), whole);
+        proptest::prop_assert_eq!(amount(&format!("{n}k")), amount(&format!("{n}e3")));
+    }
+
+    #[test]
+    fn a_long_fraction_rounds_up_to_a_billionth(billionths in 0u64..1_000_000_000, rest in 1u64..1_000) {
+        let text = format!("0.{billionths:09}{rest:03}");
+        let up = format!("{}n", billionths + 1);
+        proptest::prop_assert_eq!(amount(&text), amount(&up));
+    }
+
+    #[test]
+    fn a_value_above_the_largest_is_too_large(extra in 1u64..1_000_000) {
+        let text = format!("{}", i64::MAX as u128 + u128::from(extra));
+        proptest::prop_assert_eq!(parse_quantity(&text), Err("is too large"));
+    }
 }

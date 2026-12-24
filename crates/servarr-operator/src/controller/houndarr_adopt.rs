@@ -91,6 +91,7 @@ impl SyncContext<'_> {
             }
             self.manage_app(app, kind, &instances).await;
         }
+        self.report_orphans(kind, &instances);
     }
 
     /// Manage one discovered app: update a mapped instance, adopt or report a
@@ -165,8 +166,38 @@ impl SyncContext<'_> {
             instance_id,
             "a Houndarr mapping no longer matches an instance"
         );
+        // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
+        // belong to an unrelated instance of a reset Houndarr database.
+        if named_elsewhere && instances.iter().any(|i| i.id == instance_id) {
+            self.map.orphaned.insert(instance_id, kind.to_owned());
+        }
         self.map.entries.remove(&app.uid);
         true
+    }
+
+    /// Report each instance of one kind that lost its app and that Houndarr still lists
+    /// (#1011). An instance that is gone, or that an app manages again, is dropped, and the
+    /// next write of the map saves that.
+    fn report_orphans(&mut self, kind: &str, instances: &[RegisteredInstance]) {
+        // The map keeps the entries of deleted apps, so only a discovered app counts.
+        let (entries, apps) = (&self.map.entries, self.discovered);
+        let managed = |id: &i64| apps.iter().any(|a| entries.get(&a.uid) == Some(id));
+        self.map.orphaned.retain(|id, orphan_kind| {
+            if orphan_kind != kind {
+                return true;
+            }
+            let Some(instance) = instances.iter().find(|i| i.id == *id) else {
+                return false;
+            };
+            if managed(id) {
+                return false;
+            }
+            self.unmanaged.push(format!(
+                "{} (Houndarr id {id}, not managed by any app)",
+                instance.name
+            ));
+            true
+        });
     }
 
     /// Take over a name-only instance, or report it as unmanaged (#924).

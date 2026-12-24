@@ -61,7 +61,7 @@ jobs:
 
       # The coverage steps live in one composite action shared with ci.yaml (#968).
       - name: Run coverage
-        uses: ./.github/actions/coverage
+        uses: ./.github/actions/coverage # zizmor: ignore[self-repository] actionlint rejects the $/ form
 
   build:
     strategy:

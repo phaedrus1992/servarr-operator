@@ -42,7 +42,7 @@ jobs:
           echo "version ${SEMVER}: tag, Cargo.toml, and CHANGELOG.md agree"
 
   ci:
-    uses: ./.github/workflows/_ci.yaml
+    uses: ./.github/workflows/_ci.yaml # zizmor: ignore[self-repository] actionlint rejects the $/ form
     with:
       artifact-retention-days: 5
 
@@ -53,7 +53,7 @@ jobs:
       packages: write
       # Keyless cosign signing in _publish.yaml needs an OIDC token (#955).
       id-token: write
-    uses: ./.github/workflows/_publish.yaml
+    uses: ./.github/workflows/_publish.yaml # zizmor: ignore[self-repository] actionlint rejects the $/ form
     with:
       image-tags: |-
         ${{ needs.version.outputs.semver }}

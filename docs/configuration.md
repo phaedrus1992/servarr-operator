@@ -1483,6 +1483,7 @@ For an instance that the operator already manages, only the three search modes a
 The operator keeps a mapping from the source app UID to the Houndarr instance ID in a ConfigMap owned by the Houndarr CR.
 When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match the discovered app.
 When `adoptExistingRegistrations` is `false`, or when the identity does not match, the instance stays unmanaged and the `ExistingRegistrationUnmanaged` condition names it.
+The same condition names an instance that lost its app, which happens when you rename it in Houndarr and another instance has the app name.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 #### Houndarr first-run setup

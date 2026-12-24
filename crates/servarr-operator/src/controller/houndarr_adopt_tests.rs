@@ -1080,3 +1080,92 @@ proptest::proptest! {
         proptest::prop_assert_eq!(super::is_rejection(&error), expected);
     }
 }
+
+#[tokio::test]
+async fn adopt_existing_reports_the_instance_that_a_rename_leaves_behind() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let old = json!({ "id": 42, "name": "old-name", "type": "sonarr" });
+    let taken = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([old, taken])).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let unmanaged = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    assert!(
+        unmanaged
+            .iter()
+            .any(|u| u.contains("old-name") && u.contains("id 42")),
+        "{unmanaged:?}"
+    );
+    assert!(posted_paths(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn adopt_existing_reports_a_left_instance_on_a_later_pass() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({
+            "entries": { "uid-sonarr-1": 43, "uid-deleted": 42 },
+            "orphaned": { "42": "sonarr", "99": "sonarr" },
+        })),
+    )
+    .await;
+    let old = json!({ "id": 42, "name": "old-name", "type": "sonarr" });
+    let taken = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([old, taken])).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let unmanaged = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    // Instance 99 is gone from Houndarr, so only instance 42 is named.
+    let left: Vec<_> = unmanaged
+        .iter()
+        .filter(|u| u.contains("not managed by any app"))
+        .collect();
+    assert_eq!(left.len(), 1, "{unmanaged:?}");
+    assert!(left[0].contains("old-name"), "{left:?}");
+}
+
+#[tokio::test]
+async fn adopt_existing_saves_the_left_instance_when_it_adopts_the_new_name() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    let old = json!({ "id": 42, "name": "old-name", "type": "sonarr" });
+    let taken = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_status(&server, json!([old, taken])).await;
+    let url = "http://sonarr-1.media.svc:8989";
+    let html = form_html("sonarr-1", "sonarr", url, 43, false, false, false);
+    mount_edit_form(&server, 43, html).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let _ = adopt_existing(&client, &app(true, None), &houndarr, &apps).await;
+
+    let saved = saved_maps(&server).await;
+    assert!(
+        saved.iter().any(|body| body.contains("orphaned")),
+        "{saved:?}"
+    );
+}
