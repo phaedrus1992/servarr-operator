@@ -95,15 +95,7 @@ repos:
 
       - id: cargo-hawk
         name: cargo hawk (dead/unnecessary-pub surface)
-        # servarr_api and servarr_crds are excluded: their pub surface is a genuine
-        # cross-crate boundary consumed by sibling workspace crates, not dead code.
-        # #568/#569's findings are triaged; controller::Error::{log_summary,public_summary}
-        # and media_stack_controller::Error::log_summary stay pub on purpose (their Error
-        # enums are externally constructible, and these are the only sanitized renderers
-        # for them — narrowing them would leave the leaky Display impl as the sole external
-        # accessor). Non-blocking (no -D) since those 3 findings are permanent by design.
-        # The toolchain matches the hawk job in ci.yaml (#1076).
-        entry: env RUSTUP_TOOLCHAIN=1.100.1 cargo hawk check --manifest-path Cargo.toml --exclude-crate servarr_api --exclude-crate servarr_crds -W hawk::unnecessary_public -W hawk::unnecessary_restricted_visibility
+        entry: bash scripts/hawk-hook.sh
         language: system
         pass_filenames: false
         stages: [pre-push]
