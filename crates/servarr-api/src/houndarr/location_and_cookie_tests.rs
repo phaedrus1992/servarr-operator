@@ -40,3 +40,25 @@ fn a_quoted_empty_cookie_is_no_session() {
     let headers = [r#"houndarr_session=""; Max-Age=0"#];
     assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
 }
+
+#[test]
+fn a_later_clearing_cookie_ends_the_session() {
+    for cleared in [
+        "houndarr_session=; Max-Age=0",
+        r#"houndarr_session=""; Max-Age=0"#,
+    ] {
+        let headers = ["houndarr_session=old; Path=/", cleared];
+        assert_eq!(extract_cookie_value(&headers, "houndarr_session"), None);
+    }
+}
+
+#[test]
+fn the_last_cookie_of_a_name_wins() {
+    let headers = [
+        "houndarr_session=; Max-Age=0",
+        "houndarr_session=new; Path=/",
+        "houndarr_csrf=token",
+    ];
+    let session = extract_cookie_value(&headers, "houndarr_session");
+    assert_eq!(session.as_deref(), Some("new"));
+}
