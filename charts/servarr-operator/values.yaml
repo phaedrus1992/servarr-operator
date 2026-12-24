@@ -95,7 +95,7 @@ defaultImages:
     tag: "3.1.0"
   prowlarr:
     repository: linuxserver/prowlarr
-    tag: "3.0.2"
+    tag: "3.1.0"
   sabnzbd:
     repository: linuxserver/sabnzbd
     tag: "5.1.3"
@@ -113,19 +113,19 @@ defaultImages:
     tag: "3.34.0"
   jackett:
     repository: linuxserver/jackett
-    tag: "0.25.164"
+    tag: "0.25.204"
   bazarr:
     repository: linuxserver/bazarr
     tag: "1.6.3"
   subgen:
     repository: mccloud/subgen
-    tag: "2026.12.7"
+    tag: "2026.12.14"
   unpackerr:
     repository: ghcr.io/unpackerr/unpackerr
     tag: "v1.1.1"
   cleanuparr:
     repository: ghcr.io/cleanuparr/cleanuparr
-    tag: "2.11.3"
+    tag: "2.11.5"
   houndarr:
     repository: ghcr.io/av1155/houndarr
     tag: "v1.14.0"

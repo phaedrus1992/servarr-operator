@@ -36,7 +36,7 @@ downloads = true
 
 [prowlarr]
 repository = "linuxserver/prowlarr"
-tag = "3.0.2"
+tag = "3.1.0"
 port = 9696
 security = "linuxserver"
 downloads = false
@@ -83,7 +83,7 @@ downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.164"
+tag = "0.25.204"
 port = 9117
 security = "linuxserver"
 downloads = false
@@ -99,7 +99,7 @@ probe_path = "/api/system/ping"
 
 [subgen]
 repository = "mccloud/subgen"
-tag = "2026.12.7"
+tag = "2026.12.14"
 port = 9000
 security = "nonroot"
 downloads = false
@@ -114,7 +114,7 @@ downloads = true
 
 [cleanuparr]
 repository = "ghcr.io/cleanuparr/cleanuparr"
-tag = "2.11.3"
+tag = "2.11.5"
 port = 11011
 security = "nonroot"
 downloads = true
