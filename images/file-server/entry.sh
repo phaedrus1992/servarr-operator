@@ -4,6 +4,9 @@
 # group ID or use one that the image has.
 set -euo pipefail
 
+# Name the user when a command below fails.
+trap 'echo "entry.sh: cannot set up SSH_USERS entry ${entry:-}" >&2' ERR
+
 # A user with no mounted folder still needs a folder, and ChrootDirectory needs one
 # that only root can write.
 mkdir -p /srv/users

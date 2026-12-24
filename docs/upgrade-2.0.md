@@ -97,7 +97,7 @@ sftp -P 2223 backup@files.example.com
 Legacy `scp -O` is refused. Current `scp` clients use SFTP.
 The file server has its own host key, so a client asks you to accept it once.
 
-## Two limits to know
+## Limits to know
 
 - A folder path that does not exist on the volume is created there, empty, by the kubelet. Check the spelling of each entry in `folders`.
 - When the volume refuses that write, such as a read-only NFS export, the pod does not start.

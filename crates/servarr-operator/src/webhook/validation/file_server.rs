@@ -62,13 +62,13 @@ fn validate_sftp_route(spec: &ServarrAppSpec, config: &FileServerConfig, errors:
     }
 }
 
-/// The operator writes these two from the users.
+/// The operator sets `SSH_USERS` from the users, and the image sets `SSH_GROUPS`.
 fn validate_env(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     for env in &spec.env {
         if matches!(env.name.as_str(), "SSH_USERS" | "SSH_GROUPS") {
             errors.push(format!(
-                "env {:?} is set by the operator on a FileServer; remove it and use \
-                 appConfig.fileServer.users",
+                "env {:?} is not yours to set on a FileServer: the operator sets SSH_USERS and \
+                 the image sets SSH_GROUPS; remove it and use appConfig.fileServer.users",
                 env.name
             ));
         }
@@ -283,6 +283,26 @@ mod tests {
         ] {
             let errors = errors_for(vec![user(name, uid, &[])]);
             assert_eq!(errors.len(), 1, "{name} {uid}: {errors:?}");
+        }
+    }
+
+    proptest::proptest! {
+        /// A list is refused exactly when one folder holds another.
+        #[test]
+        fn overlap_is_refused_when_one_folder_holds_another(
+            paths in proptest::collection::vec(proptest::collection::vec("[ab]", 0..3), 1..4),
+        ) {
+            let folders: Vec<String> = paths
+                .iter()
+                .map(|p| std::iter::once("tv").chain(p.iter().map(String::as_str))
+                    .collect::<Vec<_>>().join("/"))
+                .collect();
+            let refs: Vec<&str> = folders.iter().map(String::as_str).collect();
+            let overlap = paths.iter().enumerate().any(|(i, outer)| {
+                paths.iter().enumerate().any(|(j, inner)| i != j && inner.starts_with(outer))
+            });
+            let errors = errors_for(vec![user("alice", 1000, &refs)]);
+            proptest::prop_assert_eq!(errors.is_empty(), !overlap, "{:?}", folders);
         }
     }
 }

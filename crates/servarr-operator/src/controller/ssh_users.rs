@@ -20,7 +20,7 @@ pub(super) fn skipped_condition(app: &ServarrApp, now: &str) -> Option<Condition
             condition_types::FILE_USERS_SKIPPED,
             "InvalidUserOrFolder",
             servarr_resources::file_server::skipped(app).join(", "),
-            "Check the name, uid, gid, and folders of each.",
+            "Check the name, uid, gid, publicKeys, and folders of each.",
         ),
         _ => return None,
     };
@@ -75,7 +75,8 @@ mod tests {
         let mut app = ServarrApp::new("files", Default::default());
         app.spec.app_config = Some(AppConfig::FileServer(
             serde_json::from_value(serde_json::json!({ "users": [
-                { "name": "alice", "uid": 1000, "gid": 1000, "folders": ["films"] },
+                { "name": "alice", "uid": 1000, "gid": 1000, "folders": ["films"],
+                  "publicKeys": "ssh-ed25519 AAAA a" },
                 { "name": "bob", "uid": 33, "gid": 33 },
             ]}))
             .expect("config"),

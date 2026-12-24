@@ -9,8 +9,8 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use servarr_crds::{
-    AppConfig, AppType, FILE_SERVER_SFTP_PORT, FileUser, HOST_KEYS_VOLUME, PersistenceSpec,
-    ServarrApp, folder_segments,
+    AppConfig, AppDefaults, AppType, FILE_SERVER_SFTP_PORT, FileUser, HOST_KEYS_VOLUME,
+    PersistenceSpec, ServarrApp, folder_segments,
 };
 
 use crate::common;
@@ -41,7 +41,9 @@ pub fn skipped(app: &ServarrApp) -> Vec<String> {
     let library = library(&persistence);
     let mut skipped = Vec::new();
     for user in &config.users {
-        if !user.is_buildable() {
+        // With no key a user cannot log in. With no library, `allFolders` gives nothing.
+        let empty = user.all_folders && library.is_empty();
+        if !user.is_buildable() || user.public_keys.is_empty() || empty {
             skipped.push(user.name.clone());
             continue;
         }
@@ -56,10 +58,14 @@ pub fn skipped(app: &ServarrApp) -> Vec<String> {
 
 /// The `rsync` and SFTP ports. `sshd` matches a user by the port that it listens on.
 pub(crate) fn ports(app: &ServarrApp) -> (i32, i32) {
+    let defaults = AppDefaults::try_for_app(&AppType::FileServer).ok();
+    let service = app
+        .spec
+        .service
+        .as_ref()
+        .or(defaults.as_ref().map(|d| &d.service));
     let port = |index: usize, default: i32| {
-        app.spec
-            .service
-            .as_ref()
+        service
             .and_then(|s| s.ports.get(index))
             .map_or(default, |p| p.port)
     };

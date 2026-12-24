@@ -121,7 +121,7 @@ pub(super) async fn validate_spec(
     // Rule 13: SshBastion security context must not break init container
     validate_ssh_security_context(&parsed, &mut errors);
 
-    // Rule 14: SSH bastion user names and allowed paths must be safe for shell interpolation
+    // Rule 14: SSH bastion user names, modes, and shells must be safe for shell interpolation
     validate_ssh_bastion_inputs(&parsed, &mut errors);
 
     // FileServer users and folders (#1060)

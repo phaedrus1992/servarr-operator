@@ -1,6 +1,6 @@
 # Design: a read-only file server and a separate SSH jump host
 
-Status: approved on 2026-12-24, not yet implemented.
+Status: approved on 2026-12-24, implemented in #1060.
 Target release: 2.0.0.
 Related: #1060.
 
@@ -55,7 +55,7 @@ fileServer:
       folders: [movies, tv/Taskmaster]
     - name: bob
       publicKeys: ssh-ed25519 AAAA...
-      folders: all
+      allFolders: true
 # The SshBastion app type, as a jump host.
 sshBastion:
   users:
