@@ -318,3 +318,14 @@ fn a_shell_user_with_an_unsafe_name_gets_no_account() {
     assert!(kept.is_empty());
     assert_eq!(skipped, ["a;id"]);
 }
+
+#[test]
+fn a_shell_user_with_an_unsafe_shell_gets_no_account() {
+    let user = servarr_crds::SshUser {
+        name: "alice".into(),
+        shell: Some("/bin/sh:0".into()),
+        ..Default::default()
+    };
+    let (kept, _) = servarr_resources::ssh_bastion::shell_users(std::slice::from_ref(&user));
+    assert!(kept.is_empty());
+}

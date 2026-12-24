@@ -1,4 +1,6 @@
-use servarr_crds::{AppConfig, ServarrAppSpec, SshMode, is_valid_ssh_username};
+use servarr_crds::{
+    AppConfig, ServarrAppSpec, SshMode, is_valid_shell_path, is_valid_ssh_username,
+};
 
 pub(super) fn validate_ssh_security_context(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     let Some(AppConfig::SshBastion(_)) = spec.app_config else {
@@ -68,14 +70,6 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
             ));
         }
     }
-}
-
-fn is_valid_shell_path(shell: &str) -> bool {
-    // Colon is also forbidden: shell is embedded in a colon-delimited passwd-format record.
-    shell.starts_with('/')
-        && !shell
-            .chars()
-            .any(|c| matches!(c, ':' | '"' | '\\' | '$' | '`') || c.is_whitespace())
 }
 
 #[cfg(test)]

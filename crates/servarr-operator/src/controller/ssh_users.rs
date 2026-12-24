@@ -12,7 +12,7 @@ pub(super) fn skipped_condition(app: &ServarrApp, now: &str) -> Option<Condition
                 condition_types::SSH_USERS_SKIPPED,
                 "UnsupportedUser",
                 skipped.join(", "),
-                "The SSH bastion takes only shell users with a valid name. Move a sync user to \
+                "The SSH bastion takes only shell users with a valid name and shell. Move a sync user to \
                  a FileServer.",
             )
         }

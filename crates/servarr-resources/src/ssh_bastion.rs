@@ -3,11 +3,16 @@
 
 use std::borrow::Cow;
 
-use servarr_crds::{AppConfig, ServarrApp, SshMode, SshUser, is_valid_ssh_username};
+use servarr_crds::{
+    AppConfig, ServarrApp, SshMode, SshUser, is_valid_shell_path, is_valid_ssh_username,
+};
 
-/// The name goes into a shell script of an init container, and the webhook can be off.
+/// The name goes into a shell script of an init container, and the shell into
+/// `SSH_USERS`. The webhook can be off.
 fn gets_account(user: &SshUser) -> bool {
-    user.mode == SshMode::Shell && is_valid_ssh_username(&user.name)
+    user.mode == SshMode::Shell
+        && is_valid_ssh_username(&user.name)
+        && user.shell.as_deref().is_none_or(is_valid_shell_path)
 }
 
 /// The users that get an account, and the names of the users that do not.

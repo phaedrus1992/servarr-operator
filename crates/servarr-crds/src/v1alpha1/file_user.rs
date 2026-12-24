@@ -56,6 +56,14 @@ impl FileUser {
     }
 }
 
+/// An absolute path that can go into the colon-delimited `SSH_USERS` record.
+pub fn is_valid_shell_path(shell: &str) -> bool {
+    shell.starts_with('/')
+        && !shell
+            .chars()
+            .any(|c| matches!(c, ':' | '"' | '\\' | '$' | '`') || c.is_whitespace())
+}
+
 /// `^[a-z_][a-z0-9_-]{0,31}$`
 pub fn is_valid_ssh_username(name: &str) -> bool {
     let mut chars = name.chars();
