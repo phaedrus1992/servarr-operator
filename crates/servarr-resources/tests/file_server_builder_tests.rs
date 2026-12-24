@@ -316,3 +316,27 @@ fn file_server_gets_one_route_per_port() {
     app.spec.gateway = None;
     assert!(routes(&app).is_empty());
 }
+
+#[test]
+fn the_sftp_route_names_the_sftp_port_when_the_service_has_one_port() {
+    let mut app = app(vec![], vec![]);
+    app.spec.service = serde_json::from_value(serde_json::json!({
+        "ports": [{ "name": "rsync", "port": 3000 }],
+    }))
+    .expect("service");
+    app.spec.gateway = serde_json::from_value(serde_json::json!({
+        "enabled": true,
+        "parentRefs": [{ "name": "public" }],
+    }))
+    .expect("gateway");
+    app.spec.app_config = Some(AppConfig::FileServer(
+        serde_json::from_value(serde_json::json!({ "sftpParentRefs": [{ "name": "public" }] }))
+            .expect("config"),
+    ));
+    let routes = servarr_resources::tcproute::build_all(&app).expect("routes");
+    let ports: Vec<_> = routes
+        .iter()
+        .map(|r| r.data["spec"]["rules"][0]["backendRefs"][0]["port"].clone())
+        .collect();
+    assert_eq!(ports, [3000, 2223]);
+}

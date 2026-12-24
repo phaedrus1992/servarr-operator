@@ -4,13 +4,17 @@
 use std::collections::BTreeSet;
 
 use servarr_crds::{
-    AppConfig, FileUser, HOST_KEYS_VOLUME, MIN_SYNC_UID, ServarrAppSpec, folder_segments,
+    AppConfig, FileServerConfig, FileUser, HOST_KEYS_VOLUME, MIN_SYNC_UID, ServarrAppSpec,
+    folder_segments,
 };
 
 pub(super) fn validate_file_server(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     let Some(AppConfig::FileServer(ref config)) = spec.app_config else {
         return;
     };
+    validate_ports(spec, errors);
+    validate_sftp_route(spec, config, errors);
+    validate_env(spec, errors);
     let library = library_names(spec);
     let mut names = BTreeSet::new();
     let mut uids = BTreeSet::new();
@@ -31,6 +35,43 @@ pub(super) fn validate_file_server(spec: &ServarrAppSpec, errors: &mut Vec<Strin
             ));
         }
         validate_folders(user, &library, errors);
+    }
+}
+
+/// `sshd` picks the protocol of a user from the port, so both ports must differ.
+fn validate_ports(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    let Some(service) = spec.service.as_ref() else {
+        return;
+    };
+    if !matches!(service.ports.as_slice(), [rsync, sftp] if rsync.port != sftp.port) {
+        errors.push(
+            "service.ports of a FileServer must hold two different ports: rsync first, then SFTP"
+                .into(),
+        );
+    }
+}
+
+fn validate_sftp_route(spec: &ServarrAppSpec, config: &FileServerConfig, errors: &mut Vec<String>) {
+    let gateway = spec.gateway.as_ref().is_some_and(|g| g.is_enabled());
+    if !config.sftp_parent_refs.is_empty() && !gateway {
+        errors.push(
+            "appConfig.fileServer.sftpParentRefs needs an enabled gateway; enable it or remove \
+             the list"
+                .into(),
+        );
+    }
+}
+
+/// The operator writes these two from the users.
+fn validate_env(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
+    for env in &spec.env {
+        if matches!(env.name.as_str(), "SSH_USERS" | "SSH_GROUPS") {
+            errors.push(format!(
+                "env {:?} is set by the operator on a FileServer; remove it and use \
+                 appConfig.fileServer.users",
+                env.name
+            ));
+        }
     }
 }
 
@@ -112,7 +153,7 @@ fn validate_folders(user: &FileUser, library: &BTreeSet<&str>, errors: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use servarr_crds::{AppType, FileServerConfig, NfsMount, PersistenceSpec, PvcVolume};
+    use servarr_crds::{AppType, NfsMount, PersistenceSpec, PvcVolume};
 
     fn user(name: &str, uid: i64, folders: &[&str]) -> FileUser {
         FileUser {

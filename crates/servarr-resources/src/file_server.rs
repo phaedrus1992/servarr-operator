@@ -33,7 +33,7 @@ fn users(app: &ServarrApp) -> Vec<&FileUser> {
 }
 
 /// The `rsync` and SFTP ports. `sshd` matches a user by the port that it listens on.
-fn ports(app: &ServarrApp) -> (i32, i32) {
+pub(crate) fn ports(app: &ServarrApp) -> (i32, i32) {
     let port = |index: usize, default: i32| {
         app.spec
             .service

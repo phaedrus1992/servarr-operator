@@ -1,6 +1,6 @@
 use kube::api::DynamicObject;
 use serde_json::json;
-use servarr_crds::{AppConfig, AppDefaults, GatewayParentRef, RouteType, ServarrApp};
+use servarr_crds::{AppConfig, AppDefaults, AppType, GatewayParentRef, RouteType, ServarrApp};
 
 use crate::common;
 
@@ -53,7 +53,13 @@ fn build_route(
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.get(port_index).map_or(80, |p| p.port);
+    // The FileServer route must name the port that `sshd` listens on.
+    let port = if app.spec.app == AppType::FileServer {
+        let (rsync, sftp) = crate::file_server::ports(app);
+        if port_index == 0 { rsync } else { sftp }
+    } else {
+        svc_spec.ports.get(port_index).map_or(80, |p| p.port)
+    };
 
     let ns = common::app_namespace(app);
 
