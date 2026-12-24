@@ -106,7 +106,7 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
     }
 }
 
-fn is_valid_ssh_username(name: &str) -> bool {
+pub(super) fn is_valid_ssh_username(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;

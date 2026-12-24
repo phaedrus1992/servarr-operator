@@ -4,6 +4,7 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{ServarrApp, ServarrAppSpec};
 use tracing::{debug, warn};
 
+use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
 use settings::{
     validate_admin_credentials, validate_admin_secret_not_derived, validate_app_config_match,
@@ -16,6 +17,7 @@ use ssh::{
 };
 use storage::{validate_persistence_collisions, validate_removed_default_volumes};
 
+mod file_server;
 mod quantity;
 mod resources;
 mod settings;
@@ -126,6 +128,9 @@ pub(super) async fn validate_spec(
 
     // Rule 14: SSH bastion user names and allowed paths must be safe for shell interpolation
     validate_ssh_bastion_inputs(&parsed, &mut errors);
+
+    // FileServer users and folders (#1060)
+    validate_file_server(&parsed, &mut errors);
 
     if errors.is_empty() {
         Ok(())

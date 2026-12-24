@@ -98,6 +98,7 @@ pub(super) fn validate_app_config_match(spec: &ServarrAppSpec, errors: &mut Vec<
                 | (AppType::Lidarr, AppConfig::Lidarr(_))
                 | (AppType::Unpackerr, AppConfig::Unpackerr(_))
                 | (AppType::Cleanuparr, AppConfig::Cleanuparr(_))
+                | (AppType::FileServer, AppConfig::FileServer(_))
         );
         if !valid {
             errors.push(format!(
