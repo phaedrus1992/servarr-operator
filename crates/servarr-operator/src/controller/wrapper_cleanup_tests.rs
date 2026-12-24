@@ -50,5 +50,8 @@ async fn a_config_map_of_another_owner_stays() {
 
 #[tokio::test]
 async fn a_forbidden_delete_returns_to_the_caller() {
+    // With a subscriber the warning is built, so a bad field in it shows up here.
+    let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
     assert_eq!(run("uid-jump", 403).await, ["GET", "DELETE"]);
 }
