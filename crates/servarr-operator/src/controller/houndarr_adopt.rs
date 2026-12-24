@@ -176,9 +176,12 @@ impl SyncContext<'_> {
     }
 
     /// Report each instance of one kind that lost its app and that Houndarr still lists
-    /// (#1011). An instance that is gone, or that an app manages again, is forgotten.
+    /// (#1011). An instance that is gone, or that an app manages again, is dropped, and the
+    /// next write of the map saves that.
     fn report_orphans(&mut self, kind: &str, instances: &[RegisteredInstance]) {
-        let mapped: Vec<i64> = self.map.entries.values().copied().collect();
+        // The map keeps the entries of deleted apps, so only a discovered app counts.
+        let (entries, apps) = (&self.map.entries, self.discovered);
+        let managed = |id: &i64| apps.iter().any(|a| entries.get(&a.uid) == Some(id));
         self.map.orphaned.retain(|id, orphan_kind| {
             if orphan_kind != kind {
                 return true;
@@ -186,7 +189,7 @@ impl SyncContext<'_> {
             let Some(instance) = instances.iter().find(|i| i.id == *id) else {
                 return false;
             };
-            if mapped.contains(id) {
+            if managed(id) {
                 return false;
             }
             self.unmanaged.push(format!(

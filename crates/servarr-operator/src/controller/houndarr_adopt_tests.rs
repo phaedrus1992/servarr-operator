@@ -1116,7 +1116,7 @@ async fn adopt_existing_reports_a_left_instance_on_a_later_pass() {
     mount_configmap_list(
         &server,
         configmap_list(json!({
-            "entries": { "uid-sonarr-1": 43 },
+            "entries": { "uid-sonarr-1": 43, "uid-deleted": 42 },
             "orphaned": { "42": "sonarr", "99": "sonarr" },
         })),
     )
