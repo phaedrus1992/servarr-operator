@@ -59,6 +59,7 @@ mod rpc_password;
 mod seerr_sync;
 mod series_prune;
 mod sync_steps;
+mod tcp_routes;
 
 mod servarr_access;
 mod transmission_access;
@@ -965,25 +966,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     } else if houndarr_bootstrap::holds_route(&app) {
         // The first-run routes of Houndarr need no login (#786).
         tracing::debug!(%name, "holding the route until the Houndarr bootstrap is ready");
-    } else if let Some(route) =
-        servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)?
-    {
+    } else if tcp_routes::apply(client, &app, &ns, &pp).await? {
         // TCPRoute takes precedence when route_type is Tcp or TLS is enabled
-        let api_resource = kube::discovery::ApiResource {
-            group: "gateway.networking.k8s.io".into(),
-            version: "v1alpha2".into(),
-            api_version: "gateway.networking.k8s.io/v1alpha2".into(),
-            kind: "TCPRoute".into(),
-            plural: "tcproutes".into(),
-        };
-        let route_api =
-            Api::<kube::api::DynamicObject>::namespaced_with(client.clone(), &ns, &api_resource);
-        let route_data = serde_json::to_value(&route).map_err(Error::Serialization)?;
-        tracing::debug!(%name, "SSA: applying TCPRoute");
-        route_api
-            .patch(&name, &pp, &Patch::Apply(route_data))
-            .await
-            .map_err(Error::Kube)?;
     } else if let Some(route) =
         servarr_resources::httproute::build(&app).map_err(Error::AppDefaults)?
     {

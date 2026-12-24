@@ -2527,63 +2527,6 @@ fn test_networkpolicy_custom_egress_rules() {
 }
 
 #[test]
-fn test_networkpolicy_ssh_bastion_nfs_egress() {
-    let app = ServarrApp {
-        metadata: ObjectMeta {
-            name: Some("bastion".into()),
-            namespace: Some("infra".into()),
-            uid: Some("uid-np-nfs".into()),
-            ..Default::default()
-        },
-        spec: ServarrAppSpec {
-            app: AppType::SshBastion,
-            app_config: Some(AppConfig::SshBastion(SshBastionConfig {
-                users: vec![],
-                ..Default::default()
-            })),
-            persistence: Some(PersistenceSpec {
-                volumes: vec![PvcVolume {
-                    name: "host-keys".into(),
-                    mount_path: "/etc/ssh/keys".into(),
-                    access_mode: "ReadWriteOnce".into(),
-                    size: "10Mi".into(),
-                    storage_class: String::new(),
-                    existing_claim_name: None,
-                    allow_cluster_default: false,
-                }],
-                nfs_mounts: vec![NfsMount {
-                    name: "media".into(),
-                    server: "192.168.1.100".into(),
-                    path: "/exports/media".into(),
-                    mount_path: "/media".into(),
-                    read_only: true,
-                }],
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        status: None,
-    };
-
-    let np = servarr_resources::networkpolicy::build(&app, None).unwrap();
-    let spec = np.spec.unwrap();
-    let egress = spec.egress.unwrap();
-
-    // Should have an NFS egress rule (port 2049 TCP to private CIDRs)
-    let nfs_rule = egress.iter().find(|r| {
-        r.ports.as_ref().is_some_and(|ports| {
-            ports.iter().any(|p| {
-                p.port == Some(k8s_openapi::apimachinery::pkg::util::intstr::IntOrString::Int(2049))
-            })
-        })
-    });
-    assert!(
-        nfs_rule.is_some(),
-        "SSH bastion with NFS mounts should have NFS egress rule"
-    );
-}
-
-#[test]
 fn test_networkpolicy_allow_dns_false() {
     let app = ServarrApp {
         metadata: ObjectMeta {

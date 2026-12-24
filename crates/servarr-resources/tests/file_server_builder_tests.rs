@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use k8s_openapi::api::core::v1::{PodSpec, VolumeMount};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use servarr_crds::*;
-use servarr_resources::{configmap, deployment, file_server, secret};
+use servarr_resources::{configmap, deployment, file_server, networkpolicy, secret, tcproute};
 
 fn user(name: &str, uid: i64, folders: &[&str]) -> FileUser {
     FileUser {
@@ -233,4 +233,86 @@ fn a_settings_change_changes_the_pod_template() {
         deployment::config_checksum(&two)
     );
     assert!(configmap::build(&one).is_none());
+}
+
+fn parent(section: &str) -> GatewayParentRef {
+    GatewayParentRef {
+        name: "gw".into(),
+        section_name: section.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn file_server_policy_has_no_egress() {
+    let mut app = app(vec![], vec![nfs("movies")]);
+    app.spec.network_policy_config = Some(NetworkPolicyConfig {
+        allow_internet_egress: true,
+        custom_egress_rules: vec![serde_json::json!({"ports": [{"port": 443}]})],
+        ..Default::default()
+    });
+    let spec = networkpolicy::build(&app, Some("operators"))
+        .expect("policy")
+        .spec
+        .expect("spec");
+    assert_eq!(spec.egress, Some(vec![]));
+    assert_eq!(spec.policy_types.expect("types"), ["Ingress", "Egress"]);
+    let ingress = spec.ingress.expect("ingress");
+    assert_eq!(ingress.len(), 1);
+    let ports: Vec<String> = ingress[0]
+        .ports
+        .iter()
+        .flatten()
+        .filter_map(|p| p.port.as_ref())
+        .map(|p| serde_json::to_string(p).expect("port"))
+        .collect();
+    assert_eq!(ports, ["2222", "2223"]);
+}
+
+fn routes(app: &ServarrApp) -> Vec<(String, i64, String)> {
+    tcproute::build_all(app)
+        .expect("routes")
+        .iter()
+        .map(|route| {
+            (
+                route.metadata.name.clone().expect("name"),
+                route.data["spec"]["rules"][0]["backendRefs"][0]["port"]
+                    .as_i64()
+                    .expect("port"),
+                route.data["spec"]["parentRefs"][0]["sectionName"]
+                    .as_str()
+                    .expect("section")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn file_server_gets_one_route_per_port() {
+    let mut app = app(vec![], vec![]);
+    app.spec.gateway = Some(GatewaySpec {
+        enabled: Some(true),
+        parent_refs: vec![parent("rsync")],
+        ..Default::default()
+    });
+    assert_eq!(
+        routes(&app),
+        [("sync".to_string(), 2222, "rsync".to_string())]
+    );
+
+    let Some(AppConfig::FileServer(ref mut config)) = app.spec.app_config else {
+        panic!("file server config");
+    };
+    config.sftp_parent_refs = vec![parent("sftp")];
+    assert_eq!(
+        routes(&app),
+        [
+            ("sync".to_string(), 2222, "rsync".to_string()),
+            ("sync-sftp".to_string(), 2223, "sftp".to_string()),
+        ]
+    );
+
+    app.spec.gateway = None;
+    assert!(routes(&app).is_empty());
 }
