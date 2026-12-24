@@ -299,6 +299,30 @@ mod redirect_outlook_tests {
         ));
     }
 
+    #[test]
+    fn a_status_needs_a_manual_fix_only_from_300_to_499_without_429() {
+        for (status, manual) in [
+            (299, false),
+            (300, true),
+            (399, true),
+            (400, true),
+            (429, false),
+            (499, true),
+            (500, false),
+        ] {
+            let error = servarr_api::ApiError::ApiResponse {
+                status,
+                body: String::new(),
+            };
+
+            assert_eq!(
+                matches!(error.retry_outlook(), RetryOutlook::NeedsManualFix),
+                manual,
+                "{status}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_refused_reqwest_redirect_needs_a_manual_fix() {
         let server = wiremock::MockServer::start().await;

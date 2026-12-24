@@ -289,8 +289,9 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Request`] when the request fails, and
-    /// [`ApiError::ApiResponse`] for a non-success status.
+    /// Returns [`ApiError::Request`] when the request fails,
+    /// [`ApiError::Rejected`] when Houndarr redirects to `/login`, and
+    /// [`ApiError::ApiResponse`] for any other non-success status.
     async fn status_instances(&self) -> Result<Vec<StatusInstance>, ApiError> {
         let resp = self
             .client
@@ -323,7 +324,8 @@ impl HoundarrClient {
     /// # Errors
     ///
     /// Returns [`ApiError::OperationFailed`] if `kind` is not one Houndarr
-    /// supports. See [`ApiError`] for other failure modes.
+    /// supports, and [`ApiError::Rejected`] when Houndarr redirects to `/login`.
+    /// See [`ApiError`] for other failure modes.
     pub async fn list_instances(&self, kind: &str) -> Result<Vec<RegisteredInstance>, ApiError> {
         Self::validate_kind(kind)?;
         Ok(self
@@ -348,7 +350,8 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::ApiResponse`] for a non-success status (404 when
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
+    /// [`ApiError::ApiResponse`] for any other non-success status (404 when
     /// the instance is gone), and [`ApiError::UnexpectedPage`] when the page
     /// is not the expected edit form. See [`crate::edit_form`] for the
     /// validation rules.

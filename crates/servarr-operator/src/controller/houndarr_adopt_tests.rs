@@ -967,13 +967,24 @@ async fn a_repeated_refusal_does_not_change_the_map() {
 }
 
 #[tokio::test]
-async fn an_accepted_retry_clears_the_refusal_before_the_read_back() {
+async fn an_accepted_retry_clears_the_refusal_before_the_id_read() {
     let server = MockServer::start().await;
     mount_refused_map(&server).await;
-    // The read before the create succeeds, and each later read fails.
+    // The read before the create and the read-back of the registration succeed.
+    // The read of the new instance ID fails.
     Mock::given(method("GET"))
         .and(path("/api/status"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "instances": [{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                            "missing_enabled": true, "cutoff_enabled": true,
+                            "upgrade_enabled": true }],
+        })))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -998,6 +1009,43 @@ async fn an_accepted_retry_clears_the_refusal_before_the_read_back() {
     let saved = saved_maps(&server).await;
     let last = saved.last().expect("a write");
     assert!(last.contains("uid-sonarr-1"), "{saved:?}");
+    assert!(!last.contains("refused"), "{saved:?}");
+}
+
+#[tokio::test]
+async fn an_accepted_retry_records_the_instance_and_clears_the_refusal() {
+    let server = MockServer::start().await;
+    mount_refused_map(&server).await;
+    // The new instance is listed only after the create call.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                 "missing_enabled": true, "cutoff_enabled": true,
+                 "upgrade_enabled": true }]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/settings/instances"))
+        .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings"))
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("the retry succeeds");
+
+    let saved = saved_maps(&server).await;
+    let last = saved.last().expect("a write");
+    assert!(last.contains("42"), "{saved:?}");
     assert!(!last.contains("refused"), "{saved:?}");
 }
 

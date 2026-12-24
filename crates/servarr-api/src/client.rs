@@ -34,8 +34,8 @@ pub enum ApiError {
     /// writes the text, so it is safe to log.
     #[error("{0}")]
     Rejected(&'static str),
-    /// The request got no usable answer, or the read-back of a sent write failed. There is
-    /// no HTTP status.
+    /// The request got no usable answer, or the read-back of a sent registration failed.
+    /// There is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
 }
