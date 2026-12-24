@@ -126,3 +126,15 @@ the GitHub Actions OIDC token of the workflow that signed. There is no private k
 store, rotate, or leak. The trade is trust in the pin above: you accept that only this
 repository's publish workflow can produce a valid signature, because the certificate
 identity is pinned to it.
+
+## File server image
+
+`ghcr.io/phaedrus1992/servarr-file-server` is signed by another workflow.
+Verify it with this identity:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@.*' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
+```

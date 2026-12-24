@@ -15,6 +15,7 @@ in a MediaStack).
 | Plex | [`plex.yaml`](examples/plex.yaml) | GPU transcoding variants included |
 | Jellyfin | [`jellyfin.yaml`](examples/jellyfin.yaml) | Intel, NVIDIA, AMD GPU variants |
 | SshBastion | [`ssh-bastion.yaml`](examples/ssh-bastion.yaml) | SSH jump host |
+| FileServer | [`file-server.yaml`](examples/file-server.yaml) | Read-only file sync |
 
 ## Tier 1 -- Download Clients
 
