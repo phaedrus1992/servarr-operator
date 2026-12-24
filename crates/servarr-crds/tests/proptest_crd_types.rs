@@ -1000,3 +1000,40 @@ fn stored_restricted_rsync_paths_survive_a_round_trip() {
     let written = serde_json::to_value(&user).expect("user as JSON");
     assert_eq!(written["restrictedRsync"]["allowedPaths"][0], "/movies");
 }
+
+proptest! {
+    /// An accepted folder is exactly its segments, and none of them leaves the volume.
+    #[test]
+    fn accepted_folder_stays_inside_its_volume(folder in "[a-z./:\\n ]{0,24}") {
+        if let Some(segments) = folder_segments(&folder) {
+            prop_assert_eq!(&segments.join("/"), &folder);
+            for segment in segments {
+                prop_assert!(!matches!(segment, "" | "." | ".."));
+                prop_assert!(!segment.chars().any(|c| c == ':' || c.is_control()));
+            }
+        }
+    }
+
+    #[test]
+    fn folder_with_a_parent_segment_is_refused(
+        head in "([a-z]{1,8}/){0,3}",
+        tail in "(/[a-z]{1,8}){0,3}",
+    ) {
+        let folder = format!("{head}..{tail}");
+        prop_assert!(folder_segments(&folder).is_none());
+    }
+
+    #[test]
+    fn each_posix_name_is_accepted(name in "[a-z_][a-z0-9_-]{0,31}") {
+        prop_assert!(is_valid_ssh_username(&name));
+    }
+
+    /// An accepted name holds nothing that splits an `sshd` or an `SSH_USERS` entry.
+    #[test]
+    fn accepted_name_has_no_separator(name in "\\PC{0,40}") {
+        if is_valid_ssh_username(&name) {
+            prop_assert!(name.len() <= 32);
+            prop_assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        }
+    }
+}
