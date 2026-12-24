@@ -768,7 +768,17 @@ Source paths may contain spaces and shell globs (e.g. `host:/mnt/media/Show Name
 or `host:/mnt/media/Season *`), matching a normal `rsync`-over-ssh session. Paths
 containing other shell metacharacters (`$ ; & | < > ( ) { } ~` backtick) are
 rejected, so filenames using those characters are not supported over rsync mode.
-Each path in `allowedPaths` must be absolute, with no `.` or `..` segments.
+Each path in `allowedPaths` must be absolute, with no empty, `.`, or `..` segments.
+One trailing slash is permitted.
+
+The bastion does not use `rrsync`.
+Its own wrapper script is the login shell of an `rsync` or `restricted-rsync` user, and it enforces both limits:
+
+- It accepts pull commands only.
+- It accepts the rsync options that `rrsync -ro` accepts, without the options that name a second path.
+  `--remove-source-files`, `--remove-sent-files`, `--log-file`, `--files-from`, and `-s` (`--secluded-args`) are refused.
+- With an `allowedPaths` list, it checks each requested source path against the list.
+  It also refuses `-L`, `-k`, `-K`, and `--copy-unsafe-links`, because they follow symlinks out of those paths.
 
 ```yaml
 spec:
