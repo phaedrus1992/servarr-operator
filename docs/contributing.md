@@ -15,8 +15,10 @@ Pre-commit hooks are managed with [prek](https://github.com/nickel-lang/prek). I
 prek install
 ```
 
+In a clone that you set up before, run `prek install` again, because it did not install the push hook.
+
 The hooks run `cargo fmt`, `actionlint`, `zizmor`, `helm lint`, `cargo clippy`, `cargo test`, and
-`cargo hawk` (dead/unnecessary-pub lint). `cargo hawk` runs on push.
+`cargo hawk` (dead/unnecessary-pub lint). Each hook runs on push.
 
 `cargo hawk` needs [cargo-hawk](https://github.com/astral-sh/hawk), which hooks compiler internals.
 cargo-hawk 0.1.18 does not compile with Rust 1.101.0, so the hook and CI both use Rust 1.100.1 ([#1076](https://github.com/phaedrus1992/servarr-operator/issues/1076)).
