@@ -16,7 +16,7 @@ prek install
 ```
 
 The hooks run `cargo fmt`, `actionlint`, `zizmor`, `helm lint`, `cargo clippy`, `cargo test`, and
-`cargo hawk` (dead/unnecessary-pub lint) on every commit.
+`cargo hawk` (dead/unnecessary-pub lint). `cargo hawk` runs on push.
 
 `cargo hawk` needs [cargo-hawk](https://github.com/astral-sh/hawk), which hooks compiler internals.
 cargo-hawk 0.1.18 does not compile with Rust 1.101.0, so the hook and CI both use Rust 1.100.1 ([#1076](https://github.com/phaedrus1992/servarr-operator/issues/1076)).
@@ -24,12 +24,12 @@ Install the toolchain and the tool once:
 
 ```bash
 rustup toolchain install 1.100.1 --profile minimal --component rustc-dev,llvm-tools-preview
-RUSTC_BOOTSTRAP=1 cargo +1.100.1 install --locked cargo-hawk --version 0.1.18
+RUSTC_BOOTSTRAP=1 cargo +1.100.1 install --locked --force cargo-hawk --version 0.1.18
 ```
 
 `RUSTC_BOOTSTRAP=1` only scopes to that one install command — it does not affect `cargo build`,
-`cargo test`, or any other command in your shell. The hook currently runs non-blocking (`-W`, not
-`-D`); see #568/#569 for the tracked follow-up on tightening the findings it reports today.
+`cargo test`, or any other command in your shell. The hook blocks a new unnecessary `pub`, as CI does.
+Restricted-visibility findings are warnings only ([#1078](https://github.com/phaedrus1992/servarr-operator/issues/1078)).
 
 ## CI Jobs
 
