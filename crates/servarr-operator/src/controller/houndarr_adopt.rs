@@ -91,6 +91,7 @@ impl SyncContext<'_> {
             }
             self.manage_app(app, kind, &instances).await;
         }
+        self.report_orphans(kind, &instances);
     }
 
     /// Manage one discovered app: update a mapped instance, adopt or report a
@@ -165,36 +166,35 @@ impl SyncContext<'_> {
             instance_id,
             "a Houndarr mapping no longer matches an instance"
         );
-        self.report_orphan(app, instances, instance_id);
+        // Only a name that another instance holds proves a rename. Without it, the ID can
+        // belong to an unrelated instance of a reset Houndarr database.
+        if named_elsewhere && instances.iter().any(|i| i.id == instance_id) {
+            self.map.orphaned.insert(instance_id, kind.to_owned());
+        }
         self.map.entries.remove(&app.uid);
         true
     }
 
-    /// Report the instance that a rename leaves in Houndarr with no app, which happens
-    /// when another instance already holds the new name (#1011).
-    fn report_orphan(
-        &mut self,
-        app: &DiscoveredApp,
-        instances: &[RegisteredInstance],
-        instance_id: i64,
-    ) {
-        if !instances.iter().any(|i| i.name == app.name) {
-            return;
-        }
-        let mapped_to_another = self
-            .map
-            .entries
-            .iter()
-            .any(|(uid, id)| *id == instance_id && *uid != app.uid);
-        if let Some(old) = instances.iter().find(|i| i.id == instance_id)
-            && old.name != app.name
-            && !mapped_to_another
-        {
+    /// Report each instance of one kind that lost its app and that Houndarr still lists
+    /// (#1011). An instance that is gone, or that an app manages again, is forgotten.
+    fn report_orphans(&mut self, kind: &str, instances: &[RegisteredInstance]) {
+        let mapped: Vec<i64> = self.map.entries.values().copied().collect();
+        self.map.orphaned.retain(|id, orphan_kind| {
+            if orphan_kind != kind {
+                return true;
+            }
+            let Some(instance) = instances.iter().find(|i| i.id == *id) else {
+                return false;
+            };
+            if mapped.contains(id) {
+                return false;
+            }
             self.unmanaged.push(format!(
-                "{} (Houndarr id {instance_id}, left over by the rename to {})",
-                old.name, app.name
+                "{} (Houndarr id {id}, not managed by any app)",
+                instance.name
             ));
-        }
+            true
+        });
     }
 
     /// Take over a name-only instance, or report it as unmanaged (#924).

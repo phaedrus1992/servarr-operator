@@ -32,6 +32,10 @@ pub(super) struct RegistrationMap {
     /// so that a repeated refusal does not change the ConfigMap, which the controller watches.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) refused: BTreeSet<String>,
+    /// Instances that lost their app, by Houndarr ID, with their kind (#1011). An entry
+    /// outlives the mapping, so that each pass reports the instance while Houndarr lists it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) orphaned: BTreeMap<i64, String>,
 }
 
 /// The ConfigMap name of this app's registration mapping.
