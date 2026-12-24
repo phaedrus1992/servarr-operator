@@ -1037,3 +1037,14 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    /// An accepted shell splits no `SSH_USERS` record and starts no shell expansion.
+    #[test]
+    fn accepted_shell_has_no_separator(tail in "[a-z/:,\"\\\\$` \n]{0,24}") {
+        let shell = format!("/{tail}");
+        if is_valid_shell_path(&shell) {
+            prop_assert!(!shell.chars().any(|c| ":,\"\\$`".contains(c) || c.is_whitespace()));
+        }
+    }
+}

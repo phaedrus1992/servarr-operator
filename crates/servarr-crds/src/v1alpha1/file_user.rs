@@ -56,12 +56,13 @@ impl FileUser {
     }
 }
 
-/// An absolute path that can go into the colon-delimited `SSH_USERS` record.
+/// An absolute path that can go into `SSH_USERS`, where `,` separates the records and
+/// `:` the fields of a record.
 pub fn is_valid_shell_path(shell: &str) -> bool {
     shell.starts_with('/')
         && !shell
             .chars()
-            .any(|c| matches!(c, ':' | '"' | '\\' | '$' | '`') || c.is_whitespace())
+            .any(|c| matches!(c, ':' | ',' | '"' | '\\' | '$' | '`') || c.is_whitespace())
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`
