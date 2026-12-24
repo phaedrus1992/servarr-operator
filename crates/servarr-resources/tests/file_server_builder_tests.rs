@@ -349,3 +349,32 @@ fn a_file_server_with_no_app_config_lets_no_user_in() {
     let data = config.data.expect("data");
     assert!(data["10-servarr-files.conf"].contains("DenyUsers *"));
 }
+
+proptest::proptest! {
+    /// Each buildable user gets one block per port, and no other user gets one.
+    #[test]
+    fn sshd_settings_hold_two_blocks_for_each_buildable_user(
+        uids in proptest::collection::vec(0i64..3000, 0..6),
+    ) {
+        let users: Vec<FileUser> = uids
+            .iter()
+            .enumerate()
+            .map(|(i, uid)| user(&format!("u{i}"), *uid, &[]))
+            .collect();
+        let names: Vec<String> = users
+            .iter()
+            .filter(|u| u.is_buildable())
+            .map(|u| u.name.clone())
+            .collect();
+        let config = file_server::build_config(&app(users, vec![])).expect("sshd settings");
+        let conf = &config.data.expect("data")["10-servarr-files.conf"];
+        let blocks = conf.lines().filter(|l| l.starts_with("Match ")).count();
+        proptest::prop_assert_eq!(blocks, names.len() * 2);
+        let allowed = if names.is_empty() {
+            "DenyUsers *".to_string()
+        } else {
+            format!("AllowUsers {}", names.join(" "))
+        };
+        proptest::prop_assert!(conf.lines().any(|l| l == allowed), "{}", conf);
+    }
+}
