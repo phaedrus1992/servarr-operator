@@ -58,7 +58,8 @@ The workflow merges that PR when the checks pass.
 **Forward-merge.**
 The current workflow stays.
 Each patch release changes the version files and the changelog, so those files conflict with `main` each time.
-The forward-merge MUST keep the `main` side of the release files and only those files.
+The forward-merge MUST keep the `main` value of each version field, and the `main` copy of `CHANGELOG.md` and the release manifest.
+All other lines of `Cargo.toml`, `Cargo.lock`, and `Chart.yaml` merge as usual, so a dependency fix is not lost.
 Any other conflict opens a PR, as today.
 
 **Token.**
