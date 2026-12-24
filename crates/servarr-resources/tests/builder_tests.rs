@@ -4592,3 +4592,22 @@ fn test_ssh_bastion_disable_sftp_replaces_a_user_entry() {
         .collect();
     assert_eq!(found, [Some("true")]);
 }
+
+#[test]
+fn a_partial_resources_block_renders_no_empty_quantity() {
+    let mut app = make_app(AppType::Sonarr);
+    app.spec.resources = Some(ResourceRequirements {
+        limits: ResourceList {
+            memory: "1Gi".into(),
+            cpu: String::new(),
+        },
+        requests: ResourceList::default(),
+    });
+
+    let pod = build_deployment(&app).spec.unwrap().template.spec.unwrap();
+    let resources = pod.containers[0].resources.clone().unwrap();
+
+    let limits = resources.limits.unwrap();
+    assert_eq!(limits.keys().collect::<Vec<_>>(), ["memory"]);
+    assert!(resources.requests.unwrap().is_empty());
+}

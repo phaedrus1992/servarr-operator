@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
+- Set only the CPU and memory values that a `resources` block holds. A partial block sent empty values, which the API server refuses.
 - Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
 - Report the Houndarr instance that a rename leaves behind when another instance holds the new name, in the `ExistingRegistrationUnmanaged` condition (#1011).
 - Reject a `resources` CPU or memory value that is not a Kubernetes quantity, is negative, or is too large, and compare fractional values such as `1.5Gi` and `0.5m`. An update of an object that holds such a value, or a limit below its request, is now refused (#1023).

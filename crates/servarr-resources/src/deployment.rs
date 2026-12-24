@@ -135,14 +135,8 @@ pub fn build(
     let readiness = build_probe(&effective_probes.readiness, svc_spec);
     let startup = build_startup_probe(&effective_probes.liveness, svc_spec);
 
-    let mut limits = BTreeMap::from([
-        ("cpu".into(), Quantity(resources.limits.cpu.clone())),
-        ("memory".into(), Quantity(resources.limits.memory.clone())),
-    ]);
-    let mut requests = BTreeMap::from([
-        ("cpu".into(), Quantity(resources.requests.cpu.clone())),
-        ("memory".into(), Quantity(resources.requests.memory.clone())),
-    ]);
+    let mut limits = quantities(&resources.limits);
+    let mut requests = quantities(&resources.requests);
 
     // Merge GPU device plugin resources (limits == requests required by device plugins)
     if let Some(ref gpu) = app.spec.gpu {
@@ -1106,6 +1100,15 @@ fn shell_to_apk_package(shell: Option<&str>) -> Option<&'static str> {
         Some("/bin/fish") | Some("/usr/bin/fish") | Some("/usr/local/bin/fish") => Some("fish"),
         _ => None,
     }
+}
+
+/// The values that are set. The API server refuses an empty quantity.
+fn quantities(list: &ResourceList) -> BTreeMap<String, Quantity> {
+    [("cpu", &list.cpu), ("memory", &list.memory)]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| (name.to_owned(), Quantity(value.clone())))
+        .collect()
 }
 
 fn build_probe(config: &ProbeConfig, svc_spec: &ServiceSpec) -> Probe {
