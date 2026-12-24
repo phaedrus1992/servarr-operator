@@ -109,9 +109,8 @@ scripts/smoke-test-local.sh
 
 This is the same script CI runs on every push (`smoke-test` job in `.github/workflows/ci.yaml`).
 It is not part of the pre-push hook — it needs Docker and a local cluster, and takes several
-minutes, so CI is the gate on `main`, where it's a required check. `release/N.x` branches don't
-enforce required checks yet (#770), so run it by hand before pushing a fix branch that targets
-one:
+minutes, so CI is the gate: it is a required check on `main` and on the `release/N.x` branches.
+To run it by hand before a push:
 
 ```bash
 pre-commit run --hook-stage manual smoke-test
