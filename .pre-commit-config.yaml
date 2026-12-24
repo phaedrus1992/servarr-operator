@@ -1,4 +1,4 @@
-# Each hook runs on push. A plain `prek install` installs only this hook type (#1079).
+# Each hook runs on push, except the manual smoke-test. A plain `prek install` installs only this hook type (#1079).
 default_install_hook_types: [pre-push]
 
 repos:
