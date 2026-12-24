@@ -104,6 +104,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Do not adopt a Houndarr instance after Houndarr refused the registration of the app (#1017).
+- Skip the download-client name check when the Cleanuparr download cleaner is off (#1018).
+- Reject a `.` segment in `ignoredRootDirs`, as `..` already is (#1034). An update of an object that holds one is now refused, and the operator applies no Cleanuparr setting of a stored object until the path is corrected.
+- Log a refused redirect during cleanup as a fault that needs a manual fix (#1039).
 - Reject a negative or non-finite CPU quantity in the webhook, and read the `k`, `P`, `E`, `Pi`, and `Ei` memory suffixes. A very large memory quantity no longer overflows. An update can now be refused if `limits.memory` or `requests.memory` uses one of these units and the limit is below the request. An update that leaves the spec of a deleting object unchanged is not validated (#1002).
 - Remove the request URL from every API client transport error. A Tautulli or SABnzbd URL holds credentials, which could reach the logs and the status conditions (#1031).
 - Keep the request error message from Sonarr, Radarr, Lidarr, Prowlarr, and Seerr calls, without the URL (#1008).

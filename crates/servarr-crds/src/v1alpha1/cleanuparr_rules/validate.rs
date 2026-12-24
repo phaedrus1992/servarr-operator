@@ -170,12 +170,12 @@ impl CleanuparrDownloadCleaner {
             }
             for dir in &unlinked.ignored_root_dirs {
                 if !dir.starts_with('/')
-                    || dir.split('/').any(|p| p == "..")
+                    || dir.split('/').any(|p| matches!(p, "." | ".."))
                     || dir.len() > 4096
                     || has_control(dir)
                 {
                     errors.push(format!(
-                        "{at}.ignoredRootDirs '{dir}': the path must be absolute and hold no '..'"
+                        "{at}.ignoredRootDirs '{dir}': the path must be absolute and hold no '.' or '..'"
                     ));
                 }
             }

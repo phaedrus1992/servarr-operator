@@ -81,3 +81,24 @@ async fn a_duplicate_client_name_is_reported_when_the_scans_are_off() {
         failure.message
     );
 }
+
+#[tokio::test]
+async fn a_disabled_download_cleaner_ignores_a_duplicate_client_name() {
+    let server = MockServer::start().await;
+    let mut fake = Fake::new();
+    fake.clients = json!({"clients": [
+        {"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true},
+        {"id": "abc", "name": "transmission", "typeName": "Transmission", "enabled": true}
+    ]});
+    fake.mount(&server).await;
+    mount_cluster(&server, json!([]), &[]).await;
+    let mut cfg: CleanuparrConfig = serde_json::from_value(json!({"downloadCleaner": {
+        "seedingRules": [{"transmissionRef": "transmission", "name": "r", "categories": ["tv"]}]
+    }}))
+    .expect("config");
+    cfg.download_cleaner_enabled = false;
+
+    let result = run_case(&server, &cfg).await;
+
+    assert!(result.is_ok(), "{:?}", result.map_err(|f| f.message));
+}
