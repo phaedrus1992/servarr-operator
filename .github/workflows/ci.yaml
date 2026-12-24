@@ -238,6 +238,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install rustc-dev components
+        # cargo-hawk hooks compiler internals (rustc_interface, rustc_lexer, ...),
+        # which the default toolchain profile doesn't ship.
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools-preview
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -247,11 +252,6 @@ jobs:
           # Without this line the job caches the registry only, and recompiles the whole
           # dependency graph on every run. (#728)
           workspaces: . -> target/hawk
-
-      - name: Install rustc-dev components
-        # cargo-hawk hooks compiler internals (rustc_interface, rustc_lexer, ...),
-        # which the default toolchain profile doesn't ship.
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools-preview
 
       - name: Install cargo-hawk
         # cargo-hawk hooks unstable rustc internals, so its version and RUSTUP_TOOLCHAIN
