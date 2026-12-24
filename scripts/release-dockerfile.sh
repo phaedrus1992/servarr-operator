@@ -6,7 +6,11 @@
 # Dockerfile, which the smoke test builds, so that both images stay the same (#1081).
 set -euo pipefail
 
-source_file="${1:-Dockerfile}"
+source_file="${1:-$(dirname "${BASH_SOURCE[0]}")/../Dockerfile}"
+if [[ ! -r "$source_file" ]]; then
+  printf 'Cannot read %s: give the path of a readable Dockerfile.\n' "$source_file" >&2
+  exit 1
+fi
 
 # Print the only line of the source file that matches the pattern.
 only_line() {
