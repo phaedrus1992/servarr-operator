@@ -39,8 +39,12 @@ use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
 mod bootstrap;
+mod cookies;
 mod edit_form;
+mod read_back;
 mod search_modes;
+
+use cookies::extract_cookie_value;
 
 pub use bootstrap::{
     HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
@@ -129,22 +133,6 @@ pub struct RegisteredInstance {
     pub modes: SearchModeFlags,
 }
 
-/// Extract a cookie's plain value from a list of raw `Set-Cookie` header
-/// values, e.g. `"houndarr_csrf=abc123; Path=/; SameSite=Lax"` -> `"abc123"`.
-fn extract_cookie_value(set_cookie_headers: &[&str], name: &str) -> Option<String> {
-    set_cookie_headers.iter().find_map(|h| {
-        let (n, rest) = h.split_once('=')?;
-        if n.trim() == name {
-            // A clearing `Set-Cookie` has an empty value, which is no session.
-            let value = rest.split(';').next().unwrap_or("");
-            // Python servers send an empty value as two quote characters.
-            (!value.trim_matches('"').is_empty()).then(|| value.to_string())
-        } else {
-            None
-        }
-    })
-}
-
 impl HoundarrClient {
     /// Log in and establish a session with Houndarr.
     ///
@@ -229,34 +217,6 @@ impl HoundarrClient {
     pub fn with_search_modes(mut self, search_modes: HoundarrSearchModes) -> Self {
         self.search_modes = search_modes;
         self
-    }
-
-    /// Read the new instance back, so a success status is not the only proof.
-    async fn confirm_registered(&self, kind: &str, name: &str) -> Result<(), ApiError> {
-        // The create form is already sent, so a failed read proves nothing about it (#1017).
-        let names = self
-            .list_registered(kind)
-            .await
-            .map_err(|e| {
-                let detail = e.log_summary();
-                tracing::warn!(kind, name, error = %detail, "cannot read the new Houndarr instance back");
-                ApiError::Transport {
-                    kind: "the registration read-back failed",
-                    detail,
-                }
-            })?;
-        if names.iter().any(|n| n == name) {
-            Ok(())
-        } else {
-            tracing::warn!(
-                kind,
-                name,
-                "Houndarr accepted the form but created no instance"
-            );
-            Err(ApiError::Rejected(
-                "Houndarr accepted the form but did not create the instance",
-            ))
-        }
     }
 
     fn create_form(
@@ -436,42 +396,6 @@ impl HoundarrClient {
 
         self.confirm_instance_modes(instance_id, desired).await
     }
-
-    /// Read the instance back and check that the three modes took effect.
-    async fn confirm_instance_modes(
-        &self,
-        instance_id: i64,
-        desired: SearchModeFlags,
-    ) -> Result<(), ApiError> {
-        let instance = self
-            .status_instances()
-            .await?
-            .into_iter()
-            .find(|i| i.id == instance_id)
-            .ok_or_else(|| ApiError::OperationFailed {
-                message: format!(
-                    "Houndarr accepted the update but instance {instance_id} is gone from /api/status"
-                ),
-            })?;
-        let actual = SearchModeFlags {
-            missing: instance.missing_enabled,
-            cutoff: instance.cutoff_enabled,
-            upgrade: instance.upgrade_enabled,
-        };
-        if actual == desired {
-            Ok(())
-        } else {
-            tracing::warn!(
-                instance_id,
-                "Houndarr accepted the update but the search modes did not change"
-            );
-            Err(ApiError::OperationFailed {
-                message: format!(
-                    "Houndarr accepted the update but instance {instance_id} still reports different search modes"
-                ),
-            })
-        }
-    }
 }
 
 /// A redirect to `/login` means the session expired or the CSRF token rotated.
@@ -592,7 +516,7 @@ mod tests {
     }
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    async fn mount_successful_login(server: &MockServer) {
+    pub(super) async fn mount_successful_login(server: &MockServer) {
         Mock::given(method("POST"))
             .and(path("/login"))
             .respond_with(
@@ -1045,7 +969,7 @@ mod tests {
     }
 
     /// The edit-form HTML the mock serves for `GET /settings/instances/{id}/edit`.
-    fn edit_form_html(id: i64, missing: bool, cutoff: bool, upgrade: bool) -> String {
+    pub(super) fn edit_form_html(id: i64, missing: bool, cutoff: bool, upgrade: bool) -> String {
         let checkbox = |name: &str, checked: bool| {
             if checked {
                 format!(r#"<input type="checkbox" name="{name}" value="on" checked />"#)
@@ -1073,7 +997,12 @@ mod tests {
     }
 
     /// The `/api/status` body for one instance with the three mode booleans.
-    fn status_body(id: i64, missing: bool, cutoff: bool, upgrade: bool) -> serde_json::Value {
+    pub(super) fn status_body(
+        id: i64,
+        missing: bool,
+        cutoff: bool,
+        upgrade: bool,
+    ) -> serde_json::Value {
         serde_json::json!({
             "instances": [{
                 "id": id,
@@ -1398,3 +1327,7 @@ mod tests {
 #[cfg(test)]
 #[path = "houndarr/location_and_cookie_tests.rs"]
 mod location_and_cookie_tests;
+
+#[cfg(test)]
+#[path = "houndarr/read_back_tests.rs"]
+mod read_back_tests;

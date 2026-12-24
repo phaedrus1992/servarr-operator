@@ -45,8 +45,7 @@ impl Section {
 ///
 /// `ServiceUnavailable` is last: it is the operator failing to resolve the app's
 /// own storage, so a more specific reason from a section wins when both appear.
-/// It must still be listed, or a lone `ServiceUnavailable` failure gets the
-/// `ReadFailed` fallback as its reason.
+/// An unlisted reason ranks after each listed reason.
 const REASON_ORDER: [&str; 7] = [
     "ApplyFailed",
     "ConfigurationRequired",
