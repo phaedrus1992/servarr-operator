@@ -8,6 +8,8 @@ RUN apk upgrade --no-cache && apk add --no-cache rsync=3.5.2-r1 rrsync=3.5.2-r1
 COPY --chmod=0755 entry.sh /file-server-entry.sh
 # The pod mounts each key file read-only. The base script then ends with no message,
 # because its `[ -w ] && chmod` is false under `set -e`.
+# The single quotes keep ${f} as text of the base script.
+# hadolint ignore=SC2016
 RUN old='[ -w "${f}" ] && chmod 644 "${f}"' \
  && grep -qF "$old" /entry.sh \
  && sed -i 's/\[ -w "${f}" \] \&\& chmod 644 "${f}"/if [ -w "${f}" ]; then chmod 644 "${f}"; fi/' /entry.sh \
