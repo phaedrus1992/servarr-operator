@@ -1,6 +1,6 @@
-# Scheduled vulnerability scan of the published operator image (#955).
-# The PR-time twin lives in ci.yaml (image-scan job) and watches the image a
-# pull request would build; this one watches what actually shipped.
+# Scheduled vulnerability scan of the published images (#955).
+# The PR-time twins live in ci.yaml (image-scan job) and file-server-image.yaml.
+# This one watches what actually shipped.
 name: Image Scan
 
 on:
@@ -14,13 +14,22 @@ permissions:
   # Read-only: the scan pulls the public image and reports. It changes nothing.
   contents: read
 
-env:
-  IMAGE_NAME: ghcr.io/phaedrus1992/servarr-operator
-
 jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The operator image is distroless with a static binary, so any
+          # finding means the base regressed or a dependency ships a CVE.
+          - image: ghcr.io/phaedrus1992/servarr-operator:latest
+            ignore-unfixed: 'false'
+          # The file server holds a distribution, so only a finding with a fix
+          # is something this project can act on.
+          - image: ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
+            ignore-unfixed: 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,12 +40,9 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: ${{ env.IMAGE_NAME }}:latest
+          image-ref: ${{ matrix.image }}
           version: 'v0.77.0'
-          # Fail the run on any HIGH or CRITICAL, fixed or not. The image is
-          # distroless with a static binary, so a finding here means the pinned
-          # base regressed or a dependency change shipped a serious CVE. The
-          # full finding list is in the step log.
+          # The full finding list is in the step log.
           severity: HIGH,CRITICAL
-          ignore-unfixed: 'false'
+          ignore-unfixed: ${{ matrix.ignore-unfixed }}
           exit-code: '1'

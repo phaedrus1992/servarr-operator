@@ -180,7 +180,7 @@ jobs:
           curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64" -o "$RUNNER_TEMP/hadolint"
           echo "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244  $RUNNER_TEMP/hadolint" | sha256sum --check
           chmod +x "$RUNNER_TEMP/hadolint"
-          "$RUNNER_TEMP/hadolint" --ignore DL3008 Dockerfile
+          "$RUNNER_TEMP/hadolint" --ignore DL3008 Dockerfile images/file-server/Dockerfile
 
   # Builds the shipping image from the PR's code and scans it, so a dependency
   # change that introduces a fixable HIGH/CRITICAL CVE fails the PR (#955).
