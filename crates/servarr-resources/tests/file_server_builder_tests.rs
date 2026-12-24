@@ -340,3 +340,12 @@ fn the_sftp_route_names_the_sftp_port_when_the_service_has_one_port() {
         .collect();
     assert_eq!(ports, [3000, 2223]);
 }
+
+#[test]
+fn a_file_server_with_no_app_config_lets_no_user_in() {
+    let mut app = app(vec![], vec![]);
+    app.spec.app_config = None;
+    let config = file_server::build_config(&app).expect("sshd settings");
+    let data = config.data.expect("data");
+    assert!(data["10-servarr-files.conf"].contains("DenyUsers *"));
+}

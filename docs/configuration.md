@@ -805,6 +805,9 @@ One folder of a user cannot hold another folder of that user.
 Each listed folder is mounted read-only for that user.
 A user cannot open a shell or forward a port, and the pod can open no connection.
 A folder path that does not exist on the volume is created there, empty, so check the spelling.
+When the volume refuses that write, such as a read-only NFS export, the pod does not start.
+The status condition `FileUsersSkipped` names each user or folder that got nothing.
+`networkPolicy: false` removes the limit on the connections of the pod.
 The `NetworkPolicy` has an effect only when the network plugin enforces it.
 
 

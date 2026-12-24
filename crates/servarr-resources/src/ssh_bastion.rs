@@ -3,7 +3,12 @@
 
 use std::borrow::Cow;
 
-use servarr_crds::{AppConfig, ServarrApp, SshMode, SshUser};
+use servarr_crds::{AppConfig, ServarrApp, SshMode, SshUser, is_valid_ssh_username};
+
+/// The name goes into a shell script of an init container, and the webhook can be off.
+fn gets_account(user: &SshUser) -> bool {
+    user.mode == SshMode::Shell && is_valid_ssh_username(&user.name)
+}
 
 /// The users that get an account, and the names of the users that do not.
 ///
@@ -11,7 +16,7 @@ use servarr_crds::{AppConfig, ServarrApp, SshMode, SshUser};
 /// is more access than each of these gave, so such a user gets nothing.
 pub fn shell_users(users: &[SshUser]) -> (Vec<&SshUser>, Vec<&str>) {
     let (kept, skipped): (Vec<&SshUser>, Vec<&SshUser>) =
-        users.iter().partition(|user| user.mode == SshMode::Shell);
+        users.iter().partition(|user| gets_account(user));
     (
         kept,
         skipped.iter().map(|user| user.name.as_str()).collect(),
@@ -29,7 +34,7 @@ pub(crate) fn jump_host_view(app: &ServarrApp) -> Cow<'_, ServarrApp> {
     }
     let mut view = app.clone();
     if let Some(AppConfig::SshBastion(ref mut config)) = view.spec.app_config {
-        config.users.retain(|user| user.mode == SshMode::Shell);
+        config.users.retain(gets_account);
     }
     Cow::Owned(view)
 }

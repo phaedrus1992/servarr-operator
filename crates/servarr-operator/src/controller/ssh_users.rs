@@ -1,27 +1,36 @@
-//! Tell the owner of an SSH bastion which users got no account.
+//! Tell the owner of an SSH bastion or a FileServer which users got nothing.
 
 use servarr_api::TenantSafeMessage;
-use servarr_crds::{AppConfig, Condition, ServarrApp};
+use servarr_crds::{AppConfig, Condition, ServarrApp, condition_types};
 
-const SSH_USERS_SKIPPED: &str = "SshUsersSkipped";
-
-/// A `True` condition that names each user with a mode other than `shell`.
+/// A `True` condition that names each user, or folder of a user, that the builders left out.
 pub(super) fn skipped_condition(app: &ServarrApp, now: &str) -> Option<Condition> {
-    let Some(AppConfig::SshBastion(ref config)) = app.spec.app_config else {
-        return None;
+    let (kind, reason, names, advice) = match app.spec.app_config {
+        Some(AppConfig::SshBastion(ref config)) => {
+            let (_, skipped) = servarr_resources::ssh_bastion::shell_users(&config.users);
+            (
+                condition_types::SSH_USERS_SKIPPED,
+                "UnsupportedUser",
+                skipped.join(", "),
+                "The SSH bastion takes only shell users with a valid name. Move a sync user to \
+                 a FileServer.",
+            )
+        }
+        Some(AppConfig::FileServer(_)) => (
+            condition_types::FILE_USERS_SKIPPED,
+            "InvalidUserOrFolder",
+            servarr_resources::file_server::skipped(app).join(", "),
+            "Check the name, uid, gid, and folders of each.",
+        ),
+        _ => return None,
     };
-    let (_, skipped) = servarr_resources::ssh_bastion::shell_users(&config.users);
-    if skipped.is_empty() {
+    if names.is_empty() {
         return None;
     }
-    let message = format!(
-        "No account for: {}. The SSH bastion takes only shell users. Move each of these \
-         users to a FileServer.",
-        skipped.join(", ")
-    );
+    let message = format!("Nothing for: {names}. {advice}");
     Some(Condition::ok(
-        SSH_USERS_SKIPPED,
-        "UnsupportedMode",
+        kind,
+        reason,
         TenantSafeMessage::new(message),
         now,
     ))
@@ -52,12 +61,28 @@ mod tests {
         let condition = skipped_condition(&app, "2026-01-01T00:00:00Z").expect("condition");
         let text = serde_json::to_string(&condition).expect("json");
         assert!(text.contains("SshUsersSkipped"), "{text}");
-        assert!(text.contains("No account for: alice, bob."), "{text}");
+        assert!(text.contains("Nothing for: alice, bob."), "{text}");
 
         app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
             users: vec![user("admin", SshMode::Shell)],
             ..Default::default()
         }));
         assert!(skipped_condition(&app, "2026-01-01T00:00:00Z").is_none());
+    }
+
+    #[test]
+    fn status_names_each_skipped_file_user_and_folder() {
+        let mut app = ServarrApp::new("files", Default::default());
+        app.spec.app_config = Some(AppConfig::FileServer(
+            serde_json::from_value(serde_json::json!({ "users": [
+                { "name": "alice", "uid": 1000, "gid": 1000, "folders": ["films"] },
+                { "name": "bob", "uid": 33, "gid": 33 },
+            ]}))
+            .expect("config"),
+        ));
+        let condition = skipped_condition(&app, "2026-01-01T00:00:00Z").expect("condition");
+        let text = serde_json::to_string(&condition).expect("json");
+        assert!(text.contains("FileUsersSkipped"), "{text}");
+        assert!(text.contains("Nothing for: alice:films, bob."), "{text}");
     }
 }

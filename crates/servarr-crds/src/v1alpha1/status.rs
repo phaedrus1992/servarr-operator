@@ -74,6 +74,10 @@ pub mod condition_types {
     pub const CONFIG_STORAGE_READY: &str = "ConfigStorageReady";
     pub const PROGRESSING: &str = "Progressing";
     pub const DEGRADED: &str = "Degraded";
+    /// True = the SSH bastion gave no account to a listed user.
+    pub const SSH_USERS_SKIPPED: &str = "SshUsersSkipped";
+    /// True = the FileServer left out a listed user or folder.
+    pub const FILE_USERS_SKIPPED: &str = "FileUsersSkipped";
     pub const APP_HEALTHY: &str = "AppHealthy";
     /// True when the operator read the whole download queue of the app (#835).
     pub const QUEUE_OBSERVED: &str = "QueueObserved";

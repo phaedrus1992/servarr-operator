@@ -307,3 +307,14 @@ fn test_deployment_ssh_bastion_init_containers() {
         "args should have a port value after -p"
     );
 }
+
+#[test]
+fn a_shell_user_with_an_unsafe_name_gets_no_account() {
+    let user = servarr_crds::SshUser {
+        name: "a;id".into(),
+        ..Default::default()
+    };
+    let (kept, skipped) = servarr_resources::ssh_bastion::shell_users(std::slice::from_ref(&user));
+    assert!(kept.is_empty());
+    assert_eq!(skipped, ["a;id"]);
+}

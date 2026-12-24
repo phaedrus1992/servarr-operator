@@ -9,8 +9,8 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use servarr_crds::{
-    AppConfig, FILE_SERVER_SFTP_PORT, FileUser, HOST_KEYS_VOLUME, PersistenceSpec, ServarrApp,
-    folder_segments,
+    AppConfig, AppType, FILE_SERVER_SFTP_PORT, FileUser, HOST_KEYS_VOLUME, PersistenceSpec,
+    ServarrApp, folder_segments,
 };
 
 use crate::common;
@@ -30,6 +30,28 @@ fn users(app: &ServarrApp) -> Vec<&FileUser> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The users and folders that get nothing, each as `name` or `name:folder`.
+pub fn skipped(app: &ServarrApp) -> Vec<String> {
+    let Some(AppConfig::FileServer(ref config)) = app.spec.app_config else {
+        return Vec::new();
+    };
+    let persistence = app.spec.persistence.clone().unwrap_or_default();
+    let library = library(&persistence);
+    let mut skipped = Vec::new();
+    for user in &config.users {
+        if !user.is_buildable() {
+            skipped.push(user.name.clone());
+            continue;
+        }
+        let refused = user
+            .folders
+            .iter()
+            .filter(|folder| folder_mount(user, folder, &library).is_none());
+        skipped.extend(refused.map(|folder| format!("{}:{folder}", user.name)));
+    }
+    skipped
 }
 
 /// The `rsync` and SFTP ports. `sshd` matches a user by the port that it listens on.
@@ -72,7 +94,7 @@ fn sshd_conf(users: &[&FileUser], (rsync, sftp): (i32, i32)) -> String {
 
 /// The ConfigMap of the `sshd` settings.
 pub fn build_config(app: &ServarrApp) -> Option<ConfigMap> {
-    if !matches!(app.spec.app_config, Some(AppConfig::FileServer(_))) {
+    if app.spec.app != AppType::FileServer {
         return None;
     }
     let data = BTreeMap::from([(CONF_KEY.to_string(), sshd_conf(&users(app), ports(app)))]);
@@ -113,6 +135,22 @@ fn read_only_mount(volume: &str, path: String, sub_path: Option<String>) -> Volu
     }
 }
 
+/// `None` for a folder that is not a plain path below a library volume.
+fn folder_mount(
+    user: &FileUser,
+    folder: &str,
+    library: &BTreeMap<&str, String>,
+) -> Option<VolumeMount> {
+    let segments = folder_segments(folder)?;
+    let (first, rest) = segments.split_first()?;
+    let rest = rest.join("/");
+    Some(read_only_mount(
+        library.get(first)?,
+        format!("/srv/users/{}/{folder}", user.name),
+        (!rest.is_empty()).then_some(rest),
+    ))
+}
+
 /// One mount for each folder of each user. The list of mounts is the only per-user limit.
 fn folder_mounts(users: &[&FileUser], library: &BTreeMap<&str, String>) -> Vec<VolumeMount> {
     let mut mounts = Vec::new();
@@ -122,23 +160,11 @@ fn folder_mounts(users: &[&FileUser], library: &BTreeMap<&str, String>) -> Vec<V
         } else {
             user.folders.iter().map(String::as_str).collect()
         };
-        for folder in folders {
-            let Some((first, rest)) = folder_segments(folder)
-                .as_deref()
-                .and_then(|s| s.split_first())
-                .map(|(first, rest)| (*first, rest.join("/")))
-            else {
-                continue;
-            };
-            let Some(volume) = library.get(first) else {
-                continue;
-            };
-            mounts.push(read_only_mount(
-                volume,
-                format!("/srv/users/{}/{folder}", user.name),
-                (!rest.is_empty()).then_some(rest),
-            ));
-        }
+        mounts.extend(
+            folders
+                .into_iter()
+                .filter_map(|folder| folder_mount(user, folder, library)),
+        );
     }
     mounts
 }
@@ -188,7 +214,7 @@ fn file_volumes(app: &ServarrApp, users: &[&FileUser]) -> Vec<Volume> {
 /// Turns the generic pod into the file server pod. The library volumes are mounted only
 /// below the folder of each user, never at their own `mountPath`.
 pub(crate) fn customize(app: &ServarrApp, persistence: &PersistenceSpec, pod: &mut PodSpec) {
-    if !matches!(app.spec.app_config, Some(AppConfig::FileServer(_))) {
+    if app.spec.app != AppType::FileServer {
         return;
     }
     let users = users(app);
