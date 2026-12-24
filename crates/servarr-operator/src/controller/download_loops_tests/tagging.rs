@@ -321,3 +321,24 @@ async fn tagging_without_loops_makes_no_tag_call() {
     let requests = server.received_requests().await.expect("requests");
     assert!(requests.iter().all(|r| r.url.path() != "/api/v3/tag"));
 }
+
+#[tokio::test]
+async fn tagging_an_app_with_no_parent_item_is_an_error() {
+    let server = MockServer::start().await;
+    let api = servarr_api::ServarrClient::new(&server.uri(), "key", servarr_api::AppKind::Sonarr)
+        .expect("client");
+
+    let error =
+        crate::controller::download_loops::tagging::tag_looping_items(&api, AppType::Prowlarr, &[])
+            .await
+            .expect_err("Prowlarr has no parent item");
+
+    assert!(error.contains("prowlarr"), "{error}");
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
+}
