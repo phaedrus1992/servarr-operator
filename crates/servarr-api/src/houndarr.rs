@@ -237,9 +237,13 @@ impl HoundarrClient {
         let names = self
             .list_registered(kind)
             .await
-            .map_err(|e| ApiError::Transport {
-                kind: "the registration read-back failed",
-                detail: e.log_summary(),
+            .map_err(|e| {
+                let detail = e.log_summary();
+                tracing::warn!(kind, name, error = %detail, "cannot read the new Houndarr instance back");
+                ApiError::Transport {
+                    kind: "the registration read-back failed",
+                    detail,
+                }
             })?;
         if names.iter().any(|n| n == name) {
             Ok(())
@@ -295,6 +299,7 @@ impl HoundarrClient {
             .send()
             .await
             .map_err(ApiError::from)?;
+        refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -358,6 +363,7 @@ impl HoundarrClient {
             .send()
             .await
             .map_err(ApiError::from)?;
+        refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -383,10 +389,10 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Rejected`] when the session expired,
-    /// [`ApiError::OperationFailed`] when the readback disagrees, and [`ApiError::UnexpectedPage`] when the page is
-    /// not the expected edit form. See
-    /// [`ApiError`] for other failure modes.
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
+    /// [`ApiError::OperationFailed`] when the readback disagrees, and
+    /// [`ApiError::UnexpectedPage`] when the page is not the expected edit form.
+    /// See [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(
         &self,
         instance_id: i64,
@@ -414,22 +420,9 @@ impl HoundarrClient {
             .await
             .map_err(ApiError::from)?;
 
+        refuse_login_redirect(&resp)?;
         let status = resp.status();
-        if status.is_redirection() {
-            // A redirect back to /login means the session expired or the CSRF
-            // token rotated mid-sync. The client never follows the redirect,
-            // so this must not pass as a success.
-            let redirects_to_login = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location_is_path(location, "/login"));
-            if redirects_to_login {
-                return Err(ApiError::Rejected(
-                    "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
-                ));
-            }
-        } else if !status.is_success() {
+        if !status.is_redirection() && !status.is_success() {
             let status = status.as_u16();
             let body = resp.bounded_text().await.unwrap_or_else(|e| {
                 tracing::debug!(error = %e, "failed to read Houndarr error response body");
@@ -478,6 +471,23 @@ impl HoundarrClient {
     }
 }
 
+/// A redirect to `/login` means the session expired or the CSRF token rotated.
+/// The client follows no redirect, so each request checks for one.
+fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
+    let redirects_to_login = resp.status().is_redirection()
+        && resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|location| location_is_path(location, "/login"));
+    if redirects_to_login {
+        return Err(ApiError::Rejected(
+            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+        ));
+    }
+    Ok(())
+}
+
 impl CrossAppSync for HoundarrClient {
     /// # Errors
     ///
@@ -522,25 +532,10 @@ impl CrossAppSync for HoundarrClient {
             .await
             .map_err(ApiError::from)?;
 
+        // A login redirect is not the documented "303 = created" answer.
+        refuse_login_redirect(&resp)?;
         let status = resp.status();
-        if status.is_redirection() {
-            // A redirect back to /login means the session expired or the CSRF token
-            // rotated mid-sync -- that must not be conflated with the documented
-            // "303 = created" success case, since the client built with
-            // redirect::Policy::none() never follows it to find out otherwise.
-            let redirects_to_login = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|location| location_is_path(location, "/login"));
-            if redirects_to_login {
-                return Err(ApiError::Rejected(
-                    "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
-                ));
-            }
-            return self.confirm_registered(kind, &instance.name).await;
-        }
-        if status.is_success() {
+        if status.is_redirection() || status.is_success() {
             self.confirm_registered(kind, &instance.name).await
         } else {
             let status = status.as_u16();
@@ -971,7 +966,35 @@ mod tests {
 
         let err = client.register("sonarr", &instance).await.unwrap_err();
 
-        assert!(matches!(err, ApiError::Transport { .. }), "{err:?}");
+        assert!(
+            matches!(
+                err,
+                ApiError::Transport {
+                    kind: "the registration read-back failed",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_redirect_on_a_status_read_is_a_rejection() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/login"))
+            .mount(&server)
+            .await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+
+        let status = client.list_instances("sonarr").await.unwrap_err();
+        let form = client.get_instance_form(1).await.unwrap_err();
+
+        assert!(matches!(status, ApiError::Rejected(_)), "{status:?}");
+        assert!(matches!(form, ApiError::Rejected(_)), "{form:?}");
     }
 
     #[tokio::test]

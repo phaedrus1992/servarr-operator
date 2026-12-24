@@ -140,21 +140,18 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
 
     fn retry_outlook(&self) -> RetryOutlook {
         match self {
+            // A client that follows no redirect returns the 3xx itself.
             // Any 4xx from the downstream *arr app (except 429, genuinely retry-friendly rate
             // limiting) means the request was rejected -- an identical retry gets an identical
             // rejection, whether that's 401/403 (bad apiKeySecret) or 400/422 (malformed
             // request). An API key the client itself already rejected as malformed, or a
             // malformed base URL, are the same static-config-problem class one layer earlier.
-            Self::ApiResponse { status, .. } if (400..500).contains(status) && *status != 429 => {
+            Self::ApiResponse { status, .. } if (300..500).contains(status) && *status != 429 => {
                 RetryOutlook::NeedsManualFix
             }
             Self::InvalidApiKey | Self::InvalidUrl(_) => RetryOutlook::NeedsManualFix,
             // A refused redirect fails the same way on every retry (#1039).
             error if error.is_redirect_refused() => RetryOutlook::NeedsManualFix,
-            // A client that follows no redirect returns the 3xx itself.
-            Self::ApiResponse { status, .. } if (300..400).contains(status) => {
-                RetryOutlook::NeedsManualFix
-            }
             // `Request` and `Transport` (DNS, connect, timeout, decode) and `OperationFailed` (the
             // downstream app rejected the operation with a free-text message we can't reliably
             // classify further) are left as may-self-resolve, matching the prior undifferentiated

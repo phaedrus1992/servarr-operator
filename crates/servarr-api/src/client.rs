@@ -30,11 +30,12 @@ pub enum ApiError {
     #[error("{0}")]
     UnexpectedPage(String),
 
-    /// The server answered and did not do the write. The text is written by this crate, so it
-    /// is safe to log.
+    /// The server answered and refused the request or did not do the write. This crate
+    /// writes the text, so it is safe to log.
     #[error("{0}")]
     Rejected(&'static str),
-    /// The request got no usable answer, so there is no HTTP status.
+    /// The request got no usable answer, or the read-back of a sent write failed. There is
+    /// no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
 }

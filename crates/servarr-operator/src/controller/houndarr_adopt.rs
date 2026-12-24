@@ -221,6 +221,7 @@ impl SyncContext<'_> {
             api_key: app.api_key.clone(),
         };
         // Saved before the create call, so a lost read-back or write is recovered.
+        // A retry after a refusal stays marked until the create call returns (#1055).
         self.map.pending.insert(app.uid.clone());
         if let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));

@@ -911,7 +911,7 @@ async fn saved_maps_after_a_register_answer(status: u16) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_rejected_registration_clears_the_pending_marker() {
+async fn a_rejected_registration_records_the_refusal() {
     // 200 with no instance is how Houndarr rejects a form.
     for status in [400, 422, 200] {
         let saved = saved_maps_after_a_register_answer(status).await;
@@ -960,12 +960,45 @@ async fn a_repeated_refusal_does_not_change_the_map() {
         .await
         .expect_err("the registration fails");
 
-    for body in saved_maps(&server).await {
-        assert!(
-            body.contains("pending") && body.contains("refused"),
-            "{body}"
-        );
-    }
+    // The one write is the one before the create call.
+    let saved = saved_maps(&server).await;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(saved[0].contains("refused"), "{saved:?}");
+}
+
+#[tokio::test]
+async fn an_accepted_retry_clears_the_refusal_before_the_read_back() {
+    let server = MockServer::start().await;
+    mount_refused_map(&server).await;
+    // The read before the create succeeds, and each later read fails.
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "instances": [] })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/settings/instances"))
+        .respond_with(ResponseTemplate::new(303).insert_header("Location", "/settings"))
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect_err("the read-back fails");
+
+    let saved = saved_maps(&server).await;
+    let last = saved.last().expect("a write");
+    assert!(last.contains("uid-sonarr-1"), "{saved:?}");
+    assert!(!last.contains("refused"), "{saved:?}");
 }
 
 #[tokio::test]
