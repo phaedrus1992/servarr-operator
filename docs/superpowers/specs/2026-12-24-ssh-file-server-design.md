@@ -1,6 +1,6 @@
 # Design: a read-only file server and a separate SSH jump host
 
-Status: approved in discussion, not yet implemented.
+Status: approved on 2026-12-24, not yet implemented.
 Target release: 2.0.0.
 Related: #1060.
 
