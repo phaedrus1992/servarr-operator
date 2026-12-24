@@ -2978,7 +2978,7 @@ fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
 }
 
 // ---------------------------------------------------------------------------
-// SSH Bastion advanced env vars (tcp_forwarding, gateway_ports, disable_sftp, motd)
+// SSH Bastion advanced env vars (gateway_ports, motd)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -3806,22 +3806,16 @@ const ALL_APP_TYPES: [AppType; 18] = [
 ];
 
 /// The exact per-user mount paths `build_volume_mounts` injects for `app`'s
-/// SSH bastion users (`/home/<user>/.ssh` for shell mode,
-/// `/usr/local/bin/restricted-rsync-<user>` for restricted-rsync mode).
+/// SSH bastion users (`/home/<user>/.ssh`).
 /// Derived from the app spec itself, not a path-substring heuristic, so a
-/// future fixed mount that happens to contain "/home/" or "restricted-rsync-"
+/// future fixed mount that happens to contain "/home/"
 /// can't be mistaken for one of these and silently excluded from the guard.
 fn per_user_mount_paths(app: &ServarrApp) -> std::collections::HashSet<String> {
     match &app.spec.app_config {
         Some(AppConfig::SshBastion(sc)) => sc
             .users
             .iter()
-            .flat_map(|u| {
-                [
-                    format!("/home/{}/.ssh", u.name),
-                    format!("/usr/local/bin/restricted-rsync-{}", u.name),
-                ]
-            })
+            .map(|u| format!("/home/{}/.ssh", u.name))
             .collect(),
         _ => std::collections::HashSet::new(),
     }
