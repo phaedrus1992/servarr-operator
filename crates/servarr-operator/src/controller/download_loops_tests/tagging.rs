@@ -328,12 +328,18 @@ async fn tagging_an_app_with_no_parent_item_is_an_error() {
     let api = servarr_api::ServarrClient::new(&server.uri(), "key", servarr_api::AppKind::Sonarr)
         .expect("client");
 
-    let error =
-        crate::controller::download_loops::tagging::tag_looping_items(&api, AppType::Prowlarr, &[])
-            .await
-            .expect_err("Prowlarr has no parent item");
+    let with_items = [AppType::Sonarr, AppType::Radarr, AppType::Lidarr];
+    for app_type in AppType::ALL.iter().filter(|a| !with_items.contains(a)) {
+        let error = crate::controller::download_loops::tagging::tag_looping_items(
+            &api,
+            app_type.clone(),
+            &[],
+        )
+        .await
+        .expect_err("no parent item");
+        assert!(error.contains("has no item to tag"), "{app_type}: {error}");
+    }
 
-    assert!(error.contains("prowlarr"), "{error}");
     assert!(
         server
             .received_requests()

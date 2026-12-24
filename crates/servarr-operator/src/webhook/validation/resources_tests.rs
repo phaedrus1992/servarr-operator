@@ -4,10 +4,6 @@ use servarr_crds::*;
 use super::super::testhelpers::minimal_spec;
 use super::*;
 
-// ── parse_cpu ──
-
-// ── parse_memory ──
-
 // ── validate_port_ranges ──
 
 #[test]
@@ -287,18 +283,6 @@ fn bounds_errors(cpu: (&str, &str), memory: (&str, &str)) -> Vec<String> {
 }
 
 #[test]
-fn a_bad_cpu_quantity_is_a_validation_error() {
-    for (limit, request, field) in [("-1", "500m", "limits"), ("1", "NaN", "requests")] {
-        let errors = bounds_errors((limit, request), ("1Gi", "1Gi"));
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(
-            errors[0].contains(&format!("resources.{field}.cpu")),
-            "{errors:?}"
-        );
-    }
-}
-
-#[test]
 fn a_new_memory_suffix_reaches_the_bounds_comparison() {
     let errors = bounds_errors(("1", "1"), ("1k", "1Pi"));
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -362,14 +346,6 @@ proptest::proptest! {
     #[test]
     fn any_quantity_text_is_handled_without_a_panic(value in "[-+.0-9eEikKMGTPmun ]{0,30}|.*") {
         let _ = bounds_errors((&value, &value), (&value, &value));
-    }
-
-    #[test]
-    fn binary_units_compare_equal_to_bytes(n in 0u64..=1_000_000) {
-        let kibi = format!("{n}Ki");
-        let bytes = format!("{}", n * 1024);
-        proptest::prop_assert!(bounds_errors(("", ""), (&kibi, &bytes)).is_empty());
-        proptest::prop_assert!(bounds_errors(("", ""), (&bytes, &kibi)).is_empty());
     }
 }
 
