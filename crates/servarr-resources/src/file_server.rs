@@ -26,7 +26,7 @@ const RSYNC_PORT: i32 = 2222;
 fn users(app: &ServarrApp) -> Vec<&FileUser> {
     match app.spec.app_config {
         Some(AppConfig::FileServer(ref config)) => {
-            config.users.iter().filter(|u| u.is_buildable()).collect()
+            config.users.iter().filter(|u| u.can_log_in()).collect()
         }
         _ => Vec::new(),
     }
@@ -41,9 +41,8 @@ pub fn skipped(app: &ServarrApp) -> Vec<String> {
     let library = library(&persistence);
     let mut skipped = Vec::new();
     for user in &config.users {
-        // With no key a user cannot log in. With no library, `allFolders` gives nothing.
-        let empty = user.all_folders && library.is_empty();
-        if !user.is_buildable() || user.public_keys.is_empty() || empty {
+        // With no library, `allFolders` gives nothing.
+        if !user.can_log_in() || (user.all_folders && library.is_empty()) {
             skipped.push(user.name.clone());
             continue;
         }
@@ -58,7 +57,9 @@ pub fn skipped(app: &ServarrApp) -> Vec<String> {
 
 /// The `rsync` and SFTP ports. `sshd` matches a user by the port that it listens on.
 pub(crate) fn ports(app: &ServarrApp) -> (i32, i32) {
-    let defaults = AppDefaults::try_for_app(&AppType::FileServer).ok();
+    let defaults = AppDefaults::try_for_app(&AppType::FileServer)
+        .inspect_err(|e| common::log_app_defaults_error(app, e))
+        .ok();
     let service = app
         .spec
         .service

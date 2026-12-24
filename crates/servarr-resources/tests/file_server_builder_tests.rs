@@ -378,3 +378,14 @@ proptest::proptest! {
         proptest::prop_assert!(conf.lines().any(|l| l == allowed), "{}", conf);
     }
 }
+
+#[test]
+fn a_user_with_no_key_line_gets_no_account() {
+    let mut no_key = user("bob", 1001, &[]);
+    no_key.public_keys = "  \n# old key\n".into();
+    let app = app(vec![user("alice", 1000, &[]), no_key], vec![]);
+    let config = file_server::build_config(&app).expect("sshd settings");
+    let conf = &config.data.expect("data")["10-servarr-files.conf"];
+    assert!(conf.lines().any(|l| l == "AllowUsers alice"), "{conf}");
+    assert_eq!(file_server::skipped(&app), ["bob"]);
+}

@@ -967,8 +967,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
                 type_: EventType::Warning,
                 reason: "StaleRouteNotDeleted",
                 note: TenantSafeMessage::new(format!(
-                    "Cannot delete the TCPRoute {route}. Its port stays open. Delete it by \
-                     hand, or grant the operator get and delete on tcproutes."
+                    "Cannot check or delete the TCPRoute {route}, so its port can stay open. \
+                     If the route exists, delete it by hand. The operator needs get and \
+                     delete on tcproutes."
                 )),
                 action: "DeleteRoute",
             },

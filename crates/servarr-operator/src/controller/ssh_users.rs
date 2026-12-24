@@ -20,7 +20,8 @@ pub(super) fn skipped_condition(app: &ServarrApp, now: &str) -> Option<Condition
             condition_types::FILE_USERS_SKIPPED,
             "InvalidUserOrFolder",
             servarr_resources::file_server::skipped(app).join(", "),
-            "Check the name, uid, gid, publicKeys, and folders of each.",
+            "Check the name, uid, gid, publicKeys, and folders of each. `allFolders` needs a \
+             library volume or NFS mount.",
         ),
         _ => return None,
     };

@@ -329,3 +329,20 @@ fn a_shell_user_with_an_unsafe_shell_gets_no_account() {
     let (kept, _) = servarr_resources::ssh_bastion::shell_users(std::slice::from_ref(&user));
     assert!(kept.is_empty());
 }
+
+proptest::proptest! {
+    /// Each user is kept or named as skipped, and each kept user is a shell user.
+    #[test]
+    fn shell_users_loses_no_user(names in proptest::collection::vec("[a-z;]{1,6}", 0..6)) {
+        let users: Vec<servarr_crds::SshUser> = names
+            .iter()
+            .map(|name| servarr_crds::SshUser {
+                name: name.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let (kept, skipped) = servarr_resources::ssh_bastion::shell_users(&users);
+        proptest::prop_assert_eq!(kept.len() + skipped.len(), users.len());
+        proptest::prop_assert!(kept.iter().all(|u| !u.name.contains(';')));
+    }
+}

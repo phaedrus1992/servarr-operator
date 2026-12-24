@@ -50,6 +50,13 @@ impl FileUser {
         self.has_valid_name() && self.has_valid_uid() && self.gid > 0
     }
 
+    /// Whether the server makes an account for this user. Password login is off, so a
+    /// user with no key line can never log in.
+    pub fn can_log_in(&self) -> bool {
+        let key = |line: &str| !line.trim().is_empty() && !line.trim().starts_with('#');
+        self.is_buildable() && self.public_keys.lines().any(key)
+    }
+
     /// Whether the uid is free for a sync account.
     pub fn has_valid_uid(&self) -> bool {
         self.uid >= MIN_SYNC_UID && self.uid != NOBODY_UID
