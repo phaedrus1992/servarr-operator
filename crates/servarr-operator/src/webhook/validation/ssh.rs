@@ -1,4 +1,4 @@
-use servarr_crds::{AppConfig, ServarrAppSpec, SshMode};
+use servarr_crds::{AppConfig, ServarrAppSpec, SshMode, is_valid_ssh_username};
 use tracing::debug;
 
 pub(super) fn validate_ssh_shell_override(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
@@ -104,18 +104,6 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
             ));
         }
     }
-}
-
-pub(super) fn is_valid_ssh_username(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !matches!(first, 'a'..='z' | '_') {
-        return false;
-    }
-    // All valid chars are ASCII, so byte length == char count.
-    name.len() <= 32 && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-'))
 }
 
 fn is_valid_allowed_path(path: &str) -> bool {

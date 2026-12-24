@@ -4,6 +4,8 @@ mod cleanuparr_downloads;
 mod cleanuparr_rules;
 mod defaults;
 mod download_loops;
+mod file_server;
+mod file_user;
 mod houndarr_search;
 mod legacy_field_aliases;
 mod media_stack;
@@ -23,6 +25,8 @@ pub use cleanuparr_rules::{
 };
 pub use defaults::*;
 pub use download_loops::DownloadLoopDetectionSpec;
+pub use file_server::{FileServerConfig, HOST_KEYS_VOLUME};
+pub use file_user::{FileUser, folder_segments, is_valid_ssh_username};
 pub use houndarr_search::{HoundarrSearchDefaults, HoundarrSonarrSearchMode};
 pub use legacy_field_aliases::*;
 pub use media_stack::*;

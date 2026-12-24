@@ -8,7 +8,7 @@ pub enum AppConfig {
     Sabnzbd(SabnzbdConfig),
     Prowlarr(ProwlarrConfig),
     SshBastion(SshBastionConfig),
-    FileServer(FileServerConfig),
+    FileServer(super::FileServerConfig),
     #[serde(alias = "overseerr")]
     Seerr(Box<SeerrConfig>),
     Lidarr(LidarrConfig),
@@ -134,43 +134,6 @@ fn json_object_schema(_gen: &mut SchemaGenerator) -> Schema {
 
 fn default_settings() -> serde_json::Value {
     serde_json::Value::Object(Default::default())
-}
-
-// --- File server ---
-
-/// The read-only file server. Design: docs/superpowers/specs/2026-12-24-ssh-file-server-design.md
-#[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FileServerConfig {
-    /// Sync users. Each one reads only the folders listed for it.
-    #[serde(default)]
-    pub users: Vec<FileUser>,
-
-    /// Gateway parents of the SFTP route. `gateway.parentRefs` serves the rsync port.
-    #[serde(default)]
-    pub sftp_parent_refs: Vec<super::GatewayParentRef>,
-}
-
-/// A sync user of the file server.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FileUser {
-    /// Username.
-    pub name: String,
-    /// User ID. The user reads the library with this ID.
-    pub uid: i64,
-    /// Group ID.
-    pub gid: i64,
-    /// SSH public keys (one per line).
-    #[serde(default)]
-    pub public_keys: String,
-    /// Library folders that the user can read. Each entry is the name of a volume or
-    /// NFS mount, with an optional path below it, such as `tv/Taskmaster`.
-    #[serde(default)]
-    pub folders: Vec<String>,
-    /// Let the user read every library volume and NFS mount.
-    #[serde(default)]
-    pub all_folders: bool,
 }
 
 // --- SSH Bastion ---

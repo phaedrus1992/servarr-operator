@@ -518,7 +518,6 @@ spec:
                         type: boolean
                     type: object
                   fileServer:
-                    description: 'The read-only file server. Design: docs/superpowers/specs/2026-12-24-ssh-file-server-design.md'
                     properties:
                       sftpParentRefs:
                         default: []

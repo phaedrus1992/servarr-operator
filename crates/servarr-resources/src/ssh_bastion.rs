@@ -67,6 +67,19 @@ pub(crate) fn rsync_mounts(users: &[SshUser]) -> Vec<VolumeMount> {
     mounts
 }
 
+/// The `sshd` command with its ports. The image default is port 22, and `-p` leaves
+/// `sshd_config` as it is.
+pub(crate) fn sshd_args(ports: &[i32]) -> Vec<String> {
+    let mut args: Vec<String> = ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]
+        .map(String::from)
+        .into();
+    for port in ports {
+        args.push("-p".into());
+        args.push(port.to_string());
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

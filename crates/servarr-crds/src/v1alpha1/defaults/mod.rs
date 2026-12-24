@@ -374,6 +374,12 @@ pub fn operator_reserved_mounts(spec: &super::ServarrAppSpec) -> Vec<(&'static s
     {
         reserved.push(("/config/Definitions/Custom", "prowlarr-definitions"));
     }
+    if matches!(spec.app, super::AppType::FileServer) {
+        reserved.push((
+            "/etc/ssh/sshd_config.d/10-servarr-files.conf",
+            "file-server-config",
+        ));
+    }
     if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
         && sc.users.iter().any(|u| !u.public_keys.is_empty())
     {
@@ -427,6 +433,9 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
     }
     if matches!(spec.app, super::AppType::Unpackerr) {
         reserved.push("unpackerr-init-scripts");
+    }
+    if matches!(spec.app, super::AppType::FileServer) {
+        reserved.push("authorized-keys");
     }
     if let Some(super::AppConfig::Sabnzbd(sc)) = &spec.app_config {
         if sc.tar_unpack {

@@ -28,6 +28,7 @@ pub fn config_checksum(app: &ServarrApp) -> Option<String> {
         crate::configmap::build_prowlarr_definitions(app),
         // ponytail: sub_path mounts are not auto-updated by kubelet; restart required
         crate::configmap::build_ssh_bastion_restricted_rsync(app),
+        crate::file_server::build_config(app),
         crate::configmap::build_tar_unpack(app),
     ];
 
@@ -178,20 +179,8 @@ pub fn build(
     // panubo/sshd defaults to port 22 but operators configure port 2222 via
     // the service spec.  Passing -p avoids mutating sshd_config inside the
     // container, which would only take effect in that container's overlay layer.
-    let ssh_bastion_args: Option<Vec<String>> = if matches!(app.spec.app, AppType::SshBastion) {
-        let ssh_port = svc_spec.ports.first().map_or(22, |p| p.port);
-        Some(vec![
-            "/usr/sbin/sshd".into(),
-            "-D".into(),
-            "-e".into(),
-            "-f".into(),
-            "/etc/ssh/sshd_config".into(),
-            "-p".into(),
-            ssh_port.to_string(),
-        ])
-    } else {
-        None
-    };
+    let ssh_bastion_args = matches!(app.spec.app, AppType::SshBastion)
+        .then(|| crate::ssh_bastion::sshd_args(&[svc_spec.ports.first().map_or(22, |p| p.port)]));
 
     let container = Container {
         name: app.spec.app.to_string(),
@@ -223,6 +212,8 @@ pub fn build(
         volumes: Some(volumes),
         ..Default::default()
     };
+
+    crate::file_server::customize(app, &persistence, &mut pod_spec);
 
     if !init_containers.is_empty() {
         pod_spec.init_containers = Some(init_containers);

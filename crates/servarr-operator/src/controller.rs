@@ -568,11 +568,15 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             .map_err(Error::Kube)?;
     }
 
-    // Build and apply SSH bastion restricted-rsync ConfigMap
-    if let Some(cm) = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app) {
+    // The sshd settings of the SSH bastion and the file server, before the Deployment.
+    let sshd_settings = [
+        servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app),
+        servarr_resources::file_server::build_config(&app),
+    ];
+    for cm in sshd_settings.into_iter().flatten() {
         let cm_name = cm.metadata.name.as_deref().unwrap_or(&name);
         let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, cm_name, "SSA: applying SSH bastion restricted-rsync ConfigMap");
+        tracing::debug!(%name, cm_name, "SSA: applying sshd settings ConfigMap");
         cm_api
             .patch(cm_name, &pp, &Patch::Apply(&cm))
             .await

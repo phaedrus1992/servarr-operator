@@ -3,16 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use servarr_crds::{AppConfig, FileUser, ServarrAppSpec};
-
-use super::ssh::is_valid_ssh_username;
-
-/// Accounts that the image already has. A sync user with one of these names would
-/// not get its own uid.
-const SYSTEM_ACCOUNTS: &[&str] = &["root", "bin", "daemon", "nobody", "sshd"];
-
-/// The volume of the server keys, which is not part of the library.
-const HOST_KEYS_VOLUME: &str = "host-keys";
+use servarr_crds::{AppConfig, FileUser, HOST_KEYS_VOLUME, ServarrAppSpec, folder_segments};
 
 pub(super) fn validate_file_server(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     let Some(AppConfig::FileServer(ref config)) = spec.app_config else {
@@ -56,7 +47,7 @@ fn library_names(spec: &ServarrAppSpec) -> BTreeSet<&str> {
 
 fn validate_identity(user: &FileUser, errors: &mut Vec<String>) {
     let name = &user.name;
-    if !is_valid_ssh_username(name) || SYSTEM_ACCOUNTS.contains(&name.as_str()) {
+    if !user.has_valid_name() {
         errors.push(format!(
             "appConfig.fileServer.users[].name {name:?} must match ^[a-z_][a-z0-9_-]{{0,31}}$ \
              and must not be a system account"
@@ -81,13 +72,14 @@ fn validate_folders(user: &FileUser, library: &BTreeSet<&str>, errors: &mut Vec<
     }
     let mut accepted: Vec<Vec<&str>> = Vec::new();
     for folder in &user.folders {
-        let segments: Vec<&str> = folder.split('/').collect();
-        if !is_plain_folder(&segments) {
+        let Some(segments) = folder_segments(folder) else {
             errors.push(format!(
                 "appConfig.fileServer.users[{name:?}].folders {folder:?} must be a relative path \
                  with no empty, \".\" or \"..\" segment, no \":\" and no control character"
             ));
-        } else if !segments
+            continue;
+        };
+        if !segments
             .first()
             .is_some_and(|first| library.contains(first))
         {
@@ -107,13 +99,6 @@ fn validate_folders(user: &FileUser, library: &BTreeSet<&str>, errors: &mut Vec<
             accepted.push(segments);
         }
     }
-}
-
-/// A folder becomes a `subPath` and part of a mount path, so it must stay inside both.
-fn is_plain_folder(segments: &[&str]) -> bool {
-    segments.iter().all(|segment| {
-        !matches!(*segment, "" | "." | "..") && !segment.chars().any(|c| c == ':' || c.is_control())
-    })
 }
 
 #[cfg(test)]

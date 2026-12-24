@@ -26,27 +26,29 @@ pub fn build_api_key(app: &ServarrApp, key: &str) -> Option<Secret> {
     })
 }
 
-/// Build an authorized-keys Secret for SSH bastion apps.
+/// Build the authorized-keys Secret of an SSH bastion or a file server.
 ///
 /// Each user gets a key in the Secret with their public keys.
 pub fn build_authorized_keys(app: &ServarrApp) -> Option<Secret> {
-    if !matches!(app.spec.app, AppType::SshBastion) {
-        return None;
-    }
-
-    let ssh_config = match app.spec.app_config {
-        Some(AppConfig::SshBastion(ref sc)) => sc,
+    let users: Vec<(&str, &str)> = match app.spec.app_config {
+        Some(AppConfig::SshBastion(ref sc)) if app.spec.app == AppType::SshBastion => sc
+            .users
+            .iter()
+            .map(|u| (u.name.as_str(), u.public_keys.as_str()))
+            .collect(),
+        Some(AppConfig::FileServer(ref fs)) if app.spec.app == AppType::FileServer => fs
+            .users
+            .iter()
+            .filter(|u| u.is_buildable())
+            .map(|u| (u.name.as_str(), u.public_keys.as_str()))
+            .collect(),
         _ => return None,
     };
 
-    if ssh_config.users.is_empty() {
-        return None;
-    }
-
     let mut data = BTreeMap::new();
-    for user in &ssh_config.users {
-        if !user.public_keys.is_empty() {
-            data.insert(user.name.clone(), user.public_keys.clone());
+    for (name, keys) in users {
+        if !keys.is_empty() {
+            data.insert(name.to_string(), keys.to_string());
         }
     }
 
