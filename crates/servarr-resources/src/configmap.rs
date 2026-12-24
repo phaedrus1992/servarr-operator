@@ -66,7 +66,12 @@ pub fn build_ssh_bastion_restricted_rsync(app: &ServarrApp) -> Option<ConfigMap>
             );
         }
 
-        let script = RESTRICTED_RSYNC.replace("  __ALLOWED_PATHS__", &allowed_paths);
+        let script = RESTRICTED_RSYNC
+            .replace("  __ALLOWED_PATHS__", &allowed_paths)
+            .replace(
+                "__REQUIRE_ALLOWLIST__",
+                &(user.mode == SshMode::RestrictedRsync).to_string(),
+            );
 
         data.insert(format!("restricted-rsync-{}.sh", user.name), script);
     }
@@ -74,6 +79,10 @@ pub fn build_ssh_bastion_restricted_rsync(app: &ServarrApp) -> Option<ConfigMap>
     if data.is_empty() {
         return None;
     }
+    data.insert(
+        crate::ssh_bastion::SSHD_CONF_KEY.into(),
+        crate::ssh_bastion::sshd_rsync_conf(&ssh_config.users),
+    );
 
     Some(ConfigMap {
         metadata: ObjectMeta {
@@ -660,8 +669,8 @@ mod tests {
         // Check that rejection logging has stderr fallback (both on same invocation)
         assert!(
             script.contains(
-                r#"logger -t restricted-rsync -p auth.warning "REJECTED: user=$USER reason=$1" ||
-    echo "REJECTED: user=$USER reason=$1" >&2"#
+                r#"logger -t restricted-rsync -p auth.warning "REJECTED: user=${USER:-unknown} reason=$1" ||
+    echo "REJECTED: user=${USER:-unknown} reason=$1" >&2"#
             ),
             "rejection logging must have stderr fallback on the same invocation"
         );
@@ -669,8 +678,8 @@ mod tests {
         // Check that acceptance logging has stderr fallback (both on same invocation)
         assert!(
             script.contains(
-                r#"logger -t restricted-rsync -p auth.info "ALLOWED: user=$USER paths=${RSYNC_PATHS[*]}" ||
-  echo "ALLOWED: user=$USER paths=${RSYNC_PATHS[*]}" >&2"#
+                r#"logger -t restricted-rsync -p auth.info "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" ||
+  echo "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" >&2"#
             ),
             "acceptance logging must have stderr fallback on the same invocation"
         );

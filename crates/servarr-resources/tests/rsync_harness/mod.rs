@@ -86,6 +86,10 @@ pub fn run_wrapper(workdir: &Path, script: &str, cmd: &str) -> RunResult {
 /// Like `run_wrapper` but lets the caller choose the logger stub body.
 /// Pass `"#!/bin/bash\nexit 1\n"` to simulate syslog unavailability.
 pub fn run_wrapper_impl(workdir: &Path, script: &str, cmd: &str, logger_stub: &str) -> RunResult {
+    run(wrapper_command(workdir, script, cmd, logger_stub))
+}
+
+pub fn wrapper_command(workdir: &Path, script: &str, cmd: &str, logger_stub: &str) -> Command {
     let script_path = workdir.join("wrapper.sh");
     fs::write(&script_path, script).expect("write wrapper");
 
@@ -98,15 +102,21 @@ pub fn run_wrapper_impl(workdir: &Path, script: &str, cmd: &str, logger_stub: &s
     );
     write_exec(&bin.join("logger"), logger_stub);
 
-    let out = Command::new("bash")
+    let mut command = Command::new("bash");
+    command
         .arg(&script_path)
         .arg("-c")
         .arg(cmd)
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env_remove("SSH_ORIGINAL_COMMAND")
-        .current_dir(workdir)
+        .current_dir(workdir);
+    command
+}
+
+pub fn run(mut command: Command) -> RunResult {
+    let out = command
         .output()
-        .unwrap_or_else(|e| panic!("failed to run bash {}: {e}", script_path.display()));
+        .unwrap_or_else(|e| panic!("failed to run bash: {e}"));
 
     // A signal kill yields no exit code; treating that as a normal failure would make
     // the `assert_ne!(status, 0)` rejection tests pass vacuously, so fail loudly.

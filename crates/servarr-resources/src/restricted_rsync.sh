@@ -1,29 +1,36 @@
 #!/bin/bash
 # Read-only rsync wrapper - enforces --sender and optionally restricts to allowed paths
-set -eo pipefail
+set -Eeuo pipefail
 
 # Allowed paths (empty = allow any path)
 ALLOWED_PATHS=(
   __ALLOWED_PATHS__
 )
+# true for a restricted-rsync user, who gets nothing without an allowed path.
+REQUIRE_ALLOWLIST=__REQUIRE_ALLOWLIST__
 
 # Get the command string
-# When used as a login shell, SSH invokes: /path/to/shell -c "command"
-# When used with ForceCommand, SSH_ORIGINAL_COMMAND is set
-if [[ "${1:-}" == "-c" && -n "${2:-}" ]]; then
-  CMD_STRING="$2"
-elif [[ -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+# Under the ForceCommand of this user, SSH_ORIGINAL_COMMAND holds the request of the
+# client, and "-c" holds only the path of this script.
+# When used as a login shell only, SSH invokes: /path/to/shell -c "command"
+if [[ -n "${SSH_ORIGINAL_COMMAND:-}" ]]; then
   CMD_STRING="$SSH_ORIGINAL_COMMAND"
+elif [[ "${1:-}" == "-c" && -n "${2:-}" ]]; then
+  CMD_STRING="$2"
 else
   CMD_STRING=""
 fi
 
 log_reject() {
-  logger -t restricted-rsync -p auth.warning "REJECTED: user=$USER reason=$1" ||
-    echo "REJECTED: user=$USER reason=$1" >&2
+  logger -t restricted-rsync -p auth.warning "REJECTED: user=${USER:-unknown} reason=$1" ||
+    echo "REJECTED: user=${USER:-unknown} reason=$1" >&2
   echo "Error: $1" >&2
   exit 1
 }
+
+if [[ "$REQUIRE_ALLOWLIST" == "true" && "${#ALLOWED_PATHS[@]}" -eq 0 ]]; then
+  log_reject "No allowed paths are configured for this user"
+fi
 
 # Must be invoked with a command
 if [[ -z "$CMD_STRING" ]]; then
@@ -48,34 +55,35 @@ fi
 #             parens and braces get special handling because rsync encodes them as
 #             \( \) and \{ \} respectively, so bare versions indicate injection.
 PREFIX_PART="${CMD_STRING% .*}"
-case "$PREFIX_PART" in
-*[\$\;\&\|\<\>\(\)\{\}~\`]* | *$'\n'*)
-  log_reject "Command contains forbidden shell metacharacters"
-  ;;
-esac
+prefix_forbidden='[$;&|<>(){}~`]'
+full_forbidden='[$;&|<>~`]'
+braces='[{}]'
+# rsync always sends \( \) for a literal paren, so a bare paren is an injection.
+bare_paren='(^|[^\\])[()]'
+# eval reads a word that starts with "#" as a comment and drops the rest.
+comment_word='(^|[[:space:]])#'
+newline=$'\n'
 
-# Check the full command for UNESCAPED dangerous characters. Rsync escapes special
-# chars in paths (e.g. braces become \{ }, parens become \( \)), so they're safe.
-# Bare unescaped chars indicate injection attempts.
-case "$CMD_STRING" in
-*[\$\;\&\|\<\>\~\`]* | *$'\n'*)
-  # Dollar signs, command chaining, redirects, backticks, tildes, newlines
-  # never appear unescaped in rsync paths.
+if [[ "$PREFIX_PART" =~ $prefix_forbidden || "$CMD_STRING" == *"$newline"* ]]; then
   log_reject "Command contains forbidden shell metacharacters"
-  ;;
-*[\{\}]*)
-  # Rsync sends escaped braces as \{ }, not bare { }
-  # Bare braces indicate brace expansion injection; only check path portion
-  if [[ "$CMD_STRING" == *' . '* ]]; then
-    AFTER_DOT="${CMD_STRING#*' . '}"
-    [[ "$AFTER_DOT" == *[\{\}]* ]] && log_reject "Command contains unescaped braces"
+fi
+
+# Dollar signs, command chaining, redirects, backticks, tildes and newlines never
+# appear unescaped in rsync paths.
+if [[ "$CMD_STRING" =~ $full_forbidden || "$CMD_STRING" =~ $bare_paren ]]; then
+  log_reject "Command contains forbidden shell metacharacters"
+fi
+
+# rsync sends escaped braces, so a bare brace after the separator is an injection.
+if [[ "$CMD_STRING" == *' . '* ]]; then
+  AFTER_DOT="${CMD_STRING#*' . '}"
+  if [[ "$AFTER_DOT" =~ $braces ]]; then
+    log_reject "Command contains unescaped braces"
   fi
-  ;;
-esac
-# Bare parens indicate injection — rsync always sends \( \) for literal parens.
-# case-pattern *[(]* cannot distinguish \( from bare (; use ERE instead.
-if [[ "$CMD_STRING" =~ (^|[^\\])[()] ]]; then
-  log_reject "Command contains forbidden shell metacharacters"
+fi
+
+if [[ "$CMD_STRING" =~ $comment_word ]]; then
+  log_reject "Command contains an unescaped comment character"
 fi
 
 declare -a ARGS
@@ -143,19 +151,25 @@ is_allowed_option() {
 # path; a glob may have expanded to several.
 declare -a RSYNC_PATHS=()
 found_dot=false
+skip_value=false
 for arg in "${ARGS[@]:3}"; do
-  if [[ "$found_dot" == "true" ]]; then
+  if [[ "$skip_value" == "true" ]]; then
+    # A pull does not use the backup directory on this host.
+    skip_value=false
+  elif [[ "$found_dot" == "true" ]]; then
     # rsync reads an option in any position.
     [[ "$arg" == -* ]] && log_reject "Option not allowed after the path separator: $arg"
     RSYNC_PATHS+=("$arg")
   elif [[ "$arg" == "." ]]; then
     found_dot=true
+  elif [[ "$arg" == "--backup-dir" ]]; then
+    skip_value=true
   elif ! is_allowed_option "$arg"; then
-    log_reject "Option not allowed (read-only mode): $arg"
+    log_reject "Option not allowed: $arg"
   fi
 done
 
-if [[ "${#RSYNC_PATHS[@]}" -eq 0 ]]; then
+if [[ "$found_dot" != "true" || "${#RSYNC_PATHS[@]}" -eq 0 ]]; then
   log_reject "Could not parse rsync path"
 fi
 
@@ -191,8 +205,8 @@ for rsync_path in "${RSYNC_PATHS[@]}"; do
 done
 
 # Log successful access
-logger -t restricted-rsync -p auth.info "ALLOWED: user=$USER paths=${RSYNC_PATHS[*]}" ||
-  echo "ALLOWED: user=$USER paths=${RSYNC_PATHS[*]}" >&2
+logger -t restricted-rsync -p auth.info "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" ||
+  echo "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" >&2
 
 # Execute rsync with the validated, expanded arguments.
 exec "${ARGS[@]}"

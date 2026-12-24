@@ -330,7 +330,7 @@ fn ssh_bastion_inputs_non_ssh_app() {
 
 #[test]
 fn ssh_bastion_inputs_empty_username() {
-    let spec = ssh_bastion_spec_with_user("", vec![]);
+    let spec = ssh_bastion_spec_with_user("", vec!["/data".into()]);
     let mut errors = Vec::new();
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
@@ -339,7 +339,7 @@ fn ssh_bastion_inputs_empty_username() {
 
 #[test]
 fn ssh_bastion_inputs_username_injection() {
-    let spec = ssh_bastion_spec_with_user("foo; reboot", vec![]);
+    let spec = ssh_bastion_spec_with_user("foo; reboot", vec!["/data".into()]);
     let mut errors = Vec::new();
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
@@ -348,7 +348,7 @@ fn ssh_bastion_inputs_username_injection() {
 
 #[test]
 fn ssh_bastion_inputs_username_uppercase() {
-    let spec = ssh_bastion_spec_with_user("Alice", vec![]);
+    let spec = ssh_bastion_spec_with_user("Alice", vec!["/data".into()]);
     let mut errors = Vec::new();
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
@@ -356,7 +356,7 @@ fn ssh_bastion_inputs_username_uppercase() {
 
 #[test]
 fn ssh_bastion_inputs_username_starts_with_digit() {
-    let spec = ssh_bastion_spec_with_user("1user", vec![]);
+    let spec = ssh_bastion_spec_with_user("1user", vec!["/data".into()]);
     let mut errors = Vec::new();
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
@@ -365,7 +365,7 @@ fn ssh_bastion_inputs_username_starts_with_digit() {
 #[test]
 fn ssh_bastion_inputs_username_too_long() {
     let name = "a".repeat(33);
-    let spec = ssh_bastion_spec_with_user(&name, vec![]);
+    let spec = ssh_bastion_spec_with_user(&name, vec!["/data".into()]);
     let mut errors = Vec::new();
     validate_ssh_bastion_inputs(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
@@ -427,7 +427,7 @@ fn ssh_bastion_inputs_path_dot_segment() {
 
 #[test]
 fn ssh_bastion_inputs_path_empty_segment() {
-    for path in ["/data//x", "//data", "/data//"] {
+    for path in ["/data//x", "//data", "/data//", "//"] {
         assert!(!is_valid_allowed_path(path), "{path}");
     }
 }
@@ -436,6 +436,31 @@ fn ssh_bastion_inputs_path_empty_segment() {
 fn ssh_bastion_inputs_path_root_and_trailing_slash() {
     for path in ["/", "/data/media/"] {
         assert!(is_valid_allowed_path(path), "{path}");
+    }
+}
+
+#[test]
+fn ssh_bastion_inputs_restricted_rsync_needs_a_path() {
+    let spec = ssh_bastion_spec_with_user("alice", vec![]);
+    let mut errors = Vec::new();
+    validate_ssh_bastion_inputs(&spec, &mut errors);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("needs at least one"), "{errors:?}");
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_path_is_accepted_only_with_plain_segments(
+        segments in proptest::collection::vec("(|\\.|\\.\\.|[a-z]{1,4})", 0..5),
+        trailing: bool,
+    ) {
+        let slash = if trailing { "/" } else { "" };
+        let path = format!("/{}{slash}", segments.join("/"));
+        let inner = &path[1..];
+        let inner = inner.strip_suffix('/').unwrap_or(inner);
+        let plain = path == "/"
+            || inner.split('/').all(|seg| !matches!(seg, "" | "." | ".."));
+        proptest::prop_assert_eq!(is_valid_allowed_path(&path), plain, "{}", path);
     }
 }
 

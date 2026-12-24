@@ -5,6 +5,7 @@ mod rsync_harness;
 
 use rsync_harness::*;
 use servarr_crds::SshMode;
+use std::path::Path;
 
 /// Run one `rsync --server --sender` command with `options` against an allowed directory.
 fn run_with_options(mode: SshMode, options: &str) -> RunResult {
@@ -22,6 +23,7 @@ fn options_that_a_pull_sends_are_accepted() {
         "-logDtpre.iLsfxCIvu --numeric-ids",
         "-vvnrze.iLsfxCIvu --log-format=%i --bwlimit=100",
         "-de.LsfxCIvu --list-only --timeout=30",
+        "-logDtpre.iLsfxCIvu -b --backup-dir .",
     ] {
         let res = run_with_options(SshMode::RestrictedRsync, options);
         assert_eq!(res.status, 0, "{options}: {}", res.stderr);
@@ -46,6 +48,11 @@ fn options_that_change_the_server_are_rejected_in_both_modes() {
         ] {
             let res = run_with_options(mode.clone(), option);
             assert_ne!(res.status, 0, "{mode:?} must reject {option}");
+            assert!(
+                res.stderr.contains("Option not allowed"),
+                "{option}: {}",
+                res.stderr
+            );
         }
     }
 }
@@ -57,6 +64,30 @@ fn link_following_options_are_rejected_only_with_an_allowlist() {
         assert_ne!(restricted.status, 0, "allowlist mode must reject {option}");
         let open = run_with_options(SshMode::Rsync, option);
         assert_eq!(open.status, 0, "{option}: {}", open.stderr);
+    }
+}
+
+fn run_forced(workdir: &Path, script: &str, forced: &str, request: &str) -> RunResult {
+    let mut command = wrapper_command(workdir, script, forced, "#!/bin/bash\nexit 0\n");
+    command.env("SSH_ORIGINAL_COMMAND", request);
+    run(command)
+}
+
+/// Under a `ForceCommand`, sshd runs `shell -c <forced command>` and puts the request of
+/// the client in `SSH_ORIGINAL_COMMAND`.
+#[test]
+fn a_forced_command_checks_the_request_of_the_client() {
+    let (_tmp, wd) = fresh_dir("forced");
+    let script = gen_script(SshMode::Rsync, vec![]);
+    let forced = "/usr/local/bin/restricted-rsync-backup";
+
+    let pull = run_forced(&wd, &script, forced, "rsync --server --sender . /srv");
+    assert_eq!(pull.status, 0, "{}", pull.stderr);
+
+    for request in ["internal-sftp", "sh", "rsync --server . /srv"] {
+        let res = run_forced(&wd, &script, forced, request);
+        assert_ne!(res.status, 0, "{request}");
+        assert!(res.stderr.contains("Error:"), "{request}: {}", res.stderr);
     }
 }
 
@@ -79,4 +110,21 @@ fn a_command_without_server_and_sender_first_is_rejected() {
     ] {
         assert_ne!(run_wrapper(&wd, &script, cmd).status, 0, "{cmd}");
     }
+}
+
+#[test]
+fn a_restricted_user_without_an_allowed_path_gets_nothing() {
+    let (_tmp, wd) = fresh_dir("no-paths");
+    let script = gen_script(SshMode::RestrictedRsync, vec![]);
+    let res = run_wrapper(&wd, &script, "rsync --server --sender . /srv");
+    assert_ne!(res.status, 0);
+    assert!(res.stderr.contains("No allowed paths"), "{}", res.stderr);
+}
+
+#[test]
+fn a_comment_character_is_rejected_and_not_dropped() {
+    let (_tmp, wd) = fresh_dir("comment");
+    let script = gen_script(SshMode::Rsync, vec![]);
+    let res = run_wrapper(&wd, &script, "rsync --server --sender . /srv/Show #1");
+    assert_ne!(res.status, 0, "{}", res.stdout);
 }
