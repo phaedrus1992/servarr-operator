@@ -70,10 +70,11 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "tcproutes"]
     verbs: ["create", "patch"]
-  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port
+  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port. get and
+  # delete remove the SFTP route of a FileServer.
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["tcproutes"]
-    verbs: ["list"]
+    verbs: ["get", "list", "delete"]
   # cert-manager Certificates: SSA create/patch
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]

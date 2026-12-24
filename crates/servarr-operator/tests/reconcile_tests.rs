@@ -4483,3 +4483,18 @@ fn chart_roles_let_the_operator_delete_a_configmap() {
         }
     }
 }
+
+#[test]
+fn chart_roles_let_the_operator_delete_a_tcproute() {
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../charts/servarr-operator/templates");
+    for role in ["role.yaml", "clusterrole.yaml"] {
+        let text = std::fs::read_to_string(chart.join(role)).expect("role template");
+        let deletes = text
+            .split("resources: [\"tcproutes\"]")
+            .nth(1)
+            .and_then(|rest| rest.lines().find(|line| line.trim().starts_with("verbs:")))
+            .is_some_and(|verbs| verbs.contains("\"get\"") && verbs.contains("\"delete\""));
+        assert!(deletes, "{role} lacks get or delete on tcproutes");
+    }
+}
