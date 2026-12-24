@@ -768,7 +768,29 @@ Source paths may contain spaces and shell globs (e.g. `host:/mnt/media/Show Name
 or `host:/mnt/media/Season *`), matching a normal `rsync`-over-ssh session. Paths
 containing other shell metacharacters (`$ ; & | < > ( ) { } ~` backtick) are
 rejected, so filenames using those characters are not supported over rsync mode.
-Each path in `allowedPaths` must be absolute, with no `.` or `..` segments.
+Each path in `allowedPaths` must be absolute, with no empty, `.`, or `..` segments.
+One trailing slash is permitted.
+
+The bastion does not use `rrsync`.
+Its own wrapper script enforces both limits.
+A `Match User` block with `ForceCommand` sends each SSH request of an `rsync` or `restricted-rsync` user to it, so SFTP, shells, and port forwards are refused.
+The `shell` field has no effect for these two modes.
+A custom image must include `/etc/ssh/sshd_config.d` in its `sshd_config`, or SFTP skips the wrapper; `panubo/sshd` does from 1.8.0.
+A `restricted-rsync` user needs at least one `allowedPaths` entry.
+
+`allowedPaths` limits the source paths of a pull.
+It does not limit each file that the rsync process reads: a changed client can send filter rules that name other files.
+Mount only the volumes that the user can read.
+
+The `sftp` and `scp` modes do not restrict a user: both give a normal shell.
+
+The wrapper limits:
+
+- It accepts pull commands only.
+- It accepts a subset of the rsync options that `rrsync -ro` accepts.
+  `--remove-source-files`, `--remove-sent-files`, `--log-file`, `--files-from`, and `-s` (`--secluded-args`) are refused.
+- With an `allowedPaths` list, it checks each requested source path against the list.
+  It also refuses `-L`, `-k`, `-K`, and `--copy-unsafe-links`, because they follow symlinks out of those paths.
 
 ```yaml
 spec:

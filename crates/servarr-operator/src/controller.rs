@@ -555,6 +555,30 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // The Deployment mounts the derived rpc-password Secret, so it must exist first (#848).
     rpc_password::ensure_rpc_password_secret(client, &app, &ns, &recorder, &obj_ref).await?;
 
+    // The bastion Secret and ConfigMap come first: a new pod mounts keys of them with
+    // subPath, and a key that does not exist yet becomes a directory.
+    // Build and apply SSH bastion authorized-keys Secret
+    if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
+        let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
+        let secret_api = Api::<Secret>::namespaced(client.clone(), &ns);
+        tracing::debug!(%name, secret_name, "SSA: applying SSH bastion authorized-keys Secret");
+        secret_api
+            .patch(secret_name, &pp, &Patch::Apply(&secret))
+            .await
+            .map_err(Error::Kube)?;
+    }
+
+    // Build and apply SSH bastion restricted-rsync ConfigMap
+    if let Some(cm) = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app) {
+        let cm_name = cm.metadata.name.as_deref().unwrap_or(&name);
+        let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &ns);
+        tracing::debug!(%name, cm_name, "SSA: applying SSH bastion restricted-rsync ConfigMap");
+        cm_api
+            .patch(cm_name, &pp, &Patch::Apply(&cm))
+            .await
+            .map_err(Error::Kube)?;
+    }
+
     // Build and apply Deployment
     let deployment = servarr_resources::deployment::build(&app, &ctx.image_overrides)
         .map_err(Error::AppDefaults)?;
@@ -927,28 +951,6 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     if needs_rollout_on_secret_change && let Some(ref ac) = app.spec.admin_credentials {
         tracing::debug!(%name, secret_name = %ac.secret_name, "patching admin credentials checksum");
         patch_admin_credentials_checksum(client, &app, &ac.secret_name).await?;
-    }
-
-    // Build and apply SSH bastion authorized-keys Secret
-    if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
-        let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
-        let secret_api = Api::<Secret>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, secret_name, "SSA: applying SSH bastion authorized-keys Secret");
-        secret_api
-            .patch(secret_name, &pp, &Patch::Apply(&secret))
-            .await
-            .map_err(Error::Kube)?;
-    }
-
-    // Build and apply SSH bastion restricted-rsync ConfigMap
-    if let Some(cm) = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app) {
-        let cm_name = cm.metadata.name.as_deref().unwrap_or(&name);
-        let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, cm_name, "SSA: applying SSH bastion restricted-rsync ConfigMap");
-        cm_api
-            .patch(cm_name, &pp, &Patch::Apply(&cm))
-            .await
-            .map_err(Error::Kube)?;
     }
 
     // Build and apply HTTPRoute or TCPRoute (if gateway enabled)

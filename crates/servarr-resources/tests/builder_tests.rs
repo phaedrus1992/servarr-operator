@@ -3218,7 +3218,7 @@ fn test_deployment_ssh_bastion_advanced_env_vars() {
 
     assert_eq!(find_env("TCP_FORWARDING"), Some("true".into()));
     assert_eq!(find_env("GATEWAY_PORTS"), Some("true".into()));
-    assert_eq!(find_env("SFTP_MODE"), Some("false".into()));
+    assert_eq!(find_env("DISABLE_SFTP"), Some("true".into()));
     assert_eq!(find_env("MOTD"), Some("Welcome to bastion".into()));
     assert_eq!(find_env("SFTP_CHROOT"), Some("/chroot".into()));
 }
@@ -4486,7 +4486,6 @@ fn test_ssh_managed_env_drift_guard() {
         "SSH_ENABLE_PASSWORD_AUTH",
         "TCP_FORWARDING",
         "GATEWAY_PORTS",
-        "SFTP_MODE",
         "SFTP_CHROOT",
     ];
 
@@ -4505,13 +4504,15 @@ fn test_ssh_managed_env_drift_guard() {
         enable_password_auth: false, // sets SSH_ENABLE_PASSWORD_AUTH=false
         tcp_forwarding: true,        // sets TCP_FORWARDING=true
         gateway_ports: true,         // sets GATEWAY_PORTS=true
-        disable_sftp: true,          // sets SFTP_MODE=false
+        disable_sftp: true,          // sets DISABLE_SFTP=true
         sftp_chroot: "/custom".into(), // sets SFTP_CHROOT=/custom
         motd: "hello".into(),        // sets MOTD (not managed)
     }));
     // User tries to override every managed name. Each must be dropped.
+    // SFTP_MODE is protected too, although the operator never sets it.
     app.spec.env = managed
         .iter()
+        .chain([&"SFTP_MODE"])
         .map(|name| servarr_crds::EnvVar {
             name: (*name).to_string(),
             value: "user-override".to_string(),
@@ -4520,6 +4521,7 @@ fn test_ssh_managed_env_drift_guard() {
 
     let deploy = build_deployment(&app);
     let env = first_container(&deploy).env.as_ref().unwrap();
+    assert!(env.iter().all(|e| e.name != "SFTP_MODE"), "{env:?}");
 
     // Each managed name appears exactly once, with the operator's value, never
     // the user's sentinel.
@@ -4550,4 +4552,43 @@ fn test_ssh_managed_env_drift_guard() {
             .any(|e| e.name == "CUSTOM_VAR" && e.value.as_deref() == Some("user-value")),
         "an unmanaged user env var must pass through"
     );
+}
+
+#[test]
+fn test_ssh_bastion_keeps_a_user_disable_sftp_entry() {
+    let mut app = make_app(AppType::SshBastion);
+    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig::default()));
+    app.spec.env = vec![servarr_crds::EnvVar {
+        name: "DISABLE_SFTP".to_string(),
+        value: "true".to_string(),
+    }];
+
+    let deploy = build_deployment(&app);
+
+    let env = first_container(&deploy).env.as_ref().unwrap();
+    let found = env.iter().find(|e| e.name == "DISABLE_SFTP");
+    assert_eq!(found.and_then(|e| e.value.as_deref()), Some("true"));
+}
+
+#[test]
+fn test_ssh_bastion_disable_sftp_replaces_a_user_entry() {
+    let mut app = make_app(AppType::SshBastion);
+    app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
+        disable_sftp: true,
+        ..Default::default()
+    }));
+    app.spec.env = vec![servarr_crds::EnvVar {
+        name: "DISABLE_SFTP".to_string(),
+        value: "false".to_string(),
+    }];
+
+    let deploy = build_deployment(&app);
+
+    let env = first_container(&deploy).env.as_ref().unwrap();
+    let found: Vec<_> = env
+        .iter()
+        .filter(|e| e.name == "DISABLE_SFTP")
+        .map(|e| e.value.as_deref())
+        .collect();
+    assert_eq!(found, [Some("true")]);
 }

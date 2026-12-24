@@ -70,13 +70,25 @@ pub(super) fn validate_ssh_bastion_inputs(spec: &ServarrAppSpec, errors: &mut Ve
                 user.name
             ));
         }
+        if user.mode == SshMode::RestrictedRsync
+            && user
+                .restricted_rsync
+                .as_ref()
+                .is_none_or(|rr| rr.allowed_paths.is_empty())
+        {
+            errors.push(format!(
+                "appConfig.sshBastion.users[{:?}] has mode restricted-rsync and needs at \
+                 least one restrictedRsync.allowedPaths entry",
+                user.name
+            ));
+        }
         if let Some(ref rr) = user.restricted_rsync {
             for path in &rr.allowed_paths {
                 if !is_valid_allowed_path(path) {
                     errors.push(format!(
                         "appConfig.sshBastion.users[].restrictedRsync.allowedPaths {:?} must be \
                          an absolute path containing no shell metacharacters \
-                         and no \".\" or \"..\" segments",
+                         and no empty, \".\" or \"..\" segments",
                         path
                     ));
                 }
@@ -111,7 +123,14 @@ fn is_valid_allowed_path(path: &str) -> bool {
         && !path
             .chars()
             .any(|c| matches!(c, '"' | '\\' | '$' | '`') || c.is_whitespace())
-        && !path.split('/').any(|seg| seg == "." || seg == "..")
+        && has_plain_segments(path)
+}
+
+/// One trailing slash is permitted, and `/` alone is the root.
+fn has_plain_segments(path: &str) -> bool {
+    let inner = path.strip_prefix('/').unwrap_or(path);
+    let inner = inner.strip_suffix('/').unwrap_or(inner);
+    path == "/" || inner.split('/').all(|seg| !matches!(seg, "" | "." | ".."))
 }
 
 fn is_valid_shell_path(shell: &str) -> bool {

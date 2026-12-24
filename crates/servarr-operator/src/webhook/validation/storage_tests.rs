@@ -173,7 +173,7 @@ fn persistence_collisions_parent_segment_rejected() {
     let mut errors = Vec::new();
     validate_persistence_collisions(&spec, &mut errors);
     assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("must not contain '..'"));
+    assert!(errors[0].contains("must not contain '.' or '..'"));
 }
 
 // ── validate_removed_default_volumes ──

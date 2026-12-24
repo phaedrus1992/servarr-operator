@@ -20,6 +20,29 @@ proptest! {
             prop_assert!(forward.message.contains(&format!("m{i}")), "m{i}");
         }
     }
+
+    #[test]
+    fn combine_ranks_listed_reasons_before_unlisted_ones(
+        listed in proptest::collection::vec(0..REASON_ORDER.len(), 0..4),
+        unlisted in proptest::collection::vec("Other[A-Z]{1,3}", 1..4),
+    ) {
+        let failures: Vec<_> = unlisted
+            .iter()
+            .map(|r| failure(r.clone().leak(), format!("u-{r}")))
+            .chain(listed.iter().map(|i| failure(REASON_ORDER[*i], format!("m{i}"))))
+            .collect();
+
+        let combined = combine(failures);
+
+        let top = listed.iter().min().map_or(unlisted[0].as_str(), |i| REASON_ORDER[*i]);
+        prop_assert_eq!(combined.reason, top);
+        for r in &unlisted {
+            prop_assert!(combined.message.contains(&format!("{r}: u-{r}")), "{r}");
+        }
+        for i in &listed {
+            prop_assert!(combined.message.contains(&format!("m{i}")), "m{i}");
+        }
+    }
 }
 
 #[test]
