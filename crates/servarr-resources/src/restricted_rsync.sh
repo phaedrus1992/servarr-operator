@@ -110,23 +110,28 @@ fi
 # this host. The accepted options follow "rrsync -ro" of rsync 3.5.2. Options that
 # delete files, write files, or name a second path are not in the lists.
 SHORT_LETTERS='ACDEHIJNORSUWXbcdgklmnopqrtuvxyzKL'
-LONG_OPTIONS=(
-  append block-size bwlimit checksum-choice checksum-seed compress-choice
-  compress-level compress-threads copy-unsafe-links delay-symlinks delay-updates
-  dirs existing fake-super force from0 fsync fuzzy group groupmap hard-links
-  iconv ignore-errors ignore-existing ignore-missing-args ignore-times info
-  inplace links list-only log-format max-alloc max-size min-size mkpath
-  modify-window msgs2stderr munge-links new-compress no-W no-implied-dirs
-  no-msgs2stderr no-r no-relative no-specials numeric-ids old-compress
-  one-file-system open-noatime owner partial perms preallocate recursive
-  safe-links size-only skip-compress specials stats stderr suffix super timeout
-  times use-qsort usermap
+# rsync takes the next word as the value of an option that needs one. So a value
+# option is accepted only as --name=value. Each option word is then complete, and
+# rsync and this script read the same words as options.
+FLAG_OPTIONS=(
+  append copy-unsafe-links delay-symlinks delay-updates dirs existing fake-super
+  force from0 fsync fuzzy group hard-links ignore-errors ignore-existing
+  ignore-missing-args ignore-times inplace links list-only mkpath msgs2stderr
+  munge-links new-compress no-W no-implied-dirs no-msgs2stderr no-r no-relative
+  no-specials numeric-ids old-compress one-file-system open-noatime owner partial
+  perms preallocate recursive safe-links size-only specials stats super times
+  use-qsort
+)
+VALUE_OPTIONS=(
+  backup-dir block-size bwlimit checksum-choice checksum-seed compress-choice
+  compress-level compress-threads groupmap iconv info log-format max-alloc
+  max-size min-size modify-window skip-compress stderr suffix timeout usermap
 )
 
 # These options follow symlinks, which can lead out of the allowed paths.
 if [[ "${#ALLOWED_PATHS[@]}" -gt 0 ]]; then
   SHORT_LETTERS="${SHORT_LETTERS//[KLk]/}"
-  LONG_OPTIONS=("${LONG_OPTIONS[@]/#copy-unsafe-links/}")
+  FLAG_OPTIONS=("${FLAG_OPTIONS[@]/#copy-unsafe-links/}")
 fi
 
 # A short option cluster can end with the capability text, such as -e.LsfxC.
@@ -134,16 +139,21 @@ cluster_re="^-[${SHORT_LETTERS}]*(e[0-9]*\.[A-Za-z0-9_]*)?\$"
 number_re='^-[@B][0-9]+$'
 
 is_allowed_option() {
-  local option="$1" name known
-  if [[ "$option" == --* ]]; then
-    name="${option#--}"
-    name="${name%%=*}"
-    for known in "${LONG_OPTIONS[@]}"; do
-      [[ -n "$known" && "$name" == "$known" ]] && return 0
-    done
-    return 1
+  local option="$1" known
+  local -a names
+  if [[ "$option" == --*=* ]]; then
+    names=("${VALUE_OPTIONS[@]}")
+    option="${option%%=*}"
+  elif [[ "$option" == --* ]]; then
+    names=("${FLAG_OPTIONS[@]}")
+  else
+    [[ "$option" != "-" && ("$option" =~ $cluster_re || "$option" =~ $number_re) ]]
+    return
   fi
-  [[ "$option" != "-" && ("$option" =~ $cluster_re || "$option" =~ $number_re) ]]
+  for known in "${names[@]}"; do
+    [[ -n "$known" && "${option#--}" == "$known" ]] && return 0
+  done
+  return 1
 }
 
 # rsync server format: rsync --server --sender [opts] . <path>...

@@ -57,6 +57,29 @@ fn options_that_change_the_server_are_rejected_in_both_modes() {
     }
 }
 
+/// rsync takes the next word as the value of a value option, so the wrapper must not
+/// read that word as an option of its own.
+#[test]
+fn a_value_option_cannot_hide_the_next_option() {
+    for mode in [SshMode::Rsync, SshMode::RestrictedRsync] {
+        for options in [
+            "--log-format --backup-dir --remove-source-files",
+            "--bwlimit --backup-dir --log-file=/tmp/x",
+            "--suffix --backup-dir --copy-links",
+            "--timeout 30",
+            "--numeric-ids=1",
+        ] {
+            let res = run_with_options(mode.clone(), options);
+            assert_ne!(res.status, 0, "{mode:?} must reject {options}");
+            assert!(
+                res.stderr.contains("Option not allowed"),
+                "{options}: {}",
+                res.stderr
+            );
+        }
+    }
+}
+
 #[test]
 fn link_following_options_are_rejected_only_with_an_allowlist() {
     for option in ["-rL", "-rk", "-rK", "--copy-unsafe-links"] {
@@ -127,4 +150,14 @@ fn a_comment_character_is_rejected_and_not_dropped() {
     let script = gen_script(SshMode::Rsync, vec![]);
     let res = run_wrapper(&wd, &script, "rsync --server --sender . /srv/Show #1");
     assert_ne!(res.status, 0, "{}", res.stdout);
+}
+
+#[test]
+fn a_path_with_the_text_of_a_placeholder_stays_as_written() {
+    let (_tmp, wd) = fresh_dir("placeholder");
+    let odd = make_dir(&wd, "__REQUIRE_ALLOWLIST__");
+    let script = gen_script(SshMode::RestrictedRsync, vec![odd.display().to_string()]);
+    let cmd = format!("rsync --server --sender . {}/", odd.display());
+    let res = run_wrapper(&wd, &script, &cmd);
+    assert_eq!(res.status, 0, "{}", res.stderr);
 }
