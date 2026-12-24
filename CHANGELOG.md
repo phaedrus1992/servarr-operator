@@ -112,6 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
+- Report the Houndarr instance that a rename leaves behind when another instance holds the new name, in the `ExistingRegistrationUnmanaged` condition (#1011).
 - Reject a `resources` CPU or memory value that is not a Kubernetes quantity, is negative, or is too large, and compare fractional values such as `1.5Gi` and `0.5m`. An update of an object that holds such a value, or a limit below its request, is now refused (#1023).
 - Reject a `.` segment in a volume or NFS `mountPath`, as `..` already is (#1054). An object that holds one is now refused, also when it is stored today.
 - Reject an empty segment such as `/data//x` in the SSH bastion `allowedPaths` (#975). An update of an object that holds one is now refused.

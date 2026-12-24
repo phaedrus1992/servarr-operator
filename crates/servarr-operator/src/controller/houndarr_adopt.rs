@@ -165,8 +165,36 @@ impl SyncContext<'_> {
             instance_id,
             "a Houndarr mapping no longer matches an instance"
         );
+        self.report_orphan(app, instances, instance_id);
         self.map.entries.remove(&app.uid);
         true
+    }
+
+    /// Report the instance that a rename leaves in Houndarr with no app, which happens
+    /// when another instance already holds the new name (#1011).
+    fn report_orphan(
+        &mut self,
+        app: &DiscoveredApp,
+        instances: &[RegisteredInstance],
+        instance_id: i64,
+    ) {
+        if !instances.iter().any(|i| i.name == app.name) {
+            return;
+        }
+        let mapped_to_another = self
+            .map
+            .entries
+            .iter()
+            .any(|(uid, id)| *id == instance_id && *uid != app.uid);
+        if let Some(old) = instances.iter().find(|i| i.id == instance_id)
+            && old.name != app.name
+            && !mapped_to_another
+        {
+            self.unmanaged.push(format!(
+                "{} (Houndarr id {instance_id}, left over by the rename to {})",
+                old.name, app.name
+            ));
+        }
     }
 
     /// Take over a name-only instance, or report it as unmanaged (#924).
