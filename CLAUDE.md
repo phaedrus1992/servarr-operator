@@ -55,12 +55,12 @@ alphabetically — matches how the rest of this changelog reads chronologically 
 
 ## Release Branch Workflow
 
-Issues are milestoned by version (`vN.x.y`, for example `v1.4.1`). The milestone determines the base branch.
+Issues are milestoned by version (`vN.x.y`, for example `v2.0.0`). The milestone determines the base branch.
 
 - **A `vN.x.y` milestone** → branch from and target `release/N.x`. Patch and minor releases ship from that line.
-- **The next major milestone** (`v2.0.0` while `1.x` is current) → branch from and target `main`.
+- **A major series with no release branch yet** (`v3.0.0` while `2.x` is current) → branch from and target `main`.
 
-`release/N.x` exists per major series, for example `release/1.x` today. Branches are long-lived per major series, not per patch. There is no `release/1.0.x`.
+`release/N.x` exists per major series. `release/2.x` is current, and `release/1.x` is the previous series. Branches are long-lived per major series, not per patch. There is no `release/1.0.x`.
 
 dev-sprint's `resolve-base-branch.sh` resolves the base from a version milestone the same way. Trust its answer, but confirm that the code being changed exists on the resolved branch.
 

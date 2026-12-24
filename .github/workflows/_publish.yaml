@@ -181,7 +181,7 @@ jobs:
           # version that's already committed and decides whether templates changed
           # since the last release, so the chart-publish step below knows whether to
           # publish a new servarr-crds package at all. It must never bump or push:
-          # release/1.x requires a PR for any change (#774), and a CI-side bump here
+          # release branches require a PR for any change (#774), and a CI-side bump here
           # duplicated the hook's job and broke every release with CRD changes (#787).
           CRD_CHART_VERSION="$(grep '^version: ' charts/servarr-crds/Chart.yaml | awk '{print $2}')"
           echo "CRD_CHART_VERSION=${CRD_CHART_VERSION}" >> "$GITHUB_ENV"
