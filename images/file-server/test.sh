@@ -47,11 +47,14 @@ tool -v "$id-alice:/a" -v "$id-bob:/b" "$image" -c '
 
 tool -v "$id-conf:/c" -v "$here/testdata:/t:ro" "$image" -c 'cp /t/10-servarr-files.conf /c/'
 
+# Each key file is its own read-only mount, as in the pod.
 docker run -d --name "$server" --network "$id" --cap-drop ALL \
   --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
   --cap-add NET_BIND_SERVICE --cap-add SYS_CHROOT \
   -e "SSH_USERS=alice:1000:1000:/bin/sh,bob:1001:1000:/bin/sh,carol:1002:100:/bin/sh" \
-  -v "$id-keys:/etc/authorized_keys:ro" \
+  --mount "type=volume,src=$id-keys,dst=/etc/authorized_keys/alice,volume-subpath=alice,readonly" \
+  --mount "type=volume,src=$id-keys,dst=/etc/authorized_keys/bob,volume-subpath=bob,readonly" \
+  --mount "type=volume,src=$id-keys,dst=/etc/authorized_keys/carol,volume-subpath=carol,readonly" \
   -v "$id-conf:/etc/ssh/sshd_config.d:ro" \
   -v "$id-alice:/srv/users/alice/movies:ro" \
   -v "$id-bob:/srv/users/bob/movies:ro" \

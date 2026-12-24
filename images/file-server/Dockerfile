@@ -6,6 +6,12 @@ FROM quay.io/panubo/sshd:1.10.0@sha256:6d54f749fe1817628528ad75a88ab368bb6b9b5a7
 RUN apk upgrade --no-cache && apk add --no-cache rsync=3.5.2-r1 rrsync=3.5.2-r1
 
 COPY --chmod=0755 entry.sh /file-server-entry.sh
+# The pod mounts each key file read-only. The base script then ends with no message,
+# because its `[ -w ] && chmod` is false under `set -e`.
+RUN old='[ -w "${f}" ] && chmod 644 "${f}"' \
+ && grep -qF "$old" /entry.sh \
+ && sed -i 's/\[ -w "${f}" \] \&\& chmod 644 "${f}"/if [ -w "${f}" ]; then chmod 644 "${f}"; fi/' /entry.sh \
+ && ! grep -qF "$old" /entry.sh
 
 ENTRYPOINT ["/file-server-entry.sh"]
 # ENTRYPOINT drops the CMD of the base image.
