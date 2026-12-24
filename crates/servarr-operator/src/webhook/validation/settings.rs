@@ -202,3 +202,7 @@ pub(super) fn validate_indexer_definition_names(spec: &ServarrAppSpec, errors: &
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "admin_secret_tests.rs"]
+mod admin_secret_tests;

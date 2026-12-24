@@ -108,6 +108,7 @@ spec:
                 - Unpackerr
                 - Cleanuparr
                 - Houndarr
+                - FileServer
                 - Overseerr
                 type: string
               appConfig:
@@ -121,6 +122,8 @@ spec:
                   - prowlarr
                 - required:
                   - sshBastion
+                - required:
+                  - fileServer
                 - required:
                   - seerr
                 - required:
@@ -513,6 +516,66 @@ spec:
                         default: true
                         description: Remove failed, stalled, and slow downloads from the *arr queues.
                         type: boolean
+                    type: object
+                  fileServer:
+                    description: 'The read-only file server. Design: docs/superpowers/specs/2026-12-24-ssh-file-server-design.md'
+                    properties:
+                      sftpParentRefs:
+                        default: []
+                        description: Gateway parents of the SFTP route. `gateway.parentRefs` serves the rsync port.
+                        items:
+                          properties:
+                            name:
+                              type: string
+                            namespace:
+                              default: ''
+                              type: string
+                            sectionName:
+                              default: ''
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                      users:
+                        default: []
+                        description: Sync users. Each one reads only the folders listed for it.
+                        items:
+                          description: A sync user of the file server.
+                          properties:
+                            allFolders:
+                              default: false
+                              description: Let the user read every library volume and NFS mount.
+                              type: boolean
+                            folders:
+                              default: []
+                              description: |-
+                                Library folders that the user can read. Each entry is the name of a volume or
+                                NFS mount, with an optional path below it, such as `tv/Taskmaster`.
+                              items:
+                                type: string
+                              type: array
+                            gid:
+                              description: Group ID.
+                              format: int64
+                              type: integer
+                            name:
+                              description: Username.
+                              type: string
+                            publicKeys:
+                              default: ''
+                              description: SSH public keys (one per line).
+                              type: string
+                            uid:
+                              description: User ID. The user reads the library with this ID.
+                              format: int64
+                              type: integer
+                          required:
+                          - gid
+                          - name
+                          - uid
+                          type: object
+                        type: array
                     type: object
                   lidarr:
                     description: Configuration for the Lidarr application.

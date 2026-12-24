@@ -45,7 +45,9 @@ tool -v "$id-alice:/a" -v "$id-bob:/b" "$image" -c '
 
 tool -v "$id-conf:/c" -v "$here/testdata:/t:ro" "$image" -c 'cp /t/10-servarr-files.conf /c/'
 
-docker run -d --name "$server" --network "$id" \
+docker run -d --name "$server" --network "$id" --cap-drop ALL \
+  --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+  --cap-add NET_BIND_SERVICE --cap-add SYS_CHROOT \
   -e "SSH_USERS=alice:1000:1000:/bin/sh,bob:1001:1001:/bin/sh,carol:1002:1002:/bin/sh" \
   -v "$id-keys:/etc/authorized_keys:ro" \
   -v "$id-conf:/etc/ssh/sshd_config.d:ro" \

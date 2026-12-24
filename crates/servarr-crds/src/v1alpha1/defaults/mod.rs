@@ -48,6 +48,7 @@ impl AppDefaults {
             "linuxserver" => Self::linuxserver_base(img.port, img.downloads, img.probe_path),
             "nonroot" => Self::nonroot_base(img.port, img.downloads, img.probe_path),
             "sshd" => Self::sshd_base(img.port),
+            "file-server" => Self::file_server_base(img.port),
             other => {
                 return Err(format!(
                     "unknown security profile in image-defaults.toml: {other}"
@@ -324,6 +325,21 @@ impl AppDefaults {
         }
     }
 }
+
+impl AppDefaults {
+    /// The file server runs `sshd` as the bastion does, with one port for each protocol.
+    fn file_server_base(rsync_port: i32) -> Self {
+        let mut defaults = Self::sshd_base(rsync_port);
+        defaults.service.ports = vec![
+            sport("rsync", rsync_port),
+            sport("sftp", FILE_SERVER_SFTP_PORT),
+        ];
+        defaults
+    }
+}
+
+/// The SFTP port of the file server. The rsync port comes from `image-defaults.toml`.
+pub const FILE_SERVER_SFTP_PORT: i32 = 2223;
 
 /// Mount paths the operator injects outside `PersistenceSpec` for certain app
 /// types — see `servarr_resources::deployment::build_volume_mounts`, which

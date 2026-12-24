@@ -12,6 +12,7 @@ networking, backups, and cross-app integration.
 | Plex | Media server | 32400 | 0 - Media Servers |
 | Jellyfin | Media server | 8096 | 0 - Media Servers |
 | SshBastion | SSH jump host | 2222 | 0 - Media Servers |
+| FileServer | Read-only file sync (rsync, SFTP) | 2222, 2223 | 0 - Media Servers |
 | SABnzbd | Usenet client | 8080 | 1 - Download Clients |
 | Transmission | BitTorrent client | 9091 | 1 - Download Clients |
 | Sonarr | TV management | 8989 | 2 - Media Managers |
