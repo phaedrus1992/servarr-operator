@@ -448,16 +448,8 @@ fn build_volume_mounts(persistence: &PersistenceSpec, app: &ServarrApp) -> Vec<V
                 ..Default::default()
             });
         }
+        mounts.extend(crate::ssh_bastion::rsync_mounts(&sc.users));
         for user in &sc.users {
-            if user.mode == SshMode::RestrictedRsync || user.mode == SshMode::Rsync {
-                mounts.push(VolumeMount {
-                    name: "restricted-rsync".into(),
-                    mount_path: format!("/usr/local/bin/restricted-rsync-{}", user.name),
-                    sub_path: Some(format!("restricted-rsync-{}.sh", user.name)),
-                    read_only: Some(true),
-                    ..Default::default()
-                });
-            }
             // Shell mode: per-user ~/.ssh PVC for persistent SSH client state
             if user.mode == SshMode::Shell {
                 mounts.push(VolumeMount {
@@ -815,16 +807,7 @@ fn build_env_vars(
         let ssh_users: Vec<String> = sc
             .users
             .iter()
-            .map(|u| {
-                let shell = u.shell.clone().unwrap_or_else(|| {
-                    if u.mode == SshMode::RestrictedRsync || u.mode == SshMode::Rsync {
-                        format!("/usr/local/bin/restricted-rsync-{}", u.name)
-                    } else {
-                        "/bin/sh".to_string()
-                    }
-                });
-                format!("{}:{}:{}:{}", u.name, u.uid, u.gid, shell)
-            })
+            .map(crate::ssh_bastion::ssh_users_entry)
             .collect();
         env.push(EnvVar {
             name: "SSH_USERS".into(),
@@ -854,9 +837,11 @@ fn build_env_vars(
             });
         }
         if sc.disable_sftp {
+            // Two entries of one name fail the apply of the Deployment.
+            env.retain(|existing| existing.name != "DISABLE_SFTP");
             env.push(EnvVar {
-                name: "SFTP_MODE".into(),
-                value: Some("false".into()),
+                name: "DISABLE_SFTP".into(),
+                value: Some("true".into()),
                 ..Default::default()
             });
         }

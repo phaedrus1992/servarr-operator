@@ -777,9 +777,16 @@ fn resolve_persistence_mount_path_collisions() {
         Case {
             app_type: AppType::Sonarr,
             setup: no_setup,
+            mount_path: "/downloads/./music",
+            expect_err: true,
+            expect_err_contains: Some("must not contain '.' or '..'"),
+        },
+        Case {
+            app_type: AppType::Sonarr,
+            setup: no_setup,
             mount_path: "/downloads/../music",
             expect_err: true,
-            expect_err_contains: Some("must not contain '..'"),
+            expect_err_contains: Some("must not contain '.' or '..'"),
         },
         Case {
             app_type: AppType::Transmission,

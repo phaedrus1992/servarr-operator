@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::Value;
 use servarr_crds::{AppDefaults, ServarrApp};
 
-use super::super::{Failure, failure};
+use crate::controller::cleanuparr_settings::{Failure, failure};
 
 /// The mount paths of the Cleanuparr volumes that can hold downloads: every volume except
 /// the config volume.

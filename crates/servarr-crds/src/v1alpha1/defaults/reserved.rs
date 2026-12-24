@@ -45,6 +45,17 @@ pub fn operator_reserved_mounts(spec: &ServarrAppSpec) -> Vec<(&'static str, &'s
         reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
         reserved.push(("/etc/authorized_keys", "authorized-keys"));
     }
+    if let Some(AppConfig::SshBastion(sc)) = &spec.app_config
+        && sc
+            .users
+            .iter()
+            .any(|u| matches!(u.mode, SshMode::Rsync | SshMode::RestrictedRsync))
+    {
+        reserved.push((
+            "/etc/ssh/sshd_config.d/10-servarr-rsync.conf",
+            "restricted-rsync",
+        ));
+    }
     reserved
 }
 

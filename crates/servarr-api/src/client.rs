@@ -51,6 +51,12 @@ impl From<reqwest::Error> for ApiError {
 /// The `Transport` kind of a redirect that the client did not follow.
 pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
 
+/// The `Transport` kinds of a failed read-back. Their `detail` is a
+/// [`ApiError::log_summary`], so it is safe to show.
+pub(crate) const REGISTRATION_READ_BACK: &str = "the registration read-back failed";
+pub(crate) const MODE_READ_BACK: &str =
+    "the search-mode read-back failed after the update was sent";
+
 impl ApiError {
     /// Tell if the client refused to follow a redirect. A retry gets the same answer.
     pub fn is_redirect_refused(&self) -> bool {
@@ -97,6 +103,11 @@ impl ApiError {
             Self::InvalidUrl(_) => "invalid base URL".to_string(),
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
+            Self::Transport { kind, detail }
+                if [REGISTRATION_READ_BACK, MODE_READ_BACK].contains(kind) =>
+            {
+                format!("{kind}: {detail}")
+            }
             Self::Transport { kind, .. } => (*kind).to_string(),
             Self::UnexpectedPage(detail) => detail.clone(),
             Self::Rejected(reason) => (*reason).to_string(),

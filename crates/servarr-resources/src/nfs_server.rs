@@ -121,20 +121,7 @@ pub fn build_statefulset(
                         name: "mkdir".to_string(),
                         image: Some("busybox:latest".to_string()),
                         image_pull_policy: Some("IfNotPresent".to_string()),
-                        command: Some(vec!["sh".to_string(), "-c".to_string(), {
-                            let dirs = [
-                                nfs.movies_path.as_str(),
-                                nfs.tv_path.as_str(),
-                                nfs.music_path.as_str(),
-                                nfs.movies_4k_path.as_str(),
-                                nfs.tv_4k_path.as_str(),
-                            ]
-                            .iter()
-                            .map(|p| format!("{EXPORT_DIR}{p}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                            format!("mkdir -p {dirs}")
-                        }]),
+                        command: Some(mkdir_command(nfs)),
                         volume_mounts: Some(vec![VolumeMount {
                             name: DATA_VOLUME.to_string(),
                             mount_path: EXPORT_DIR.to_string(),
@@ -266,5 +253,37 @@ pub fn build_service(stack_name: &str, namespace: &str, owner_ref: OwnerReferenc
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// `mkdir` gets the paths of the spec as arguments, so a shell never reads them.
+fn mkdir_command(nfs: &NfsServerSpec) -> Vec<String> {
+    let paths = [
+        &nfs.movies_path,
+        &nfs.tv_path,
+        &nfs.music_path,
+        &nfs.movies_4k_path,
+        &nfs.tv_4k_path,
+    ];
+    ["mkdir".to_string(), "-p".to_string()]
+        .into_iter()
+        .chain(paths.iter().map(|path| format!("{EXPORT_DIR}{path}")))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_export_paths_reach_mkdir_as_arguments_and_not_through_a_shell() {
+        let nfs = NfsServerSpec {
+            movies_path: "/movies;id".into(),
+            ..Default::default()
+        };
+        let command = mkdir_command(&nfs);
+        assert_eq!(command[..2], ["mkdir", "-p"]);
+        assert_eq!(command[2], format!("{EXPORT_DIR}/movies;id"));
+        assert_eq!(command.len(), 7);
     }
 }
