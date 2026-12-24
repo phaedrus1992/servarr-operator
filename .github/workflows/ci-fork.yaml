@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Run actionlint
-        uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
+        uses: reviewdog/action-actionlint@baca625080939c679f32b67cc19d618524b0adc2 # v1.85.2
 
   zizmor:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'zizmor' || 'zizmor (not a fork)' }}
@@ -63,7 +63,7 @@ jobs:
           # and the same audit fires on the local action references in ci.yaml and _ci.yaml.
           # actionlint rejects the $/... replacement, so stay on the last audited release
           # that accepts the current syntax.
-          version: 1.29.0
+          version: 1.33.1
 
   pre-commit-config-lint:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'pre-commit-config-lint' || 'pre-commit-config-lint (not a fork)' }}
@@ -300,7 +300,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny
 
@@ -371,7 +371,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
@@ -408,7 +408,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-shear
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-shear
 
