@@ -127,6 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Read a Houndarr session cookie as cleared when a later `Set-Cookie` clears it (#1007).
 - Create the NFS server export folders without a shell, so a path cannot run a command.
 - Apply the authorized-keys Secret before the Deployment that mounts it.
+- Fix the SSH bastion pod not starting for a shell user, because the `setup-ssh-home` step could not set the mode of `~/.ssh`.
 - Do not adopt a Houndarr instance after Houndarr refused the registration of the app (#1017).
 - Skip the download-client name check when the Cleanuparr download cleaner is off (#1018).
 - Reject a `.` segment in `ignoredRootDirs`, as `..` already is (#1034). An update of an object that holds one is now refused, and the operator applies no Cleanuparr setting of a stored object until the path is corrected.

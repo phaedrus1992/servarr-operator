@@ -358,3 +358,50 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn the_home_folder_mode_changes_while_root_owns_it() {
+    let app = ServarrApp {
+        metadata: kube::api::ObjectMeta {
+            name: Some("jump".into()),
+            namespace: Some("infra".into()),
+            uid: Some("uid-jump".into()),
+            ..Default::default()
+        },
+        spec: servarr_crds::ServarrAppSpec {
+            app: servarr_crds::AppType::SshBastion,
+            app_config: Some(servarr_crds::AppConfig::SshBastion(
+                servarr_crds::SshBastionConfig {
+                    users: vec![servarr_crds::SshUser {
+                        name: "admin".into(),
+                        uid: 1000,
+                        gid: 1000,
+                        public_keys: "ssh-ed25519 AAAA admin".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        },
+        status: None,
+    };
+    let deployment =
+        servarr_resources::deployment::build(&app, &Default::default()).expect("deployment");
+    let pod = deployment.spec.and_then(|s| s.template.spec).expect("pod");
+    let script = pod
+        .init_containers
+        .into_iter()
+        .flatten()
+        .find(|c| c.name == "setup-ssh-home")
+        .and_then(|c| c.command)
+        .and_then(|c| c.last().cloned())
+        .expect("script");
+    let at = |line: &str| {
+        script
+            .find(line)
+            .unwrap_or_else(|| panic!("{line}: {script}"))
+    };
+    assert!(at("chown 0:0 /home/admin/.ssh") < at("chmod 700 /home/admin/.ssh"));
+    assert!(at("chmod 700 /home/admin/.ssh") < at("chown 1000:1000 /home/admin/.ssh"));
+}

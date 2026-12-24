@@ -1542,7 +1542,7 @@ echo "Authorized keys copied and permissions set."
             .iter()
             .map(|u| {
                 format!(
-                    "mkdir -p /home/{name}/.ssh\nchown {uid}:{gid} /home/{name}/.ssh\nchmod 700 /home/{name}/.ssh",
+                    "mkdir -p /home/{name}/.ssh\nchown 0:0 /home/{name}/.ssh\nchmod 700 /home/{name}/.ssh\nchown {uid}:{gid} /home/{name}/.ssh",
                     name = u.name,
                     uid = u.uid,
                     gid = u.gid,
@@ -1551,6 +1551,8 @@ echo "Authorized keys copied and permissions set."
             .collect::<Vec<_>>()
             .join("\n");
 
+        // The pod has no FOWNER, so the mode changes only while root owns the folder, and
+        // a restart finds a folder that the user owns.
         let setup_script =
             format!("#!/bin/sh\nset -e\n{setup_cmds}\necho 'SSH home dirs ready.'\n");
 
