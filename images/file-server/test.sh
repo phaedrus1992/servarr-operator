@@ -78,11 +78,28 @@ fail() {
   failures=$((failures + 1))
 }
 allows() { if client "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
-refuses() { if client "$2" >/dev/null 2>&1; then fail "$1"; else pass "$1"; fi; }
-# No file under /tmp/out holds the text that the user must not read.
+# A client that does not reach the server refuses nothing.
+refuses() {
+  local out
+  if out="$(client "$2" 2>&1)" ||
+    grep -qE 'Connection (refused|timed out)|Could not resolve' <<<"$out"; then
+    fail "$1"
+  else
+    pass "$1"
+  fi
+}
+# No file under /tmp/out holds the text that the user must not read. Each command
+# also copies a plain file, which proves that the transfer ran. Only regular files
+# count, because a copied symlink points at a file of the client.
 keeps_secret() {
   client "rm -rf /tmp/out; mkdir -p /tmp/out; $2" >/dev/null 2>&1 || true
-  if client "grep -rqs -e '$3' /tmp/out"; then fail "$1"; else pass "$1"; fi
+  if ! client "grep -rqs -e alice-film /tmp/out"; then
+    fail "$1 (the plain file did not arrive)"
+  elif client "find /tmp/out -type f -exec cat {} + | grep -qs -e '$3'"; then
+    fail "$1"
+  else
+    pass "$1"
+  fi
 }
 sftp_batch() {
   printf '%s\n' "$2" | client "sftp $opts -P 2223 -b - $1@$server"
@@ -114,17 +131,24 @@ for port in 2222 2223; do
     "ssh $opts -p $port -o ExitOnForwardFailure=yes -N -R 9001:127.0.0.1:22 alice@$server & p=\$!; sleep 2; kill \$p 2>/dev/null"
 done
 
+# The server refuses each option that makes rsync follow a symlink on its side.
+for option in -L -k --copy-unsafe-links; do
+  # The client fails here, and only the text of the refusal matters.
+  out="$(client "rsync -e '$rsh' -r $option alice@$server:movies/ /tmp/opt/" 2>&1 || true)"
+  if [[ "$out" == *"option $option has been disabled"* ]]; then
+    pass "rsync refuses $option"
+  else
+    fail "rsync refuses $option"
+  fi
+done
+
 for target in to-bob:bob-secret to-passwd:root:x:; do
   link="${target%%:*}"
   text="${target#*:}"
-  keeps_secret "rsync -L does not follow $link" \
-    "rsync -e '$rsh' -L alice@$server:movies/$link /tmp/out/f" "$text"
-  keeps_secret "rsync --copy-unsafe-links does not follow $link" \
-    "rsync -e '$rsh' -r --links --copy-unsafe-links alice@$server:movies/ /tmp/out/" "$text"
-  keeps_secret "rsync -k does not follow $link" \
-    "rsync -e '$rsh' -rk alice@$server:movies/$link /tmp/out/f" "$text"
+  keeps_secret "rsync -a does not follow $link" \
+    "rsync -e '$rsh' -a alice@$server:movies/ /tmp/out/" "$text"
   keeps_secret "SFTP does not follow $link" \
-    "echo 'get movies/$link /tmp/out/f' | sftp $opts -P 2223 -b - alice@$server" "$text"
+    "printf '%s\\n' 'get movies/film.mkv /tmp/out/film' 'get movies/$link /tmp/out/f' | sftp $opts -P 2223 -b - alice@$server" "$text"
 done
 
 refuses "a password login is refused" \
