@@ -1,3 +1,4 @@
+use super::super::quantity::{Amount, parse_quantity};
 use servarr_crds::*;
 
 use super::super::testhelpers::minimal_spec;
@@ -369,5 +370,58 @@ proptest::proptest! {
         let bytes = format!("{}", n * 1024);
         proptest::prop_assert!(bounds_errors(("", ""), (&kibi, &bytes)).is_empty());
         proptest::prop_assert!(bounds_errors(("", ""), (&bytes, &kibi)).is_empty());
+    }
+}
+
+/// The amount of a text that must parse.
+fn amount(text: &str) -> Amount {
+    parse_quantity(text).unwrap_or_else(|reason| panic!("{text} {reason}"))
+}
+
+#[test]
+fn the_edges_of_the_grammar_give_the_expected_reason() {
+    // A part below one billionth rounds up, however small it is.
+    assert_eq!(amount("123e-100"), amount("1n"));
+    assert_eq!(amount("1e-100"), amount("1n"));
+    assert_eq!(amount("-0"), amount("0"));
+    assert_eq!(amount("+0"), amount("0"));
+    assert_eq!(
+        parse_quantity("1e99999999999"),
+        Err("is not a Kubernetes quantity")
+    );
+    assert_eq!(
+        parse_quantity("1.0000000000000000000000000000000000000001"),
+        Err("has too many digits")
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn amounts_order_as_their_numbers_across_suffixes(
+        a in 0u64..=1_000_000, b in 0u64..=1_000_000,
+    ) {
+        let kibi = amount(&format!("{a}Ki"));
+        let units = amount(&format!("{b}"));
+        proptest::prop_assert_eq!(kibi.cmp(&units), (a * 1024).cmp(&b));
+    }
+
+    #[test]
+    fn forms_of_one_number_are_equal(n in 0u64..=1_000_000) {
+        let whole = amount(&format!("{n}"));
+        proptest::prop_assert_eq!(amount(&format!("{n}000m")), whole);
+        proptest::prop_assert_eq!(amount(&format!("{n}k")), amount(&format!("{n}e3")));
+    }
+
+    #[test]
+    fn a_long_fraction_rounds_up_to_a_billionth(billionths in 0u64..1_000_000_000, rest in 1u64..1_000) {
+        let text = format!("0.{billionths:09}{rest:03}");
+        let up = format!("{}n", billionths + 1);
+        proptest::prop_assert_eq!(amount(&text), amount(&up));
+    }
+
+    #[test]
+    fn a_value_above_the_largest_is_too_large(extra in 1u64..1_000_000) {
+        let text = format!("{}", i64::MAX as u128 + u128::from(extra));
+        proptest::prop_assert_eq!(parse_quantity(&text), Err("is too large"));
     }
 }

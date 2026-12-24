@@ -12,6 +12,7 @@ const LARGEST: u128 = i64::MAX as u128 * 1_000_000_000;
 
 const TOO_LARGE: &str = "is too large";
 const MALFORMED: &str = "is not a Kubernetes quantity";
+const TOO_MANY_DIGITS: &str = "has too many digits";
 
 /// Read one resource quantity, such as `500m`, `1.5Gi` or `1e3`.
 ///
@@ -29,22 +30,22 @@ pub(super) fn parse_quantity(text: &str) -> Result<Amount, &'static str> {
         return Err(MALFORMED);
     }
     let (binary, exponent) = multiplier(suffix).ok_or(MALFORMED)?;
-    if text.starts_with('-') {
-        return Err("must not be negative");
-    }
-
     let fraction = fraction.trim_end_matches('0');
     let mut mantissa: u128 = 0;
     for digit in whole.bytes().chain(fraction.bytes()) {
         mantissa = mantissa
             .checked_mul(10)
             .and_then(|m| m.checked_add(u128::from(digit.saturating_sub(b'0'))))
-            .ok_or(TOO_LARGE)?;
+            .ok_or(TOO_MANY_DIGITS)?;
+    }
+    // As Kubernetes does, accept `-0`.
+    if text.starts_with('-') && mantissa != 0 {
+        return Err("must not be negative");
     }
     // Nine more powers of ten turn units into billionths.
     let places = i32::try_from(fraction.len()).map_err(|_| TOO_LARGE)?;
     let power = exponent.saturating_add(9).saturating_sub(places);
-    scale(mantissa.checked_mul(binary).ok_or(TOO_LARGE)?, power)
+    scale(mantissa.checked_mul(binary).ok_or(TOO_MANY_DIGITS)?, power)
 }
 
 /// Apply a power of ten. A part below one billionth rounds up, as Kubernetes does.
