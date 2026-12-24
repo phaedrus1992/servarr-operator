@@ -100,7 +100,10 @@ The file server has its own host key, so a client asks you to accept it once.
 ## Two limits to know
 
 - A folder path that does not exist on the volume is created there, empty, by the kubelet. Check the spelling of each entry in `folders`.
-- The file server has a `NetworkPolicy` that allows its two ports in and nothing out. It has an effect only when the network plugin of the cluster enforces `NetworkPolicy`.
+- When the volume refuses that write, such as a read-only NFS export, the pod does not start.
+- A `MediaStack` no longer adds its NFS library mounts to the SSH bastion. It adds them to the `FileServer`.
+- A sync user needs a `uid` of 1000 or above, not 65534.
+- The file server has a `NetworkPolicy` that allows its two ports in and nothing out. It has an effect only when the network plugin of the cluster enforces `NetworkPolicy`. `networkPolicy: false` removes it.
 
 ## Routes
 

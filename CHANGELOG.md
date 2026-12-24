@@ -125,7 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Say that the Houndarr search-mode update was sent when its read-back fails (#1057).
 - Read a Houndarr session cookie as cleared when a later `Set-Cookie` clears it (#1007).
 - Create the NFS server export folders without a shell, so a path cannot run a command.
-- Apply the SSH bastion Secret and ConfigMap before the Deployment that mounts them.
+- Apply the authorized-keys Secret before the Deployment that mounts it.
 - Do not adopt a Houndarr instance after Houndarr refused the registration of the app (#1017).
 - Skip the download-client name check when the Cleanuparr download cleaner is off (#1018).
 - Reject a `.` segment in `ignoredRootDirs`, as `..` already is (#1034). An update of an object that holds one is now refused, and the operator applies no Cleanuparr setting of a stored object until the path is corrected.

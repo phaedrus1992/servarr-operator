@@ -558,13 +558,12 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // The Deployment mounts the derived rpc-password Secret, so it must exist first (#848).
     rpc_password::ensure_rpc_password_secret(client, &app, &ns, &recorder, &obj_ref).await?;
 
-    // The bastion Secret and ConfigMap come first: a new pod mounts keys of them with
-    // subPath, and a key that does not exist yet becomes a directory.
-    // Build and apply SSH bastion authorized-keys Secret
+    // The key Secret and the file server ConfigMap come first: a new pod mounts keys of
+    // them with subPath, and a key that does not exist yet becomes a directory.
     if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
         let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
         let secret_api = Api::<Secret>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, secret_name, "SSA: applying SSH bastion authorized-keys Secret");
+        tracing::debug!(%name, secret_name, "SSA: applying authorized-keys Secret");
         secret_api
             .patch(secret_name, &pp, &Patch::Apply(&secret))
             .await

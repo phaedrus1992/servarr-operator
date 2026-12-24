@@ -33,7 +33,8 @@ tool -v "$id-client-keys:/ck" -v "$id-keys:/ak" "$image" -c '
   for u in alice bob carol; do cp /ck/id.pub /ak/$u; done
   chmod 755 /ak && chmod 644 /ak/*'
 
-# The data belongs to the sync user, so only the read-only mount refuses a write.
+# The data belongs to the sync user, so file ownership does not refuse a write. The
+# read-only mount and the sshd settings do.
 tool -v "$id-alice:/a" -v "$id-bob:/b" "$image" -c '
   set -e
   echo alice-film >/a/film.mkv

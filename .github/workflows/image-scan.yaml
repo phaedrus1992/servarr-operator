@@ -1,5 +1,6 @@
 # Scheduled vulnerability scan of the published images (#955).
-# The PR-time twins live in ci.yaml (image-scan job) and file-server-image.yaml.
+# The scans before a release are in ci.yaml (image-scan job) and, on push,
+# file-server-image.yaml.
 # This one watches what actually shipped.
 name: Image Scan
 

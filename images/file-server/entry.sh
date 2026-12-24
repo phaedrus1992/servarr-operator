@@ -4,9 +4,20 @@
 # group ID or use one that the image has.
 set -euo pipefail
 
+# A user with no mounted folder still needs a folder, and ChrootDirectory needs one
+# that only root can write.
+mkdir -p /srv/users
+chmod 0755 /srv/users
+
 IFS=',' read -ra entries <<<"${SSH_USERS:-}"
 for entry in "${entries[@]}"; do
   IFS=':' read -ra fields <<<"$entry"
+  name="${fields[0]:-}"
+  if [[ -n "$name" ]]; then
+    mkdir -p "/srv/users/$name"
+    chown root:root "/srv/users/$name"
+    chmod 0755 "/srv/users/$name"
+  fi
   gid="${fields[2]:-}"
   if [[ -n "$gid" ]] && ! getent group "$gid" >/dev/null; then
     groupadd -g "$gid" "g$gid"

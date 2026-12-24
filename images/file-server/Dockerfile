@@ -5,7 +5,6 @@ FROM quay.io/panubo/sshd:1.10.0@sha256:6d54f749fe1817628528ad75a88ab368bb6b9b5a7
 # The upgrade takes the security fixes that the base image tag does not have.
 RUN apk upgrade --no-cache && apk add --no-cache rsync=3.5.2-r1 rrsync=3.5.2-r1
 
-COPY --chmod=0755 10-users.sh /etc/entrypoint.d/10-users.sh
 COPY --chmod=0755 entry.sh /file-server-entry.sh
 
 ENTRYPOINT ["/file-server-entry.sh"]
