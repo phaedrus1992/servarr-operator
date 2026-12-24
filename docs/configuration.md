@@ -792,7 +792,7 @@ The library is the `persistence` volumes and NFS mounts of the resource, except 
 | Field | Type | Default |
 |---|---|---|
 | `name` | `string` | -- |
-| `uid` | `int64` | -- (above 0, one for each user) |
+| `uid` | `int64` | -- (1000 or above, not 65534, one for each user) |
 | `gid` | `int64` | -- (above 0, users can share it) |
 | `publicKeys` | `string` | `""` (one key per line) |
 | `folders` | `[]string` | `[]` (the user sees nothing) |

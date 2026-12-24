@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use servarr_crds::{AppConfig, FileUser, HOST_KEYS_VOLUME, ServarrAppSpec, folder_segments};
+use servarr_crds::{
+    AppConfig, FileUser, HOST_KEYS_VOLUME, MIN_SYNC_UID, ServarrAppSpec, folder_segments,
+};
 
 pub(super) fn validate_file_server(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     let Some(AppConfig::FileServer(ref config)) = spec.app_config else {
@@ -53,12 +55,18 @@ fn validate_identity(user: &FileUser, errors: &mut Vec<String>) {
              and must not be a system account"
         ));
     }
-    for (field, id) in [("uid", user.uid), ("gid", user.gid)] {
-        if id <= 0 {
-            errors.push(format!(
-                "appConfig.fileServer.users[{name:?}].{field} must be above 0, got {id}"
-            ));
-        }
+    if !user.has_valid_uid() {
+        errors.push(format!(
+            "appConfig.fileServer.users[{name:?}].uid must be {MIN_SYNC_UID} or above and not \
+             65534, got {}",
+            user.uid
+        ));
+    }
+    if user.gid <= 0 {
+        errors.push(format!(
+            "appConfig.fileServer.users[{name:?}].gid must be above 0, got {}",
+            user.gid
+        ));
     }
 }
 
@@ -222,5 +230,18 @@ mod tests {
         assert_eq!(same_name.len(), 1, "{same_name:?}");
         let same_uid = errors_for(vec![user("alice", 1000, &[]), user("bob", 1000, &[])]);
         assert_eq!(same_uid.len(), 1, "{same_uid:?}");
+    }
+
+    #[test]
+    fn a_uid_or_name_of_an_image_account_is_refused() {
+        for (name, uid) in [
+            ("alice", 33),
+            ("alice", 999),
+            ("alice", 65534),
+            ("ftp", 1000),
+        ] {
+            let errors = errors_for(vec![user(name, uid, &[])]);
+            assert_eq!(errors.len(), 1, "{name} {uid}: {errors:?}");
+        }
     }
 }

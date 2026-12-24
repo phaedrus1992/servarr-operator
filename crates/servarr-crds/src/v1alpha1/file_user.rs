@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 
 /// Accounts that the image already has. A sync user with one of these names would
 /// not get its own uid.
-const SYSTEM_ACCOUNTS: &[&str] = &["root", "bin", "daemon", "nobody", "sshd"];
+const SYSTEM_ACCOUNTS: &[&str] = &[
+    "root", "bin", "daemon", "lp", "sync", "shutdown", "halt", "mail", "news", "uucp", "cron",
+    "ftp", "sshd", "games", "ntp", "guest", "nobody",
+];
+
+/// Lower uids belong to the accounts of the image.
+pub const MIN_SYNC_UID: i64 = 1000;
+/// The uid of `nobody`.
+const NOBODY_UID: i64 = 65534;
 
 /// A sync user of the file server.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
@@ -39,7 +47,12 @@ impl FileUser {
     /// Whether the server can make this account. The webhook can be off, so the builder
     /// asks again.
     pub fn is_buildable(&self) -> bool {
-        self.has_valid_name() && self.uid > 0 && self.gid > 0
+        self.has_valid_name() && self.has_valid_uid() && self.gid > 0
+    }
+
+    /// Whether the uid is free for a sync account.
+    pub fn has_valid_uid(&self) -> bool {
+        self.uid >= MIN_SYNC_UID && self.uid != NOBODY_UID
     }
 }
 
