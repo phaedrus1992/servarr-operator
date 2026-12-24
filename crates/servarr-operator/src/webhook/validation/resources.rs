@@ -1,5 +1,7 @@
 use servarr_crds::{AppConfig, RouteType, ServarrAppSpec};
 
+use super::quantity::parse_quantity;
+
 pub(super) fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
     let check_port = |port: i32, label: &str, errors: &mut Vec<String>| {
         if !(1..=65535).contains(&port) {
@@ -31,34 +33,42 @@ pub(super) fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<Strin
 }
 
 pub(super) fn validate_resource_bounds(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
-    if let Some(ref res) = spec.resources {
-        // A value that does not parse skips the comparison below, so a
-        // negative or non-finite CPU quantity needs its own error.
-        for (field, value) in [("limits", &res.limits.cpu), ("requests", &res.requests.cpu)] {
-            if is_negative_or_non_finite(value) {
-                errors.push(format!(
-                    "resources.{field}.cpu ({value}) is not a valid CPU quantity; \
-                     use a value such as \"500m\" or \"1\""
-                ));
+    let Some(ref res) = spec.resources else {
+        return;
+    };
+    for (name, example, limit, request) in [
+        (
+            "cpu",
+            "\"500m\" or \"1\"",
+            &res.limits.cpu,
+            &res.requests.cpu,
+        ),
+        (
+            "memory",
+            "\"512Mi\" or \"1.5Gi\"",
+            &res.limits.memory,
+            &res.requests.memory,
+        ),
+    ] {
+        // An empty string means that the value is not set.
+        let mut check = |side: &str, value: &str| {
+            if value.is_empty() {
+                return None;
             }
-        }
-        if let (Some(limit_val), Some(req_val)) =
-            (parse_cpu(&res.limits.cpu), parse_cpu(&res.requests.cpu))
-            && limit_val < req_val
+            parse_quantity(value)
+                .map_err(|reason| {
+                    errors.push(format!(
+                        "resources.{side}.{name} ({value}) {reason}; use a value such as {example}"
+                    ));
+                })
+                .ok()
+        };
+        let parsed = (check("limits", limit), check("requests", request));
+        if let (Some(limit_value), Some(request_value)) = parsed
+            && limit_value < request_value
         {
             errors.push(format!(
-                "resources.limits.cpu ({}) must be >= resources.requests.cpu ({})",
-                res.limits.cpu, res.requests.cpu
-            ));
-        }
-        if let (Some(limit_val), Some(req_val)) = (
-            parse_memory(&res.limits.memory),
-            parse_memory(&res.requests.memory),
-        ) && limit_val < req_val
-        {
-            errors.push(format!(
-                "resources.limits.memory ({}) must be >= resources.requests.memory ({})",
-                res.limits.memory, res.requests.memory
+                "resources.limits.{name} ({limit}) must be >= resources.requests.{name} ({request})"
             ));
         }
     }
@@ -86,57 +96,6 @@ pub(super) fn validate_gateway_hosts(spec: &ServarrAppSpec, errors: &mut Vec<Str
             }
         }
     }
-}
-
-fn is_negative_or_non_finite(cpu: &str) -> bool {
-    let number = cpu.strip_suffix('m').unwrap_or(cpu);
-    number.starts_with('-') || number.parse::<f64>().is_ok_and(|v| !v.is_finite())
-}
-
-/// Parse CPU quantity to millicores for comparison.
-fn parse_cpu(s: &str) -> Option<u64> {
-    if s.is_empty() {
-        return None;
-    }
-    if let Some(m) = s.strip_suffix('m') {
-        m.parse().ok()
-    } else {
-        s.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| (v * 1000.0) as u64)
-    }
-}
-
-/// Parse memory quantity to bytes for comparison.
-fn parse_memory(s: &str) -> Option<u64> {
-    if s.is_empty() {
-        return None;
-    }
-    // A binary suffix comes before the decimal suffix that it ends with.
-    for (suffix, multiplier) in [
-        ("Ei", 1u64 << 60),
-        ("Pi", 1u64 << 50),
-        ("Ti", 1024u64 * 1024 * 1024 * 1024),
-        ("Gi", 1024 * 1024 * 1024),
-        ("Mi", 1024 * 1024),
-        ("Ki", 1024),
-        ("E", 1000 * 1000 * 1000 * 1000 * 1000 * 1000),
-        ("P", 1000 * 1000 * 1000 * 1000 * 1000),
-        ("T", 1000 * 1000 * 1000 * 1000),
-        ("G", 1000 * 1000 * 1000),
-        ("M", 1000 * 1000),
-        ("K", 1000),
-        ("k", 1000),
-    ] {
-        if let Some(num) = s.strip_suffix(suffix) {
-            return num
-                .parse::<u64>()
-                .ok()
-                .and_then(|v| v.checked_mul(multiplier));
-        }
-    }
-    s.parse().ok()
 }
 
 #[cfg(test)]

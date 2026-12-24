@@ -7,6 +7,42 @@ use servarr_crds::AppType;
 
 use super::{LOOPING_TAG_LABEL, LoopEntry};
 
+/// The item that holds the tag.
+#[derive(Debug, Clone, Copy)]
+enum ParentKind {
+    Series,
+    Movie,
+    Artist,
+}
+
+impl ParentKind {
+    /// Each app type is listed, so that a new one does not compile until it has an answer.
+    fn of(app_type: &AppType) -> Result<Self, String> {
+        match app_type {
+            AppType::Sonarr => Ok(Self::Series),
+            AppType::Radarr => Ok(Self::Movie),
+            AppType::Lidarr => Ok(Self::Artist),
+            AppType::Prowlarr
+            | AppType::Sabnzbd
+            | AppType::Transmission
+            | AppType::Tautulli
+            | AppType::Seerr
+            | AppType::Maintainerr
+            | AppType::Jackett
+            | AppType::Jellyfin
+            | AppType::Plex
+            | AppType::SshBastion
+            | AppType::Bazarr
+            | AppType::Subgen
+            | AppType::Unpackerr
+            | AppType::Cleanuparr
+            | AppType::Houndarr => Err(format!(
+                "cannot tag looping items: {app_type} has no item to tag"
+            )),
+        }
+    }
+}
+
 /// Sonarr tags the series, Radarr the movie, Lidarr the artist. The tag is added once per
 /// unique parent, and every existing tag is kept.
 ///
@@ -16,6 +52,7 @@ pub(super) async fn tag_looping_items(
     app_type: AppType,
     entries: &[LoopEntry],
 ) -> Result<(), String> {
+    let kind = ParentKind::of(&app_type)?;
     let tag_id = api
         .ensure_tag(LOOPING_TAG_LABEL)
         .await
@@ -25,11 +62,10 @@ pub(super) async fn tag_looping_items(
     let mut parents = BTreeSet::new();
     for entry in entries {
         let id = entry.content_id;
-        let parent = match app_type {
-            AppType::Sonarr => api.episode_series_id(id).await,
-            AppType::Radarr => Ok(id),
-            AppType::Lidarr => api.album_artist_id(id).await,
-            _ => return Ok(()),
+        let parent = match kind {
+            ParentKind::Series => api.episode_series_id(id).await,
+            ParentKind::Movie => Ok(id),
+            ParentKind::Artist => api.album_artist_id(id).await,
         };
         match parent {
             Ok(parent) => {
@@ -39,10 +75,10 @@ pub(super) async fn tag_looping_items(
         }
     }
     for parent in parents {
-        let added = match app_type {
-            AppType::Sonarr => api.add_tag_to_series(parent, tag_id).await,
-            AppType::Radarr => api.add_tag_to_movie(parent, tag_id).await,
-            _ => api.add_tag_to_artist(parent, tag_id).await,
+        let added = match kind {
+            ParentKind::Series => api.add_tag_to_series(parent, tag_id).await,
+            ParentKind::Movie => api.add_tag_to_movie(parent, tag_id).await,
+            ParentKind::Artist => api.add_tag_to_artist(parent, tag_id).await,
         };
         if let Err(e) = added {
             failed.push(failure("tag parent", parent, &e));

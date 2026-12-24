@@ -122,6 +122,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
 - Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
 - Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
+- Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
+- Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
+- Report a Houndarr instance that loses its app, after a rename in Houndarr when another instance has the app name, in the `ExistingRegistrationUnmanaged` condition (#1011).
+- Reject a `resources` CPU or memory value that is not a Kubernetes quantity, is negative, or is too large, and compare fractional values such as `1.5Gi` and `0.5m`. An update of an object that holds such a value, or a limit below its request, is now refused (#1023).
 - Reject a `.` segment in a volume or NFS `mountPath`, as `..` already is (#1054). An object that holds one is now refused, also when it is stored today.
 - Reject an empty segment such as `/data//x` in the SSH bastion `allowedPaths` (#975). An update of an object that holds one is now refused.
 - Say that the Houndarr search-mode update was sent when its read-back fails (#1057).

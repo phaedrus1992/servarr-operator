@@ -16,6 +16,7 @@ use ssh::{
 };
 use storage::{validate_persistence_collisions, validate_removed_default_volumes};
 
+mod quantity;
 mod resources;
 mod settings;
 mod ssh;
