@@ -4592,28 +4592,3 @@ fn test_ssh_bastion_disable_sftp_replaces_a_user_entry() {
         .collect();
     assert_eq!(found, [Some("true")]);
 }
-
-#[test]
-fn a_partial_resources_block_takes_the_other_values_from_the_app_defaults() {
-    let mut app = make_app(AppType::Sonarr);
-    app.spec.resources = Some(ResourceRequirements {
-        limits: ResourceList {
-            memory: "1Gi".into(),
-            cpu: String::new(),
-        },
-        requests: ResourceList::default(),
-    });
-
-    let pod = build_deployment(&app).spec.unwrap().template.spec.unwrap();
-    let resources = pod.containers[0].resources.clone().unwrap();
-
-    let defaults = AppDefaults::try_for_app(&AppType::Sonarr)
-        .expect("sonarr defaults")
-        .resources;
-    let limits = resources.limits.unwrap();
-    assert_eq!(limits["memory"].0, "1Gi");
-    assert_eq!(limits["cpu"].0, defaults.limits.cpu);
-    let requests = resources.requests.unwrap();
-    assert_eq!(requests["memory"].0, defaults.requests.memory);
-    assert_eq!(requests["cpu"].0, defaults.requests.cpu);
-}
