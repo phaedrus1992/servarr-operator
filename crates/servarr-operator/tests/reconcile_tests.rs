@@ -4464,3 +4464,21 @@ async fn test_media_stack_nfs_external_does_not_create_in_cluster_resources() {
     );
     // _ss_mock drop verifies expect(0)
 }
+
+/// Each verb that the operator needs for the removed wrapper ConfigMap is in both roles.
+#[test]
+fn chart_roles_let_the_operator_delete_a_configmap() {
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../charts/servarr-operator/templates");
+    for role in ["role.yaml", "clusterrole.yaml"] {
+        let text = std::fs::read_to_string(chart.join(role)).expect("role template");
+        let rule = text
+            .split("resources: [\"configmaps\"]")
+            .nth(1)
+            .and_then(|rest| rest.lines().find(|line| line.trim().starts_with("verbs:")))
+            .expect("configmaps verbs");
+        for verb in ["\"get\"", "\"delete\""] {
+            assert!(rule.contains(verb), "{role} lacks {verb}: {rule}");
+        }
+    }
+}

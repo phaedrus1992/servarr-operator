@@ -560,8 +560,6 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
 
     // The bastion Secret and ConfigMap come first: a new pod mounts keys of them with
     // subPath, and a key that does not exist yet becomes a directory.
-    wrapper_cleanup::delete_wrapper_config(client, &app, &ns).await?;
-
     // Build and apply SSH bastion authorized-keys Secret
     if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
         let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
@@ -814,6 +812,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
                 .map_err(Error::Kube)?;
         }
     }
+
+    // After the Deployment, which no longer mounts the old wrapper.
+    wrapper_cleanup::delete_wrapper_config(client, &app, &ns).await;
 
     // Build and apply Service. The Service name may differ from the app name
     // when `service_name` is set, so the SSA URL must use the service name.

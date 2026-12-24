@@ -3,29 +3,31 @@
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::Client;
 use kube::api::{Api, DeleteParams};
+use servarr_api::k8s::is_kube_not_found;
 use servarr_crds::{AppType, ServarrApp};
 
-use super::Error;
-
-pub(super) async fn delete_wrapper_config(
-    client: &Client,
-    app: &ServarrApp,
-    namespace: &str,
-) -> Result<(), Error> {
+/// A ConfigMap that stays behind does no harm, so a failure is only logged. It must not
+/// stop the reconcile, which also removes keys and accounts.
+pub(super) async fn delete_wrapper_config(client: &Client, app: &ServarrApp, namespace: &str) {
     if app.spec.app != AppType::SshBastion {
-        return Ok(());
+        return;
     }
     let name = servarr_resources::common::child_name(app, "restricted-rsync");
     let api = Api::<ConfigMap>::namespaced(client.clone(), namespace);
     // A read first keeps a delete request out of each reconcile.
-    match api.get(&name).await {
-        Ok(_) => {}
-        Err(kube::Error::Api(response)) if response.code == 404 => return Ok(()),
-        Err(e) => return Err(Error::Kube(e)),
-    }
-    match api.delete(&name, &DeleteParams::default()).await {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(response)) if response.code == 404 => Ok(()),
-        Err(e) => Err(Error::Kube(e)),
+    let removed = match api.get(&name).await {
+        Ok(_) => api.delete(&name, &DeleteParams::default()).await.map(drop),
+        Err(e) => Err(e),
+    };
+    if let Err(error) = removed
+        && !is_kube_not_found(&error)
+    {
+        tracing::warn!(
+            %name,
+            %namespace,
+            %error,
+            "Cannot delete the old rsync wrapper ConfigMap. Delete it by hand, or grant the \
+             operator get and delete on configmaps."
+        );
     }
 }

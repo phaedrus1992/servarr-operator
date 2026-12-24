@@ -48,7 +48,8 @@ rules:
   # ConfigMaps: owns() watch + SSA create/patch
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["list", "watch", "create", "patch"]
+    # get and delete remove the rsync wrapper ConfigMap of releases before 2.0.0.
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   # PVCs: get for existence check + SSA create/patch
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
