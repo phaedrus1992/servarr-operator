@@ -13,14 +13,7 @@ pub(super) async fn reconcile(pass: &Pass<'_>) -> Result<Option<Action>, Error> 
     if pass.app.metadata.deletion_timestamp.is_some() {
         return clean_up(pass).await.map(Some);
     }
-    if !has_finalizer(pass.app, PROWLARR_FINALIZER)
-        && prowlarr_sync_exists(pass.client, &pass.ns).await
-    {
-        add_finalizer(pass, PROWLARR_FINALIZER).await?;
-    }
-    if !has_finalizer(pass.app, SEERR_FINALIZER) && seerr_sync_exists(pass.client, &pass.ns).await {
-        add_finalizer(pass, SEERR_FINALIZER).await?;
-    }
+    add_missing(pass).await?;
     Ok(None)
 }
 
@@ -39,11 +32,20 @@ async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), 
     Ok(())
 }
 
-/// The second add of one pass starts from the list that the pass read, so it replaces the first
-/// one (#1116).
-async fn add_finalizer(pass: &Pass<'_>, finalizer: &str) -> Result<(), Error> {
+/// One patch adds every missing finalizer, because a merge patch replaces the whole list.
+async fn add_missing(pass: &Pass<'_>) -> Result<(), Error> {
     let mut finalizers = pass.app.finalizers().to_vec();
-    finalizers.push(finalizer.to_string());
+    if !has_finalizer(pass.app, PROWLARR_FINALIZER)
+        && prowlarr_sync_exists(pass.client, &pass.ns).await
+    {
+        finalizers.push(PROWLARR_FINALIZER.to_string());
+    }
+    if !has_finalizer(pass.app, SEERR_FINALIZER) && seerr_sync_exists(pass.client, &pass.ns).await {
+        finalizers.push(SEERR_FINALIZER.to_string());
+    }
+    if finalizers.len() == pass.app.finalizers().len() {
+        return Ok(());
+    }
     patch_finalizers(pass, &finalizers).await
 }
 
@@ -97,4 +99,62 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
         return Err(Error::CleanupPending);
     }
     Ok(Action::await_change())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn app(name: &str, spec: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1",
+            "kind": "ServarrApp",
+            "metadata": { "name": name, "namespace": "test", "uid": name },
+            "spec": spec
+        })
+    }
+
+    #[tokio::test]
+    async fn one_pass_keeps_both_missing_finalizers() {
+        let server = MockServer::start().await;
+        let base = "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps";
+        let list = serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1",
+            "kind": "ServarrAppList",
+            "metadata": {},
+            "items": [
+                app("prowlarr", serde_json::json!({"app": "Prowlarr", "prowlarrSync": {"enabled": true}})),
+                app("seerr", serde_json::json!({"app": "Seerr", "seerrSync": {"enabled": true}})),
+            ]
+        });
+        Mock::given(method("GET"))
+            .and(path(base))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .mount(&server)
+            .await;
+        let sonarr = app("sonarr", serde_json::json!({"app": "Sonarr"}));
+        Mock::given(method("PATCH"))
+            .and(path(format!("{base}/sonarr")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&sonarr))
+            .mount(&server)
+            .await;
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let ctx = Context::for_test(Client::try_from(config).expect("client"));
+        let sonarr: ServarrApp = serde_json::from_value(sonarr).expect("app");
+
+        reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
+
+        let requests = server.received_requests().await.expect("requests");
+        let last: serde_json::Value = requests
+            .iter()
+            .rfind(|r| r.method.as_str() == "PATCH")
+            .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
+            .expect("a finalizer patch");
+        assert_eq!(
+            last["metadata"]["finalizers"],
+            serde_json::json!([PROWLARR_FINALIZER, SEERR_FINALIZER])
+        );
+    }
 }
