@@ -48,10 +48,16 @@ pub(super) async fn sync_subgen_jellyfin(
         }
     };
 
-    let skipped: Vec<String> = others
+    let mut skipped: Vec<String> = others
         .iter()
         .map(|app| format!("jellyfin {app} (Subgen holds one)"))
         .collect();
+    skipped.extend(
+        SYNC_ENV
+            .iter()
+            .filter(|name| set_by_spec(subgen, name))
+            .map(|name| format!("{name} (spec.env sets it)")),
+    );
     let name_skipped =
         |message: String| TenantSafeMessage::new(with_skipped_suffix(message, &skipped));
 
@@ -98,6 +104,14 @@ pub(super) async fn sync_subgen_jellyfin(
     // A partial apply removes each field that its manager owns and omits, so this one does not
     // share the manager of the Deployment apply.
     let pp = PatchParams::apply(SYNC_MANAGER).force();
+    let mut env = vec![
+        serde_json::json!({ "name": "JELLYFIN_SERVER", "value": jf_url }),
+        serde_json::json!({
+            "name": "JELLYFIN_TOKEN",
+            "valueFrom": { "secretKeyRef": { "name": &jf_secret_name, "key": "api-key" } }
+        }),
+    ];
+    env.retain(|var| !var["name"].as_str().is_some_and(|n| set_by_spec(subgen, n)));
     let patch = serde_json::json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -107,18 +121,7 @@ pub(super) async fn sync_subgen_jellyfin(
                 "spec": {
                     "containers": [{
                         "name": subgen.spec.app.as_str(),
-                        "env": [
-                            { "name": "JELLYFIN_SERVER", "value": jf_url },
-                            {
-                                "name": "JELLYFIN_TOKEN",
-                                "valueFrom": {
-                                    "secretKeyRef": {
-                                        "name": &jf_secret_name,
-                                        "key": "api-key"
-                                    }
-                                }
-                            },
-                        ]
+                        "env": env
                     }]
                 }
             }
@@ -154,56 +157,92 @@ fn sync_wanted(app: &ServarrApp) -> bool {
     })
 }
 
-/// Remove the variables of the sync from `live`, and say whether it held one. A variable that
-/// `desired` also has comes from the spec, so it stays.
-pub(super) fn take_sync_env(app: &ServarrApp, desired: &Deployment, live: &mut Deployment) -> bool {
-    if app.spec.app != AppType::Subgen {
-        return false;
-    }
-    let in_spec: Vec<&str> = desired
-        .spec
-        .iter()
-        .filter_map(|spec| spec.template.spec.as_ref())
-        .flat_map(|pod| &pod.containers)
-        .flat_map(|c| c.env.iter().flatten())
-        .map(|var| var.name.as_str())
-        .collect();
-    let Some(pod) = live.spec.as_mut().and_then(|s| s.template.spec.as_mut()) else {
-        return false;
-    };
-    let mut taken = false;
-    for env in pod.containers.iter_mut().filter_map(|c| c.env.as_mut()) {
-        let before = env.len();
-        env.retain(|var| {
-            !SYNC_ENV.contains(&var.name.as_str()) || in_spec.contains(&var.name.as_str())
-        });
-        taken |= env.len() != before;
-    }
-    taken
+/// Whether `spec.env` sets `name`. The spec wins, so the sync leaves that variable out.
+fn set_by_spec(app: &ServarrApp, name: &str) -> bool {
+    app.spec.env.iter().any(|var| var.name == name)
 }
 
-/// Remove the variables from the Deployment when the sync is off or refused.
+/// The variables of the sync that its field manager owns on `live`.
+fn owned_sync_env(live: &Deployment) -> Vec<&'static str> {
+    let containers = live
+        .metadata
+        .managed_fields
+        .iter()
+        .flatten()
+        .filter(|entry| entry.manager.as_deref() == Some(SYNC_MANAGER))
+        .filter_map(|entry| {
+            let fields = &entry.fields_v1.as_ref()?.0;
+            fields
+                .pointer("/f:spec/f:template/f:spec/f:containers")?
+                .as_object()
+        })
+        .flat_map(|containers| containers.values());
+    let keys: Vec<&String> = containers
+        .filter_map(|container| container.get("f:env")?.as_object())
+        .flat_map(|env| env.keys())
+        .collect();
+    SYNC_ENV
+        .into_iter()
+        .filter(|name| {
+            let key = format!("k:{{\"name\":\"{name}\"}}");
+            keys.iter().any(|k| **k == key)
+        })
+        .collect()
+}
+
+/// Remove from `live` the variables that the sync owns, so the drift check does not see them.
+/// A variable of another manager stays, and it shows as drift.
+pub(super) fn take_sync_env(app: &ServarrApp, live: &mut Deployment) {
+    if app.spec.app != AppType::Subgen {
+        return;
+    }
+    let owned = owned_sync_env(live);
+    let Some(pod) = live.spec.as_mut().and_then(|s| s.template.spec.as_mut()) else {
+        return;
+    };
+    for env in pod.containers.iter_mut().filter_map(|c| c.env.as_mut()) {
+        env.retain(|var| !owned.contains(&var.name.as_str()));
+    }
+}
+
+/// Release the variables of the sync when it is off or refused, or when `spec.env` sets one.
+///
+/// This runs before the apply of the Deployment. A `value` of the spec next to the `valueFrom`
+/// of the sync makes the API server reject that apply.
 pub(super) async fn release_sync_env(
     api: &Api<Deployment>,
     app: &ServarrApp,
 ) -> Result<(), kube::Error> {
-    if sync_wanted(app) {
+    if app.spec.app != AppType::Subgen {
         return Ok(());
     }
     let name = app.name_any();
-    // An apply with no env releases each variable that this manager owns.
+    let Some(live) = api.get_opt(&name).await? else {
+        return Ok(());
+    };
+    let wanted = sync_wanted(app);
+    let owned = owned_sync_env(&live);
+    if !owned.iter().any(|var| !wanted || set_by_spec(app, var)) {
+        return Ok(());
+    }
+    // An apply with no env releases each variable that this manager owns. The next sync pass
+    // sets again each one that the spec does not set.
     let patch = serde_json::json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": { "name": &name },
         "spec": { "template": { "spec": { "containers": [{ "name": app.spec.app.as_str() }] } } }
     });
-    info!(subgen = %name, "subgen-sync: removing the Jellyfin variables");
     api.patch(
         &name,
         &PatchParams::apply(SYNC_MANAGER).force(),
         &Patch::Apply(patch),
     )
-    .await?;
+    .await
+    .inspect_err(|e| {
+        warn!(subgen = %name, error = %kube_err_summary(e),
+            "subgen-sync: cannot remove the Jellyfin variables");
+    })?;
+    info!(subgen = %name, "subgen-sync: removed the Jellyfin variables");
     Ok(())
 }

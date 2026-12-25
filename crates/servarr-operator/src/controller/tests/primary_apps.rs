@@ -43,6 +43,44 @@ async fn subgen_uses_the_jellyfin_with_no_instance_and_names_the_other() {
 }
 
 #[tokio::test]
+async fn subgen_leaves_out_a_variable_that_the_spec_sets() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let mut subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    subgen.spec.env = vec![
+        serde_json::from_value(json!({ "name": "JELLYFIN_SERVER", "value": "http://other" }))
+            .expect("env var"),
+    ];
+    let apps = json!([app_json(
+        "main",
+        json!({ "app": "Jellyfin", "apiKeySecret": "jellyfin-key" })
+    )]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    let data = json!({ "api-key": "c29uYXJyLWtleQ==" });
+    mount_secret_mock(&mock_server, "test", "jellyfin-key", data).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "apps/v1", "kind": "Deployment", "metadata": { "name": "my-subgen" }
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let skipped = sync_subgen_jellyfin(&client, &subgen, "test", None)
+        .await
+        .expect("sync");
+
+    assert_eq!(skipped, ["JELLYFIN_SERVER (spec.env sets it)"]);
+    let requests = mock_server.received_requests().await.expect("requests");
+    let patch = requests
+        .iter()
+        .find(|r| r.method.as_str() == "PATCH")
+        .expect("patch");
+    let body = String::from_utf8_lossy(&patch.body);
+    assert!(!body.contains("JELLYFIN_SERVER"), "{body}");
+    assert!(body.contains("JELLYFIN_TOKEN"), "{body}");
+}
+
+#[tokio::test]
 async fn maintainerr_names_a_second_plex() {
     let mock_server = MockServer::start().await;
     let client = build_mock_client(&mock_server.uri()).await;
@@ -303,13 +341,27 @@ async fn a_refused_api_key_is_named_apart_from_a_missing_one() {
 }
 
 fn subgen_deployment(env: &[&str]) -> Deployment {
+    owned_deployment(env, &[])
+}
+
+/// A Deployment with the variables `env`, of which the sync manager owns `owned`.
+fn owned_deployment(env: &[&str], owned: &[&str]) -> Deployment {
     let env: Vec<_> = env
         .iter()
         .map(|name| json!({ "name": name, "value": "x" }))
         .collect();
+    let fields: serde_json::Map<_, _> = owned
+        .iter()
+        .map(|name| (format!("k:{{\"name\":\"{name}\"}}"), json!({})))
+        .collect();
     serde_json::from_value(json!({
         "apiVersion": "apps/v1", "kind": "Deployment",
-        "metadata": { "name": "my-subgen" },
+        "metadata": { "name": "my-subgen", "managedFields": [{
+            "manager": "servarr-operator/subgen",
+            "fieldsV1": { "f:spec": { "f:template": { "f:spec": { "f:containers": {
+                "k:{\"name\":\"subgen\"}": { "f:env": fields }
+            } } } } }
+        }] },
         "spec": { "selector": {}, "template": { "spec": { "containers": [
             { "name": "subgen", "env": env }
         ] } } }
@@ -317,52 +369,107 @@ fn subgen_deployment(env: &[&str]) -> Deployment {
     .expect("Deployment")
 }
 
+fn env_names(deployment: &Deployment) -> Vec<String> {
+    deployment
+        .spec
+        .iter()
+        .filter_map(|spec| spec.template.spec.as_ref())
+        .flat_map(|pod| &pod.containers)
+        .flat_map(|c| c.env.iter().flatten())
+        .map(|var| var.name.clone())
+        .collect()
+}
+
 #[test]
 fn the_drift_check_does_not_see_the_variables_of_the_sync() {
     let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
-    let desired = subgen_deployment(&["TZ"]);
-    let mut live = subgen_deployment(&["TZ", "JELLYFIN_SERVER", "JELLYFIN_TOKEN"]);
+    let sync = ["JELLYFIN_SERVER", "JELLYFIN_TOKEN"];
+    let mut live = owned_deployment(&["TZ", "JELLYFIN_SERVER", "JELLYFIN_TOKEN"], &sync);
 
-    assert!(crate::controller::subgen_sync::take_sync_env(
-        &subgen, &desired, &mut live
-    ));
-    assert_eq!(live, desired);
+    crate::controller::subgen_sync::take_sync_env(&subgen, &mut live);
+
+    assert_eq!(env_names(&live), ["TZ"]);
 }
 
 #[test]
-fn a_variable_of_the_spec_stays() {
+fn a_variable_of_another_manager_stays_visible_to_the_drift_check() {
     let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
-    let desired = subgen_deployment(&["JELLYFIN_SERVER"]);
-    let mut live = desired.clone();
+    let mut live = owned_deployment(&["JELLYFIN_SERVER", "JELLYFIN_TOKEN"], &["JELLYFIN_TOKEN"]);
 
-    assert!(!crate::controller::subgen_sync::take_sync_env(
-        &subgen, &desired, &mut live
-    ));
-    assert_eq!(live, desired);
+    crate::controller::subgen_sync::take_sync_env(&subgen, &mut live);
+
+    assert_eq!(env_names(&live), ["JELLYFIN_SERVER"]);
 }
 
-#[tokio::test]
-async fn only_a_sync_that_is_off_releases_its_variables() {
+proptest::proptest! {
+    #[test]
+    fn take_sync_env_removes_only_owned_sync_names(
+        names in proptest::collection::btree_set("JELLYFIN_(SERVER|TOKEN|URL)|TZ|PUID", 0..5),
+        owned in proptest::collection::btree_set("JELLYFIN_(SERVER|TOKEN|URL)|TZ", 0..4),
+    ) {
+        let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let mut live = owned_deployment(&names, &owned);
+
+        crate::controller::subgen_sync::take_sync_env(&subgen, &mut live);
+
+        let expected: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| {
+                !(owned.contains(n) && ["JELLYFIN_SERVER", "JELLYFIN_TOKEN"].contains(n))
+            })
+            .collect();
+        proptest::prop_assert_eq!(env_names(&live), expected);
+    }
+}
+
+/// How many release patches one call sends for a live Deployment where the sync owns `owned`.
+async fn release_patches(subgen: &ServarrApp, owned: &[&str], expected: u64) {
     let mock_server = MockServer::start().await;
     let client = build_mock_client(&mock_server.uri()).await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(owned_deployment(owned, owned)))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("PATCH"))
         .and(wiremock::matchers::query_param(
             "fieldManager",
             "servarr-operator/subgen",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(subgen_deployment(&[])))
-        .expect(1)
+        .expect(expected)
         .mount(&mock_server)
         .await;
     let api = Api::<Deployment>::namespaced(client, "test");
-    let mut subgen = make_test_app("my-subgen", "test", AppType::Subgen);
 
-    crate::controller::subgen_sync::release_sync_env(&api, &subgen)
+    crate::controller::subgen_sync::release_sync_env(&api, subgen)
         .await
         .expect("release");
-    subgen.spec.subgen_sync =
-        Some(serde_json::from_value(json!({ "enabled": true })).expect("sync spec"));
-    crate::controller::subgen_sync::release_sync_env(&api, &subgen)
-        .await
-        .expect("nothing to release");
+}
+
+fn subgen_with(sync: serde_json::Value, env: &[&str]) -> ServarrApp {
+    let mut subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    subgen.spec.subgen_sync = Some(serde_json::from_value(sync).expect("sync spec"));
+    subgen.spec.env = env
+        .iter()
+        .map(|name| serde_json::from_value(json!({ "name": name, "value": "x" })).expect("env var"))
+        .collect();
+    subgen
+}
+
+#[tokio::test]
+async fn the_sync_variables_are_released_only_when_they_must_be() {
+    let owned = ["JELLYFIN_TOKEN"];
+    let on = json!({ "enabled": true });
+    let off = json!({ "enabled": false });
+    let elsewhere = json!({ "enabled": true, "namespaceScope": "media" });
+
+    release_patches(&subgen_with(off.clone(), &[]), &owned, 1).await;
+    release_patches(&subgen_with(elsewhere, &[]), &owned, 1).await;
+    release_patches(&subgen_with(on.clone(), &["JELLYFIN_TOKEN"]), &owned, 1).await;
+    release_patches(&subgen_with(on.clone(), &["JELLYFIN_SERVER"]), &owned, 0).await;
+    release_patches(&subgen_with(on, &[]), &owned, 0).await;
+    release_patches(&subgen_with(off, &[]), &[], 0).await;
 }

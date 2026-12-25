@@ -289,16 +289,21 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     })
 }
 
-/// The operator completes a setup only when it recorded that it made the account. The one
-/// exception is an account that an earlier pass made with a definite 201 answer and then
-/// failed to close; the condition `AdminAccountCreated` records that pass.
+/// An unknown account is completed only when an earlier pass made it with a definite 201
+/// answer and then failed to close it. `BootstrapCompleteFailed` or the condition
+/// `AdminAccountCreated` records that pass.
 async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status.setup_completed {
         return Ok(());
     }
     let failed_last = previous_reason(app).as_deref() == Some("BootstrapCompleteFailed");
-    if failed_last || admin_account::account_created(app) {
+    let recorded = admin_account::account_created(app);
+    if failed_last || recorded {
+        if !failed_last {
+            tracing::warn!(app = %app.name_any(),
+                "completing the setup of an account on the record AdminAccountCreated");
+        }
         return complete_setup(boot).await;
     }
     Err(stop(

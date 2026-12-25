@@ -58,7 +58,9 @@ pub(super) fn created_condition(
         Condition::ok(
             condition_types::ADMIN_ACCOUNT_CREATED,
             "SetupOpen",
-            TenantSafeMessage::new("The operator made the account, and its setup is open"),
+            TenantSafeMessage::new(
+                "The operator made the account and has not seen its setup closed",
+            ),
             now,
         )
     })
@@ -105,16 +107,17 @@ pub(super) fn open_first_run_warning(
 mod tests {
     use super::*;
 
+    fn failed(reason: &str) -> Option<Condition> {
+        Some(Condition::fail(
+            condition_types::BOOTSTRAP_READY,
+            reason,
+            TenantSafeMessage::new("no"),
+            "t",
+        ))
+    }
+
     #[test]
     fn the_made_account_is_remembered_until_the_bootstrap_passes() {
-        let failed = |reason| {
-            Some(Condition::fail(
-                condition_types::BOOTSTRAP_READY,
-                reason,
-                TenantSafeMessage::new("no"),
-                "t",
-            ))
-        };
         let mut app = ServarrApp::new("cleanuparr", Default::default());
         assert!(created_condition(&app, &failed("Unreachable"), "t").is_none());
 
@@ -194,5 +197,28 @@ mod tests {
         app.status = Some(status);
 
         assert!(verified_condition(&app, [&None, &bootstrap(false)], "t").is_some());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_closed_setup_is_never_recorded_again_without_a_failed_close(
+            steps in proptest::collection::vec(0..10usize, 0..12),
+        ) {
+            let mut app = ServarrApp::new("cleanuparr", Default::default());
+            for step in steps {
+                let outcome = match SETUP_CLOSED.get(step) {
+                    Some(reason) => failed(reason),
+                    None if step == SETUP_CLOSED.len() => bootstrap(true),
+                    None => failed("Unreachable"),
+                };
+                let before = account_created(&app);
+                let made = created_condition(&app, &outcome, "t");
+                proptest::prop_assert_eq!(made.is_some(), before && step > SETUP_CLOSED.len());
+                app.status = Some(servarr_crds::ServarrAppStatus {
+                    conditions: made.into_iter().collect(),
+                    ..Default::default()
+                });
+            }
+        }
     }
 }

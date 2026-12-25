@@ -121,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Report `ApiKeyRejected` when an app refuses the admin account with a 401 and the API key. The condition disappeared before.
-- Apply the Subgen Jellyfin variables with a field manager of their own, so the patch cannot remove other fields of the Deployment.
+- Apply the Subgen Jellyfin variables with a field manager of their own, so the patch cannot remove other fields of the Deployment. A `JELLYFIN_SERVER` or `JELLYFIN_TOKEN` in `spec.env` now wins over the sync.
 - Refuse a `subgenSync.namespaceScope` that names another namespace. The status said success, and the pod could not read the Secret (#1129).
 - Report `NoApiKey` when an app with no `apiKeySecret` refuses the admin account with a 401 (#1127).
 - Name the first-run risk when a NetworkPolicy stays on an app that turns it off (#1115).

@@ -104,7 +104,7 @@ pub mod condition_types {
     pub const BOOTSTRAP_READY: &str = "BootstrapReady";
     /// True once the admin account logged in. It does not turn False again (#973).
     pub const ADMIN_ACCOUNT_VERIFIED: &str = "AdminAccountVerified";
-    /// True when the operator made the Cleanuparr account and the setup is still open.
+    /// True when the operator made the Cleanuparr account and has not seen its setup closed.
     pub const ADMIN_ACCOUNT_CREATED: &str = "AdminAccountCreated";
     /// Cleanuparr feature settings (True = applied and read back, False = not applied, with the
     /// reason naming the step that stopped, #792).
