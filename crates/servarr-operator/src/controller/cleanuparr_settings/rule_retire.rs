@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use servarr_api::RuleKind;
-use servarr_crds::CleanuparrConfig;
+use servarr_crds::{CleanuparrConfig, CleanuparrDownloadCleaner};
 
 use super::rule_ownership::{RuleOwnership, fold, queue_label, seeding_label, seeding_list};
 use super::rule_sync::QueueRuleState;
@@ -85,11 +85,15 @@ pub(super) fn retire(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<RuleWri
     let cfg = inputs.cfg;
     if let Some(queue) = inputs.queue.filter(|_| cfg.queue_cleaner_enabled) {
         let stall = cfg.queue_cleaner.stall_rules_or_default();
-        let kept = lower(stall.iter().map(|r| r.name.as_str()));
-        retire_queue(RuleKind::Stall, &queue.stall, &kept, record, &mut writes);
         let slow = cfg.queue_cleaner.slow_rules_or_default();
-        let kept = lower(slow.iter().map(|r| r.name.as_str()));
-        retire_queue(RuleKind::Slow, &queue.slow, &kept, record, &mut writes);
+        let stall = lower(stall.iter().map(|r| r.name.as_str()));
+        let slow = lower(slow.iter().map(|r| r.name.as_str()));
+        for (kind, list, kept) in [
+            (RuleKind::Stall, &queue.stall, stall),
+            (RuleKind::Slow, &queue.slow, slow),
+        ] {
+            retire_queue(kind, list, &kept, record, &mut writes);
+        }
     }
     if cfg.download_cleaner_enabled {
         for (client, list) in inputs.seeding.into_iter().flatten() {
@@ -183,27 +187,29 @@ fn retire_client_configs(inputs: &Inputs<'_>, record: &RuleOwnership, writes: &m
         else {
             continue;
         };
-        let keys = if list == "deadTorrent" {
-            DEAD_KEYS
+        type Op = fn(String, Value) -> RuleOp;
+        let (keys, op): (&[&str], Op) = if list == "deadTorrent" {
+            (DEAD_KEYS, |client_id, body| RuleOp::DeadTorrent {
+                client_id,
+                body,
+            })
         } else {
-            UNLINKED_KEYS
+            (UNLINKED_KEYS, |client_id, body| RuleOp::Unlinked {
+                client_id,
+                body,
+            })
         };
         let mut body: serde_json::Map<String, Value> = keys
             .iter()
-            .filter_map(|k| Some(((*k).to_owned(), current.get(*k)?.clone())))
-            .filter(|(_, v)| !v.is_null())
+            .filter_map(|k| {
+                let value = current.get(*k).filter(|v| !v.is_null())?;
+                Some(((*k).to_owned(), value.clone()))
+            })
             .collect();
         body.insert("enabled".into(), json!(false));
-        let client_id = client.to_owned();
-        let body = Value::Object(body);
-        let op = if list == "deadTorrent" {
-            RuleOp::DeadTorrent { client_id, body }
-        } else {
-            RuleOp::Unlinked { client_id, body }
-        };
         writes.push(RuleWrite {
             name: format!("{list}/{client}"),
-            op,
+            op: op(client.to_owned(), Value::Object(body)),
         });
     }
 }
@@ -230,15 +236,8 @@ fn left_clients<'a>(
     inputs: &Inputs<'_>,
     record: &'a RuleOwnership,
 ) -> Vec<(&'static str, &'static str, &'a str)> {
-    let cleaner = &inputs.cfg.download_cleaner;
-    let dead = cleaner.dead_torrents.iter().map(|r| &r.transmission_ref);
-    let unlinked = cleaner.unlinked.iter().map(|r| &r.transmission_ref);
-    let lists = [
-        ("deadTorrent", "deadTorrentConfig", dead.collect::<Vec<_>>()),
-        ("unlinked", "unlinkedConfig", unlinked.collect()),
-    ];
     let mut left = Vec::new();
-    for (list, field, refs) in lists {
+    for (list, field, refs) in client_lists(&inputs.cfg.download_cleaner) {
         let kept: Option<BTreeSet<&String>> = refs.into_iter().map(|r| inputs.ids.get(r)).collect();
         let Some(kept) = kept else { continue };
         let gone = record
@@ -247,6 +246,19 @@ fn left_clients<'a>(
         left.extend(gone.map(|client| (list, field, client)));
     }
     left
+}
+
+/// Each per-client list of the download cleaner: its record key, its document field, and the
+/// refs of the spec.
+pub(super) fn client_lists(
+    cleaner: &CleanuparrDownloadCleaner,
+) -> [(&'static str, &'static str, Vec<&String>); 2] {
+    let dead = cleaner.dead_torrents.iter().map(|r| &r.transmission_ref);
+    let unlinked = cleaner.unlinked.iter().map(|r| &r.transmission_ref);
+    [
+        ("deadTorrent", "deadTorrentConfig", dead.collect()),
+        ("unlinked", "unlinkedConfig", unlinked.collect()),
+    ]
 }
 
 const DEAD_KEYS: &[&str] = &["targetCategory", "useTag", "maxStrikes", "categories"];

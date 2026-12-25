@@ -192,12 +192,7 @@ impl CleanuparrSeedingRule {
                 "{at}.name must hold 1 to {MAX_TEXT} characters, with no control character"
             ));
         }
-        if self.name.trim() != self.name {
-            errors.push(format!(
-                "{at}.name '{}' has a space at its start or end",
-                self.name
-            ));
-        }
+        errors.extend(padded_name_problem(at, &self.name));
         let ok = |v: f64| v.is_finite() && v >= -1.0;
         if !ok(self.max_ratio)
             || !ok(self.max_seed_time_hours)
@@ -256,11 +251,8 @@ fn rule_common(
     let mut errors = Vec::new();
     if name.trim().is_empty() || name.len() > MAX_TEXT || has_control(name) {
         errors.push(format!("{at}.name must hold 1 to {MAX_TEXT} characters"));
-    } else if name.trim() != name {
-        // Cleanuparr trims a name, so the saved name would differ from the spec.
-        errors.push(format!(
-            "{at}.name '{name}' has a space at its start or end"
-        ));
+    } else if let Some(why) = padded_name_problem(at, name) {
+        errors.push(why);
     } else if !names.insert(name.to_lowercase()) {
         errors.push(format!("{at}.name '{name}' appears twice"));
     }
@@ -271,6 +263,11 @@ fn rule_common(
         errors.push(format!("{at}: completion percentages are 0 to 100, and the maximum is above 0 and not below the minimum"));
     }
     errors
+}
+
+/// Cleanuparr trims a name, so the saved name would differ from the spec.
+fn padded_name_problem(at: &str, name: &str) -> Option<String> {
+    (name.trim() != name).then(|| format!("{at}.name '{name}' has a space at its start or end"))
 }
 
 fn text_problem(at: &str, field: &str, text: Option<&str>) -> Option<String> {

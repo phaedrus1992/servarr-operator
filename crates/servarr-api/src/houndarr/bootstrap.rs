@@ -13,6 +13,7 @@
 //! the caller uses [`HoundarrClient::new`](super::HoundarrClient::new) for login,
 //! which establishes the session/CSRF cookies needed for authenticated mutations.
 
+use crate::retry_after::retry_after;
 use std::time::Duration;
 
 use crate::client::ApiError;
@@ -21,8 +22,6 @@ use crate::client::ApiError;
 const USERNAME_LEN: std::ops::RangeInclusive<usize> = 3..=32;
 /// Houndarr rejects a shorter password.
 const PASSWORD_MIN_LEN: usize = 8;
-/// A `Retry-After` value larger than this is not a plausible lockout time.
-const MAX_RETRY_AFTER_SECS: u64 = 86_400;
 
 /// What `GET /login` tells about the account state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +226,7 @@ impl HoundarrBootstrap {
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Ok(HoundarrLoginOutcome::RateLimited {
-                retry_after: retry_after(&response),
+                retry_after: retry_after(&response, "Houndarr"),
             });
         }
         let status_code = status.as_u16();
@@ -236,21 +235,6 @@ impl HoundarrBootstrap {
             body: String::new(),
         })
     }
-}
-
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
-    let parsed = value.to_str().ok().and_then(parse_retry_after);
-    if parsed.is_none() {
-        tracing::debug!("the Retry-After header of Houndarr is not a usable number of seconds");
-    }
-    parsed
-}
-
-/// Read the seconds form of `Retry-After`. The date form is not supported.
-fn parse_retry_after(text: &str) -> Option<Duration> {
-    let secs: u64 = text.trim().parse().ok()?;
-    (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
 }
 
 #[cfg(test)]

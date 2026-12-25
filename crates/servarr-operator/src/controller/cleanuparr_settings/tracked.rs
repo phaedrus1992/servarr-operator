@@ -51,7 +51,7 @@ pub(super) async fn prepare(env: &Env<'_>, found: &Found<'_>) -> (Tracked, Lists
             // Both cleaners off drop the lists, so the log is then the only trace.
             tracing::warn!(reason = f.reason, message = %f.message, "No cleanup rule is written");
             let lists = Lists {
-                queue: Err(failure(f.reason, f.message.clone())),
+                queue: Err(f.clone()),
                 seeding: Err(f),
                 retire: Vec::new(),
             };
@@ -212,14 +212,10 @@ impl Tracked {
         if !cfg.download_cleaner_enabled {
             return;
         }
-        let cleaner = &cfg.download_cleaner;
-        let dead = cleaner.dead_torrents.iter().map(|r| &r.transmission_ref);
-        let unlinked = cleaner.unlinked.iter().map(|r| &r.transmission_ref);
-        for client in dead.filter_map(|r| self.matched.get(r)) {
-            self.record.claim_id("deadTorrent", client);
-        }
-        for client in unlinked.filter_map(|r| self.matched.get(r)) {
-            self.record.claim_id("unlinked", client);
+        for (list, _, refs) in rule_retire::client_lists(&cfg.download_cleaner) {
+            for client in refs.into_iter().filter_map(|r| self.matched.get(r)) {
+                self.record.claim_id(list, client);
+            }
         }
     }
 
@@ -241,7 +237,7 @@ impl Tracked {
             held.push((DOWNLOAD_CLEANER, f));
         }
         if let Err(f) = self.save(env).await {
-            let copy = failure(f.reason, f.message.clone());
+            let copy = f.clone();
             held.extend([(QUEUE_CLEANER, f), (DOWNLOAD_CLEANER, copy)]);
         }
         held

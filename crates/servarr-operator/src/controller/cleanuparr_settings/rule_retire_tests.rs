@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use servarr_crds::CleanuparrConfig;
 
-use super::super::rule_ownership::{RuleOwnership, fold};
+use super::super::rule_ownership::RuleOwnership;
 use super::super::rule_sync::QueueRuleState;
 use super::{Inputs, RuleOp, changed, conflicts, retire};
 
@@ -93,7 +93,7 @@ proptest! {
         for id in turned_off {
             prop_assert!(owned.contains(&id));
             let held = listed.iter().filter(|(listed, _)| *listed == id).all(|(_, name)| {
-                names.iter().any(|n| fold(n) == fold(name))
+                names.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
             });
             prop_assert!(!held);
         }

@@ -4,6 +4,7 @@
 //! `AccountController` (`/api/account/api-key`). The setup routes need no authentication.
 //! The account routes need the bearer token that `login` returns.
 
+use crate::retry_after::retry_after;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,6 @@ use crate::client::ApiError;
 const USERNAME_LEN: std::ops::RangeInclusive<usize> = 3..=50;
 /// Cleanuparr rejects a shorter or longer password (`CreateAccountRequest`).
 const PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=128;
-/// A `Retry-After` value larger than this is not a plausible lockout time.
-const MAX_RETRY_AFTER_SECS: u64 = 86_400;
 
 /// Client for the unauthenticated setup routes and the login route of Cleanuparr.
 #[derive(Clone, Debug)]
@@ -205,7 +204,7 @@ impl CleanuparrBootstrap {
             401 => Ok(LoginOutcome::InvalidCredentials),
             403 => Ok(LoginOutcome::PasswordLoginDisabled),
             429 => Ok(LoginOutcome::RateLimited {
-                retry_after: retry_after(&response),
+                retry_after: retry_after(&response, "Cleanuparr"),
             }),
             status => Err(ApiError::ApiResponse {
                 status,
@@ -246,21 +245,6 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
             message: "the Cleanuparr login answer holds no access token".into(),
         }),
     }
-}
-
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
-    let parsed = value.to_str().ok().and_then(parse_retry_after);
-    if parsed.is_none() {
-        tracing::debug!("the Retry-After header of Cleanuparr is not a usable number of seconds");
-    }
-    parsed
-}
-
-/// Read the seconds form of `Retry-After`. The date form is not supported.
-fn parse_retry_after(text: &str) -> Option<Duration> {
-    let secs: u64 = text.trim().parse().ok()?;
-    (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
 }
 
 #[cfg(test)]

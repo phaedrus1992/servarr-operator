@@ -41,7 +41,7 @@ mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
 mod admin_account;
 mod backup_prune;
-mod bootstrap_requeue;
+mod bootstrap_common;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
 mod cleanuparr_settings;
@@ -1257,7 +1257,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // Use a short requeue interval when admin credential sync is still pending so
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
-    let requeue = bootstrap_requeue::requeue_after(
+    let requeue = bootstrap_common::requeue_after(
         Duration::from_secs(requeue_secs),
         [cleanuparr_bootstrap.retry, houndarr_bootstrap.retry],
     );
