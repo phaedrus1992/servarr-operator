@@ -92,8 +92,9 @@ async fn read_admin_password(
                     type_: EventType::Warning,
                     reason: "AdminCredentialsUnreadable",
                     note: TenantSafeMessage::new(format!(
-                        "The pod cannot start until the adminCredentials Secret has a readable \
-                         password: {}",
+                        "The RPC password is not updated. A new pod cannot start, and an existing \
+                         pod keeps the last password, until the adminCredentials Secret has a \
+                         readable password: {}",
                         other.public_summary()
                     )),
                     action: "EnsureRpcPassword",

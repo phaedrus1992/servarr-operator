@@ -4507,3 +4507,28 @@ async fn a_failed_app_list_fails_the_pass_after_the_other_steps() {
         "the status update must still run"
     );
 }
+
+#[tokio::test]
+async fn a_refused_admin_secret_publishes_the_skipped_rollout() {
+    let mock_server = MockServer::start().await;
+    mount_common_mocks(&mock_server, "test-sonarr", "test", "Sonarr").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/test/secrets/admin"))
+        .respond_with(ResponseTemplate::new(403))
+        .with_priority(1)
+        .mount(&mock_server)
+        .await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut app = make_sonarr_app("test-sonarr", "test");
+    app.spec.admin_credentials = serde_json::from_value(json!({ "secretName": "admin" })).ok();
+
+    let _ = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    assert!(
+        requests
+            .iter()
+            .any(|r| String::from_utf8_lossy(&r.body).contains("CredentialsRolloutSkipped")),
+        "the skipped rollout must be published"
+    );
+}

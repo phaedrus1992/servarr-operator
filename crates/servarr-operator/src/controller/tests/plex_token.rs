@@ -91,7 +91,8 @@ async fn sync_maintainerr_plex_token_secret_api_error_counts_as_failure() {
     // failure so the controller retries with backoff (#253).
     let result =
         sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-    assert!(result.is_err(), "expected Err, got {result:?}");
+    let message = result.expect_err("a refused read").to_string();
+    assert!(message.contains("plex token:"), "{message}");
 }
 
 #[tokio::test]
@@ -120,8 +121,28 @@ async fn sync_maintainerr_set_plex_token_failure_counts_as_sync_failure() {
 
     let result =
         sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-    assert!(
-        result.is_err(),
-        "a failed Plex token call must surface as a sync failure"
-    );
+    let message = result.expect_err("a failed Plex token call").to_string();
+    assert!(message.contains("token"), "{message}");
+}
+
+#[tokio::test]
+async fn sync_maintainerr_binary_plex_token_fails_the_sync() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let m_server = MockServer::start().await;
+
+    let maintainerr = maintainerr_app_with_plex_sync(Some("plex-token-secret"));
+    mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
+    let data = json!({ "plex-token": "//8=" });
+    mount_secret_mock(&mock_server, "test", "plex-token-secret", data).await;
+    let apps = json!([plex_app_json("my-plex")]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    mount_maintainerr_list_mocks(&m_server).await;
+
+    let message = sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri()))
+        .await
+        .expect_err("a binary token is a failed sync")
+        .to_string();
+
+    assert!(message.contains("plex token:"), "{message}");
 }

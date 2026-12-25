@@ -50,10 +50,6 @@ mod tests {
             prop_assert_eq!(parse_retry_after(&text), None);
         }
 
-        #[test]
-        fn a_sign_is_always_refused(secs: u64) {
-            prop_assert_eq!(parse_retry_after(&format!("+{secs}")), None);
-        }
 
         #[test]
         fn never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {

@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_secret_read_is_reported_and_a_missing_secret_is_not() {
+    async fn a_refused_secret_read_is_reported_and_nothing_is_patched() {
         for (status, reported) in [(403, true), (404, false)] {
             let server = MockServer::start().await;
             Mock::given(wiremock::matchers::any())
@@ -576,6 +576,8 @@ mod tests {
                 .expect("checksum");
 
             assert_eq!(reason.is_some(), reported, "{status}");
+            let requests = server.received_requests().await.expect("requests");
+            assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
         }
     }
 

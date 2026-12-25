@@ -154,10 +154,14 @@ fn secret_stop(error: &SecretError) -> Stop {
         ),
         SecretError::NoData { .. }
         | SecretError::KeyNotFound { .. }
-        | SecretError::InvalidUtf8 { .. }
-        | SecretError::EmptyValue { .. } => (
+        | SecretError::InvalidUtf8 { .. } => (
             "AdminCredentialsIncomplete",
             "the admin credentials Secret is not usable",
+            RETRY_LATER,
+        ),
+        SecretError::EmptyValue { .. } => (
+            "AdminCredentialsIncomplete",
+            "the admin credentials Secret has an empty value; set a non-empty username and password",
             RETRY_LATER,
         ),
     };

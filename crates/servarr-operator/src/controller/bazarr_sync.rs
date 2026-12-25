@@ -196,6 +196,34 @@ mod tests {
         assert!(body.contains(expected) && !body.contains(other), "{body}");
     }
 
+    #[tokio::test]
+    async fn a_refused_write_names_the_step_and_the_app() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let client = BazarrClient::new(&server.uri(), "key").expect("client");
+        let app = DiscoveredApp {
+            name: "movies".to_string(),
+            uid: "u".to_string(),
+            app_type: AppType::Sonarr,
+            host: "movies.test.svc".to_string(),
+            port: 8989,
+            api_key: "k".to_string(),
+            instance: None,
+        };
+        let mut errors = FirstError::default();
+
+        configure(&client, "bazarr", &app, &mut errors).await;
+
+        let error = errors.into_result().expect_err("refused write");
+        assert!(
+            format!("{error:?}").contains("configure_sonarr(movies)"),
+            "{error:?}"
+        );
+    }
+
     #[test]
     fn an_app_without_a_usable_key_keeps_its_integration() {
         let mut found = Discovery::default();

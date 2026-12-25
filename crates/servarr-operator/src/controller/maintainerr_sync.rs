@@ -124,8 +124,8 @@ async fn maintainerr_client(
 
 /// The token of `plexTokenSecret`. A missing Secret means that the user does not use Plex.
 ///
-/// A Kubernetes error or an empty token fails the sync. A Secret without the key only logs,
-/// because a retry does not add the key.
+/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A Secret
+/// without the key only logs, because a retry does not add the key.
 async fn plex_token(
     client: &Client,
     maintainerr: &ServarrApp,
@@ -148,8 +148,16 @@ async fn plex_token(
         Err(e) => {
             warn!(maintainerr = %name, %secret, namespace = %ns, error = %e.log_summary(),
                 "failed to read Plex token secret; Plex will not be configured");
-            if matches!(e, SecretError::Kube(_) | SecretError::EmptyValue { .. }) {
-                failed.push(format!("plex token: {}", e.public_summary()));
+            if matches!(
+                e,
+                SecretError::Kube(_)
+                    | SecretError::EmptyValue { .. }
+                    | SecretError::InvalidUtf8 { .. }
+            ) {
+                failed.push(format!(
+                    "plex token: cannot read the Secret {secret}: {}",
+                    e.public_summary()
+                ));
             }
         }
     }

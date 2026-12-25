@@ -107,8 +107,8 @@ impl ClassifyCleanupSeverity for servarr_api::k8s::SecretError {
     fn cleanup_severity(&self) -> CleanupSeverity {
         match self {
             Self::Kube(e) => e.cleanup_severity(),
-            // The Secret exists but is missing data/the key, or the value isn't UTF-8 — a
-            // configuration problem, not proof the downstream state is absent. Keep retrying:
+            // The Secret exists but is missing data/the key, or the value is empty or not UTF-8. A
+            // configuration fault is not proof the downstream state is absent. Keep retrying:
             // an operator fixing the Secret shouldn't need the app re-deleted to unstick cleanup.
             Self::NoData { .. }
             | Self::KeyNotFound { .. }
