@@ -619,14 +619,17 @@ async fn adopt_existing_does_not_write_modes_onto_a_reset_database_instance() {
     let unmanaged = adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
-    assert!(unmanaged.is_empty());
+    assert_eq!(
+        unmanaged,
+        ["sonarr-2 (Houndarr id 42, not managed by any app)"]
+    );
 
     // The operator must not write modes onto the unrelated instance 42.
     assert_eq!(posted_paths(&server).await, ["/settings/instances"]);
-    // Without the app name on another instance, the id can belong to an unrelated one.
+    // The unrelated instance is reported, and the map remembers it.
     let saved = saved_maps(&server).await;
     assert!(!saved.is_empty(), "the pass writes the map");
-    assert!(saved.iter().all(|m| !m.contains("orphaned")), "{saved:?}");
+    assert!(saved.iter().any(|m| m.contains("orphaned")), "{saved:?}");
 }
 
 #[tokio::test]
@@ -840,24 +843,43 @@ async fn adopt_existing_keeps_the_id_of_a_renamed_instance() {
     assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
 }
 
-/// Run a sync where instance 42 is renamed and keeps `url`, and the map records `recorded`.
-/// Returns the error of the sync and the paths that it posted to.
-async fn renamed_with_url(url: &str, recorded: &str) -> (Option<String>, Vec<String>) {
+/// The URL that a saved map records for `uid-sonarr-1`.
+fn saved_url(patch: &str) -> String {
+    let body: Value = serde_json::from_str(patch).expect("patch body");
+    let data = body["data"]["registrations.json"]
+        .as_str()
+        .expect("map data");
+    let map: Value = serde_json::from_str(data).expect("map");
+    map["urls"]["uid-sonarr-1"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+const APP_URL: &str = "http://sonarr-1.media.svc:8989";
+const OLD_URL: &str = "http://sonarr-1.media.svc:1234";
+
+/// The result of one sync pass over the mapped instance 42.
+struct Pass {
+    error: Option<String>,
+    posted: Vec<String>,
+    saved: Vec<String>,
+}
+
+/// Run a sync where instance 42 is `name` of `kind` at `url`, and the map records `recorded`.
+async fn sync_mapped(name: &str, kind: &str, url: &str, recorded: Option<&str>) -> Pass {
     let server = MockServer::start().await;
-    mount_configmap_list(
-        &server,
-        configmap_list(json!({
-            "entries": { "uid-sonarr-1": 42 },
-            "urls": { "uid-sonarr-1": recorded },
-        })),
-    )
-    .await;
+    let mut map = json!({ "entries": { "uid-sonarr-1": 42 } });
+    if let Some(recorded) = recorded {
+        map["urls"] = json!({ "uid-sonarr-1": recorded });
+    }
+    mount_configmap_list(&server, configmap_list(map)).await;
     mount_status(
         &server,
-        json!([{ "id": 42, "name": "renamed", "type": "sonarr" }]),
+        json!([{ "id": 42, "name": name, "type": "sonarr" }]),
     )
     .await;
-    let html = form_html("renamed", "sonarr", url, 42, false, false, false);
+    let html = form_html(name, kind, url, 42, false, false, false);
     mount_edit_form(&server, 42, html).await;
     mount_register_ok(&server).await;
     mount_configmap_patch_ok(&server).await;
@@ -869,29 +891,52 @@ async fn renamed_with_url(url: &str, recorded: &str) -> (Option<String>, Vec<Str
         .await
         .err()
         .map(|e| e.as_ref().to_string());
-    (error, posted_paths(&server).await)
+    Pass {
+        error,
+        posted: posted_paths(&server).await,
+        saved: saved_maps(&server).await,
+    }
 }
 
 #[tokio::test]
 async fn a_renamed_instance_with_the_recorded_url_is_not_registered_again() {
-    let old = "http://sonarr-1.media.svc:1234";
+    let pass = sync_mapped("renamed", "sonarr", OLD_URL, Some(OLD_URL)).await;
 
-    let (error, posted) = renamed_with_url(old, old).await;
-
-    let error = error.expect("the old URL is reported");
+    let error = pass.error.expect("the old URL is reported");
     assert!(error.contains("instance 42 has an old URL"), "{error}");
-    assert!(posted.is_empty(), "{posted:?}");
+    assert!(pass.posted.is_empty(), "{:?}", pass.posted);
 }
 
 #[tokio::test]
-async fn a_renamed_instance_with_an_unknown_url_is_left_alone() {
-    let (_, posted) = renamed_with_url(
-        "http://other.media.svc:8989",
-        "http://sonarr-1.media.svc:1234",
-    )
-    .await;
+async fn a_renamed_instance_that_is_not_proven_ours_is_left_alone() {
+    let other = "http://other.media.svc:8989";
+    for (kind, url, recorded) in [
+        ("sonarr", other, Some(OLD_URL)),
+        ("radarr", OLD_URL, Some(OLD_URL)),
+        ("sonarr", OLD_URL, None),
+    ] {
+        let pass = sync_mapped("renamed", kind, url, recorded).await;
 
-    assert_eq!(posted, ["/settings/instances"]);
+        assert_eq!(pass.posted, ["/settings/instances"], "{kind} {url}");
+    }
+}
+
+#[tokio::test]
+async fn a_corrected_instance_updates_the_recorded_url() {
+    for name in ["renamed", "sonarr-1"] {
+        let pass = sync_mapped(name, "sonarr", APP_URL, Some(OLD_URL)).await;
+
+        assert_eq!(pass.error, None, "{name}");
+        assert_eq!(pass.saved.len(), 1, "{name}: {:?}", pass.saved);
+        assert_eq!(saved_url(&pass.saved[0]), APP_URL, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_mapping_without_a_url_records_the_url_of_the_instance() {
+    let pass = sync_mapped("sonarr-1", "sonarr", OLD_URL, None).await;
+
+    assert_eq!(saved_url(&pass.saved[0]), OLD_URL);
 }
 
 #[tokio::test]
@@ -939,10 +984,7 @@ async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
     // The one write records the URL of the mapping, and keeps the instance.
     let saved = saved_maps(&server).await;
     assert_eq!(saved.len(), 1, "{saved:?}");
-    assert!(
-        saved[0].contains("urls") && saved[0].contains(": 42"),
-        "{saved:?}"
-    );
+    assert_eq!(saved_url(&saved[0]), "http://sonarr-1.media.svc:8989");
 }
 
 #[tokio::test]

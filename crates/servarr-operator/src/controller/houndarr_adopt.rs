@@ -141,12 +141,18 @@ impl SyncContext<'_> {
         let named_elsewhere = instances.iter().any(|i| i.name == app.name);
         let live = match instances.iter().find(|i| i.id == instance_id) {
             Some(i) if i.name == app.name => {
-                self.record_missing_url(app, kind).await;
+                self.read_instance_url(app, kind, instance_id).await;
                 true
             }
             Some(_) if !named_elsewhere => {
                 match self.houndarr.get_instance_form(instance_id).await {
-                    Ok(form) => self.renamed_is_ours(&form, app, kind),
+                    Ok(form) => {
+                        let ours = self.renamed_is_ours(&form, app, kind);
+                        if same_target(&form, app, kind) {
+                            self.store_url(app, kind, app.base_url()).await;
+                        }
+                        ours
+                    }
                     Err(e) => {
                         record_failure(
                             &mut self.failed,
@@ -172,9 +178,9 @@ impl SyncContext<'_> {
             named_elsewhere,
             "removing a Houndarr mapping: no instance has this ID, name, kind and URL together"
         );
-        // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
-        // belong to an unrelated instance of a reset Houndarr database.
-        if named_elsewhere && id_exists {
+        // The ID can belong to an unrelated instance of a reset Houndarr database. The report
+        // only says that no app manages it, which is true in both cases (#1085).
+        if id_exists {
             self.map.orphaned.insert(instance_id, kind.to_owned());
         }
         self.map.entries.remove(&app.uid);
@@ -182,13 +188,33 @@ impl SyncContext<'_> {
         true
     }
 
-    /// Record the address of a mapping that an earlier release wrote without one. An address
-    /// that is wrong only loses the proof of `renamed_is_ours`.
-    async fn record_missing_url(&mut self, app: &DiscoveredApp, kind: &str) {
-        if self.map.urls.contains_key(&app.uid) {
+    /// Record the address that the instance has, when the record is absent or is not the
+    /// address of the app. The second case covers a user who corrects the instance.
+    async fn read_instance_url(&mut self, app: &DiscoveredApp, kind: &str, instance_id: i64) {
+        if self.map.urls.get(&app.uid) == Some(&app.base_url()) {
             return;
         }
-        self.map.urls.insert(app.uid.clone(), app.base_url());
+        // A failed read leaves the record as it is, and the next pass reads again.
+        let form = match self.houndarr.get_instance_form(instance_id).await {
+            Ok(form) => form,
+            Err(e) => {
+                warn!(app = %app.name, instance_id, error = %e.log_summary(),
+                    "cannot read the URL of a Houndarr instance");
+                return;
+            }
+        };
+        let (_, form_kind, url) = form.identity();
+        if form_kind == kind {
+            self.store_url(app, kind, url.to_owned()).await;
+        }
+    }
+
+    /// Record the address of the instance of `app`, and write the map when it changed.
+    async fn store_url(&mut self, app: &DiscoveredApp, kind: &str, url: String) {
+        if self.map.urls.get(&app.uid) == Some(&url) {
+            return;
+        }
+        self.map.urls.insert(app.uid.clone(), url);
         if let Err(e) = write_map(self.kube, self.app, &self.map).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
