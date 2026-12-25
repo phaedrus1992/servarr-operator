@@ -17,19 +17,16 @@ async fn read_transmission_admin_creds(
         return AdminCredsRead::default();
     };
     let mut read = AdminCredsRead::default();
-    match servarr_api::read_secret_key(client, ns, &ac.secret_name, "username").await {
-        Ok(v) => read.username = Some(v),
-        Err(e) => {
-            warn!(app = %app.name_any(), error = %e.log_summary(),
-                    "health-check: failed to read Transmission username, proceeding unauthenticated");
-            read.record_error(e.public_summary());
+    // One request, so a rotation between two reads cannot mix an old and a new value.
+    let keys = ["username", "password"];
+    match servarr_api::read_secret_keys(client, ns, &ac.secret_name, keys).await {
+        Ok([username, password]) => {
+            read.username = Some(username);
+            read.password = Some(password);
         }
-    }
-    match servarr_api::read_secret_key(client, ns, &ac.secret_name, "password").await {
-        Ok(v) => read.password = Some(v),
         Err(e) => {
-            warn!(app = %app.name_any(), error = %e.log_summary(),
-                    "health-check: failed to read Transmission password, proceeding unauthenticated");
+            warn!(app = %app.name_any(), secret = %ac.secret_name, error = %e.log_summary(),
+                "health-check: failed to read the Transmission account, proceeding unauthenticated");
             read.record_error(e.public_summary());
         }
     }

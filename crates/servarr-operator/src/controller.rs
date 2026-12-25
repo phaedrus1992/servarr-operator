@@ -1463,7 +1463,7 @@ async fn sync_admin_credentials(
         Ok(values) => values,
         Err(e) => {
             warn!(
-                app = %app.name_any(), error = %e.log_summary(),
+                app = %app.name_any(), secret = %ac.secret_name, error = %e.log_summary(),
                 "admin-credentials: failed to read the account"
             );
             return Some(Condition {

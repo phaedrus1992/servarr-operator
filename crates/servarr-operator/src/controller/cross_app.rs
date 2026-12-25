@@ -268,19 +268,12 @@ pub(super) async fn sync_houndarr_apps(
              set spec.adminCredentials.secretName",
         )
     })?;
-    let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
+    let keys = ["username", "password"];
+    let [username, password] = servarr_api::read_secret_keys(client, &ns, creds_secret, keys)
         .await
         .map_err(|e| {
             TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin username: {}",
-                e.public_summary()
-            ))
-        })?;
-    let password = servarr_api::read_secret_key(client, &ns, creds_secret, "password")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin password: {}",
+                "failed to read the Houndarr admin account: {}",
                 e.public_summary()
             ))
         })?;

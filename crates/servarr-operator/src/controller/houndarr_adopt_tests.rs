@@ -624,6 +624,7 @@ async fn adopt_existing_does_not_write_modes_onto_a_reset_database_instance() {
     assert_eq!(posted_paths(&server).await, ["/settings/instances"]);
     // Without the app name on another instance, the id can belong to an unrelated one.
     let saved = saved_maps(&server).await;
+    assert!(!saved.is_empty(), "the pass writes the map");
     assert!(saved.iter().all(|m| !m.contains("orphaned")), "{saved:?}");
 }
 
