@@ -11,7 +11,7 @@
 const MAX_HOPS: usize = 5;
 const OTHER_SERVER: &str = "redirect refused: the target is not on the configured server";
 const TOO_MANY: &str = "redirect refused: more than 5 redirects";
-const CHANGES_METHOD: &str = "redirect refused: only 307 and 308 keep the request method";
+const CHANGES_METHOD: &str = "redirect refused: only 307 and 308 are followed";
 
 /// The reason that the policy gave. Only the texts of this module are returned.
 pub(crate) fn reason_of(error: &(dyn std::error::Error + 'static)) -> &'static str {

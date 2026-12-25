@@ -1287,3 +1287,19 @@ async fn a_connect_failure_is_a_rejection() {
 
     assert!(super::is_rejection(&error), "{error:?}");
 }
+
+#[tokio::test]
+async fn a_failure_after_a_sent_request_is_not_a_rejection() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not JSON"))
+        .mount(&server)
+        .await;
+    let client = servarr_api::HttpClient::new(&server.uri(), None).expect("a client");
+    let error = client
+        .get::<Value>("api")
+        .await
+        .expect_err("the body is not JSON");
+
+    assert!(!super::is_rejection(&error), "{error:?}");
+}

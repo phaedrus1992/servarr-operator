@@ -1084,10 +1084,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::Rejected(message) => {
-                assert!(message.contains("still reports"), "got: {message}");
+            ApiError::Transport { detail, .. } => {
+                assert!(detail.contains("still reports"), "got: {detail}");
             }
-            other => panic!("expected Rejected, got: {other}"),
+            other => panic!("expected Transport, got: {other}"),
         }
     }
 

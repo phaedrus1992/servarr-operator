@@ -344,9 +344,9 @@ impl SyncContext<'_> {
         match matches.len() {
             0 => Ok(None),
             1 => Ok(Some(matches[0])),
-            _ => Err(ApiError::Rejected(
-                format!("Houndarr reports {name} more than once").into(),
-            )),
+            _ => Err(ApiError::UnexpectedPage(format!(
+                "Houndarr reports {name} more than once"
+            ))),
         }
     }
 }

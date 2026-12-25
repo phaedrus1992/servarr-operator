@@ -49,9 +49,10 @@ impl HoundarrClient {
         let instance = instances
             .into_iter()
             .find(|i| i.id == instance_id)
-            .ok_or_else(|| ApiError::Rejected(format!(
-                    "Houndarr accepted the update but instance {instance_id} is gone from /api/status"
-                ).into()))?;
+            .ok_or_else(|| ApiError::Transport {
+                kind: MODE_READ_BACK,
+                detail: format!("instance {instance_id} is gone from /api/status"),
+            })?;
         let actual = SearchModeFlags {
             missing: instance.missing_enabled,
             cutoff: instance.cutoff_enabled,
@@ -64,9 +65,10 @@ impl HoundarrClient {
                 instance_id,
                 "Houndarr accepted the update but the search modes did not change"
             );
-            Err(ApiError::Rejected(format!(
-                    "Houndarr accepted the update but instance {instance_id} still reports different search modes"
-                ).into()))
+            Err(ApiError::Transport {
+                kind: MODE_READ_BACK,
+                detail: format!("instance {instance_id} still reports different search modes"),
+            })
         }
     }
 }

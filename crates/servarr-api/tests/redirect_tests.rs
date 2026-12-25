@@ -119,7 +119,7 @@ async fn a_refusal_names_its_reason() {
     let error = client.get::<serde_json::Value>("api").await.unwrap_err();
     assert_eq!(
         error.log_summary(),
-        "HTTP request failed (redirect refused: only 307 and 308 keep the request method)"
+        "HTTP request failed (redirect refused: only 307 and 308 are followed)"
     );
     assert!(error.is_redirect_refused());
 }
