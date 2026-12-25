@@ -17,8 +17,8 @@ use settings::{
 };
 use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
 use storage::{
-    validate_nfs_paths, validate_persistence_collisions, validate_removed_default_volumes,
-    validate_volume_sizes,
+    validate_empty_segments, validate_nfs_paths, validate_persistence_collisions,
+    validate_removed_default_volumes, validate_volume_sizes,
 };
 
 mod file_server;
@@ -44,13 +44,12 @@ pub(super) fn validate_media_stack(
         serde_json::from_value(spec.clone()).map_err(|e| format!("invalid spec: {e}"))?;
 
     let mut errors = Vec::new();
-    if let Some(ref nfs) = stack.nfs {
-        check_nfs_spec(nfs, &mut errors);
-    }
-    // A bad `spec.nfs` path shows in each app that mounts it, so report the stack field only.
-    let bad_stack_path = errors
-        .iter()
-        .any(|e| !e.starts_with("spec.nfs.storageSize"));
+    // A bad `spec.nfs` path shows in each app that mounts it, so the NFS path checks of the
+    // apps wait until it is fixed.
+    let bad_stack_path = stack
+        .nfs
+        .as_ref()
+        .is_some_and(|nfs| check_nfs_spec(nfs, &mut errors));
     let name = object["metadata"]["name"].as_str().unwrap_or_default();
     let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
     // The reconciler expands the enabled apps only.
@@ -66,6 +65,7 @@ pub(super) fn validate_media_stack(
                 validate_nfs_paths(child.persistence.as_ref(), &mut found);
             }
             validate_persistence_collisions(&child, &mut found);
+            validate_empty_segments(&child, None, &mut found);
             validate_removed_default_volumes(&child, &mut found);
             errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));
         }
@@ -133,6 +133,10 @@ pub(super) async fn validate_spec(
     // names/paths, same-list duplicate names, and non-canonical '..' mountPaths) — the same
     // checks AppDefaults::resolve_persistence runs at reconcile time (#486)
     validate_persistence_collisions(&parsed, &mut errors);
+    let old = old_object
+        .and_then(|old| old.get("spec"))
+        .and_then(|spec| serde_json::from_value::<ServarrAppSpec>(spec.clone()).ok());
+    validate_empty_segments(&parsed, old.as_ref(), &mut errors);
 
     validate_nfs_paths(parsed.persistence.as_ref(), &mut errors);
     validate_volume_sizes(parsed.persistence.as_ref(), &mut errors);

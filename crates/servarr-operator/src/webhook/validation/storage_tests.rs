@@ -291,3 +291,48 @@ proptest::proptest! {
         proptest::prop_assert_eq!(errors.is_empty(), amount > 0, "{:?}", errors);
     }
 }
+
+#[test]
+fn a_stored_mount_path_with_an_empty_segment_stays() {
+    let spec = |paths: &[&str]| -> ServarrAppSpec {
+        let volumes: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| serde_json::json!({ "name": format!("v{i}"), "mountPath": path }))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "app": "Radarr", "persistence": { "volumes": volumes }
+        }))
+        .expect("spec")
+    };
+    let mut errors = Vec::new();
+
+    validate_empty_segments(
+        &spec(&["/a//b", "/c//d"]),
+        Some(&spec(&["/a//b"])),
+        &mut errors,
+    );
+
+    assert_eq!(errors, ["mountPath '/c//d' must not hold an empty segment"]);
+}
+
+proptest::proptest! {
+    #[test]
+    fn only_the_external_root_may_be_empty(path in "(/|[a-z.]{0,3}){0,4}") {
+        let nfs: NfsServerSpec = serde_json::from_value(serde_json::json!({
+            "externalServer": "nas", "externalPath": path, "moviesPath": path
+        }))
+        .expect("nfs");
+        let mut errors = Vec::new();
+
+        check_nfs_spec(&nfs, &mut errors);
+
+        let allowed = path == "/" || servarr_crds::check_directory(&path).is_ok();
+        let refused = |field: &str| errors.iter().any(|e| e.starts_with(field));
+        proptest::prop_assert_eq!(refused("spec.nfs.moviesPath"), !allowed);
+        proptest::prop_assert_eq!(
+            refused("spec.nfs.externalPath"),
+            !allowed && !path.is_empty()
+        );
+    }
+}

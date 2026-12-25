@@ -46,13 +46,25 @@ pub(super) fn validate_persistence_collisions(spec: &ServarrAppSpec, errors: &mu
     if let Err(e) = defaults.resolve_persistence_for_spec(spec) {
         errors.push(e);
     }
-    // Admission only: a reconcile must not break a stored app with such a path.
-    if let Some(ref persistence) = spec.persistence {
-        let volumes = persistence.volumes.iter().map(|v| &v.mount_path);
-        let mounts = persistence.nfs_mounts.iter().map(|m| &m.mount_path);
-        for path in volumes.chain(mounts).filter(|path| path.contains("//")) {
-            errors.push(format!("mountPath '{path}' must not hold an empty segment"));
-        }
+}
+
+fn mount_paths(spec: &ServarrAppSpec) -> impl Iterator<Item = &String> {
+    spec.persistence.iter().flat_map(|p| {
+        let volumes = p.volumes.iter().map(|v| &v.mount_path);
+        volumes.chain(p.nfs_mounts.iter().map(|m| &m.mount_path))
+    })
+}
+
+/// Refuse a new `mountPath` with an empty segment. A path that the stored app already holds
+/// stays, so an upgrade does not stop later writes of that app.
+pub(super) fn validate_empty_segments(
+    spec: &ServarrAppSpec,
+    old: Option<&ServarrAppSpec>,
+    errors: &mut Vec<String>,
+) {
+    let held: Vec<&String> = old.into_iter().flat_map(mount_paths).collect();
+    for path in mount_paths(spec).filter(|p| p.contains("//") && !held.contains(p)) {
+        errors.push(format!("mountPath '{path}' must not hold an empty segment"));
     }
 }
 
@@ -127,15 +139,19 @@ pub(super) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     ));
 }
 
-/// The `spec.nfs` fields that a stack uses: each media path and the external root are
-/// absolute, and the claim of an in-cluster server has a size.
-pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
+/// Each media path and the external root of `spec.nfs` are absolute, also a path that no
+/// enabled app mounts, and the claim of an in-cluster server has a size.
+///
+/// Returns `true` when a path is refused.
+pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) -> bool {
     if nfs.deploy_in_cluster() {
         check_size("spec.nfs.storageSize", &nfs.storage_size, errors);
     } else if nfs.external_server.is_none() {
-        return;
+        return false;
     }
+    let before = errors.len();
     check_nfs_paths(nfs, errors);
+    errors.len() > before
 }
 
 /// The media paths and, for an external server, its root. The root may be empty.

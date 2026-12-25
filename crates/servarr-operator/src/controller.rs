@@ -70,6 +70,7 @@ use subgen_sync::sync_subgen_jellyfin;
 mod cleanup;
 mod cleanup_classify;
 mod cleanup_events;
+mod cleanup_instances;
 mod cleanup_seerr_kinds;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;

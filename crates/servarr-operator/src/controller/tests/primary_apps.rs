@@ -165,3 +165,48 @@ async fn a_deleted_app_is_removed_from_each_syncing_prowlarr() {
 
     assert!(outcome.is_ok());
 }
+
+#[tokio::test]
+async fn a_prowlarr_with_no_key_secret_does_not_stop_the_others() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    mount_event_post_mock(&mock_server).await;
+    let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+    let sync = |secret: &str| json!({ "app": "Prowlarr", "apiKeySecret": secret, "prowlarrSync": { "enabled": true } });
+    let apps = json!([app_json("one", sync("gone")), app_json("two", sync("pk"))]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    mount_secret_mock(&mock_server, "test", "pk", json!({ "api-key": "a2V5" })).await;
+
+    let prowlarr = MockServer::start().await;
+    let url = "http://my-sonarr.test.svc:8989";
+    Mock::given(method("GET"))
+        .and(path("/api/v1/applications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": 1, "name": "sonarr", "fields": [{ "name": "baseUrl", "value": url }] }
+        ])))
+        .mount(&prowlarr)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&prowlarr)
+        .await;
+
+    let recorder = Recorder::new(client.clone(), "test".into());
+    let outcome = crate::controller::cleanup::cleanup_prowlarr_registration_body(
+        &client,
+        &app,
+        "test",
+        &recorder,
+        &app.object_ref(&()),
+        Some(&prowlarr.uri()),
+    )
+    .await;
+
+    // A missing Secret counts as complete, after the other instance is cleaned.
+    let failure = outcome.expect_err("one instance has no Secret");
+    assert_eq!(
+        failure.severity,
+        crate::controller::cleanup_classify::CleanupSeverity::Terminal
+    );
+}

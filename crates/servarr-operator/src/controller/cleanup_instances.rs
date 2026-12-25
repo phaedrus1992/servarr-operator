@@ -1,0 +1,182 @@
+//! Remove a deleted app from one Prowlarr or Seerr.
+//!
+//! One failed instance does not stop the others. A missing API key Secret counts as complete,
+//! and each other failure keeps the finalizer.
+
+use kube::runtime::events::Recorder;
+use kube::{Client, ResourceExt};
+use servarr_api::TenantSafeMessage;
+use servarr_crds::{AppDefaults, AppType, ServarrApp, ServiceSpec};
+use tracing::{info, warn};
+
+use super::cleanup_classify::{CleanupFailure, CleanupMapErr, CleanupSeverity, cleanup_err_new};
+use super::cleanup_events::publish_cleanup_normal;
+use super::cleanup_seerr_kinds::{RadarrSeerr, SonarrSeerr, seerr_remove_server};
+
+/// The deleted app, and what a cleanup call needs.
+pub(super) struct Deleted<'a> {
+    pub(super) client: &'a Client,
+    pub(super) app: &'a ServarrApp,
+    pub(super) namespace: &'a str,
+    pub(super) recorder: &'a Recorder,
+    pub(super) obj_ref: &'a k8s_openapi::api::core::v1::ObjectReference,
+    pub(super) base_url_override: Option<&'a str>,
+}
+
+/// Log a failed instance, and keep the first failure that must hold the finalizer.
+pub(super) fn keep_first(
+    kept: &mut Option<CleanupFailure>,
+    outcome: Result<(), CleanupFailure>,
+    app: &ServarrApp,
+    instance: &ServarrApp,
+) {
+    let Err(failure) = outcome else {
+        return;
+    };
+    warn!(app = %app.name_any(), instance = %instance.name_any(), error = %failure.error,
+        "cleanup of one instance failed");
+    if kept
+        .as_ref()
+        .is_none_or(|k| k.severity == CleanupSeverity::Terminal)
+    {
+        *kept = Some(failure);
+    }
+}
+
+/// `None` when the target of a delete is already absent.
+fn tolerate_absent<T>(
+    outcome: Result<T, CleanupFailure>,
+    instance: &str,
+) -> Result<Option<T>, CleanupFailure> {
+    match outcome {
+        Ok(value) => Ok(Some(value)),
+        Err(failure) if failure.severity == CleanupSeverity::Terminal => {
+            info!(%instance, error = %failure.error, "the registration is already absent");
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+impl Deleted<'_> {
+    /// The API key and the service of `instance`, or `None` when it names no key Secret.
+    async fn connect(
+        &self,
+        kind: &str,
+        instance: &ServarrApp,
+    ) -> Result<Option<(String, String)>, CleanupFailure> {
+        let name = instance.name_any();
+        let Some(secret) = instance.spec.api_key_secret.as_deref() else {
+            warn!(app = %self.app.name_any(), instance = %name,
+                "the instance has no apiKeySecret; remove the registration by hand");
+            return Ok(None);
+        };
+        let ns = instance
+            .namespace()
+            .unwrap_or_else(|| self.namespace.into());
+        let key = servarr_api::read_secret_key(self.client, &ns, secret, "api-key")
+            .await
+            .cleanup_map_err(&format!("failed to read {kind} API key of {name}"), |e| {
+                e.log_summary()
+            })?;
+        let url = match self.base_url_override {
+            Some(url) => url.to_owned(),
+            None => {
+                let port = service_of(instance)?.url_port();
+                let service = servarr_resources::common::service_name(instance);
+                format!("http://{service}.{ns}.svc:{port}")
+            }
+        };
+        Ok(Some((url, key)))
+    }
+
+    async fn publish(&self, reason: &'static str, from: &str) {
+        publish_cleanup_normal(
+            self.recorder,
+            self.obj_ref,
+            reason,
+            TenantSafeMessage::new(format!("Removed {} from {from}", self.app.name_any())),
+        )
+        .await;
+    }
+
+    /// Delete the Prowlarr application that holds `app_url`.
+    pub(super) async fn remove_from_prowlarr(
+        &self,
+        prowlarr: &ServarrApp,
+        app_url: &str,
+    ) -> Result<(), CleanupFailure> {
+        let Some((url, key)) = self.connect("Prowlarr", prowlarr).await? else {
+            return Ok(());
+        };
+        let name = prowlarr.name_any();
+        let client = servarr_api::ProwlarrClient::new(&url, &key)
+            .cleanup_map_err("failed to create Prowlarr client", |e| e.log_summary())?;
+        let existing = client.list_applications().await.cleanup_map_err_transient(
+            &format!("failed to list the applications of {name}"),
+            |e| e.log_summary(),
+        )?;
+        let Some(registered) = existing.iter().find(|a| {
+            a.fields
+                .iter()
+                .any(|f| f.name == "baseUrl" && f.value.as_str() == Some(app_url))
+        }) else {
+            return Ok(());
+        };
+        let Some(id) = registered.id else {
+            // Deleting id 0 would address the wrong application, and the 404 that
+            // follows classifies as Terminal, which would release the finalizer and
+            // leave the real registration behind. Fail Transient instead.
+            return Err(cleanup_err_new(
+                format!("the Prowlarr application for {app_url} has no id"),
+                "failed to remove the Prowlarr registration",
+            ));
+        };
+        info!(app = %self.app.name_any(), instance = %name, prowlarr_app_id = id,
+            "removing app from Prowlarr on deletion");
+        let deleted = client.delete_application(id).await.cleanup_map_err(
+            &format!("failed to delete Prowlarr application {id} of {name}"),
+            |e| e.log_summary(),
+        );
+        if tolerate_absent(deleted, &name)?.is_some() {
+            self.publish("ProwlarrCleanup", "Prowlarr").await;
+        }
+        Ok(())
+    }
+
+    /// Delete the Sonarr or Radarr server of `hostname:port` from one Seerr.
+    pub(super) async fn remove_from_seerr(
+        &self,
+        seerr: &ServarrApp,
+        hostname: &str,
+        port: i32,
+    ) -> Result<(), CleanupFailure> {
+        let Some((url, key)) = self.connect("Seerr", seerr).await? else {
+            return Ok(());
+        };
+        let client = servarr_api::SeerrClient::new(&url, &key);
+        let removed = match self.app.spec.app {
+            AppType::Sonarr => {
+                seerr_remove_server(&client, self.app, hostname, port, SonarrSeerr).await
+            }
+            AppType::Radarr => {
+                seerr_remove_server(&client, self.app, hostname, port, RadarrSeerr).await
+            }
+            _ => Ok(false),
+        };
+        if tolerate_absent(removed, &seerr.name_any())? == Some(true) {
+            self.publish("SeerrCleanup", "Seerr").await;
+        }
+        Ok(())
+    }
+}
+
+/// The service of an instance, from its spec or the defaults of its type.
+fn service_of(instance: &ServarrApp) -> Result<ServiceSpec, CleanupFailure> {
+    if let Some(service) = instance.spec.service.as_ref() {
+        return Ok(service.clone());
+    }
+    AppDefaults::try_for_app(&instance.spec.app)
+        .map(|defaults| defaults.service)
+        .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))
+}

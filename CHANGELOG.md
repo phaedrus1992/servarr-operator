@@ -120,7 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Refuse, at admission, a new or changed `mountPath` with an empty segment, such as `/config//x` (#1131).
+- Refuse, at admission, a new `mountPath` with an empty segment, such as `/config//x`. A `ServarrApp` keeps a path that it already holds (#1131).
 - Refuse an empty or relative media path in `spec.nfs` of a `MediaStack`. A stored stack with such a path, or with a bad `storageSize`, is not reconciled until you fix it (#1132).
 - Keep the phase and the app statuses of a `MediaStack` that the operator refuses, and say that the stack is not reconciled (#1132).
 - Keep the skipped apps and the earlier failures in a failed Maintainerr or Subgen sync. A deleted app is now removed from each Prowlarr or Seerr that syncs it (#1130).

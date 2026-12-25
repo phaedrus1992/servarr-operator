@@ -225,7 +225,7 @@ impl CleanuparrBootstrap {
             .bounded_json()
             .await?;
         if body.api_key.trim().is_empty() {
-            return Err(ApiError::Rejected(
+            return Err(ApiError::UnexpectedPage(
                 "Cleanuparr returned an empty API key".into(),
             ));
         }

@@ -48,3 +48,53 @@ pub(super) fn expand_apps(
     }
     Ok(expanded)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(apps: &[(&str, Option<&str>, bool)]) -> MediaStackSpec {
+        let apps: Vec<_> = apps
+            .iter()
+            .map(|(app, instance, enabled)| {
+                serde_json::json!({ "app": app, "instance": instance, "enabled": enabled })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "apps": apps })).expect("stack")
+    }
+
+    #[test]
+    fn a_duplicate_app_and_instance_is_refused() {
+        let twice = stack(&[("Radarr", None, true), ("Radarr", None, true)]);
+
+        let refusal = expand_apps(&twice, "media", "test", None)
+            .map(|_| ())
+            .expect_err("two children of one name");
+
+        assert_eq!(refusal.0, "DuplicateApp");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_children_are_the_enabled_apps_with_unique_names(
+            apps in proptest::collection::vec(
+                (
+                    proptest::sample::select(vec!["Radarr", "Sonarr"]),
+                    proptest::sample::select(vec![None, Some("a"), Some("b")]),
+                    proptest::bool::ANY,
+                ),
+                0..6,
+            ),
+        ) {
+            let enabled: Vec<_> = apps.iter().filter(|a| a.2).map(|a| (a.0, a.1)).collect();
+            let unique: HashSet<_> = enabled.iter().collect();
+
+            let outcome = expand_apps(&stack(&apps), "media", "test", None);
+
+            proptest::prop_assert_eq!(outcome.is_ok(), unique.len() == enabled.len());
+            if let Ok(children) = outcome {
+                proptest::prop_assert_eq!(children.len(), enabled.len());
+            }
+        }
+    }
+}

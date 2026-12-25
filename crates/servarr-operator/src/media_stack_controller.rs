@@ -97,9 +97,12 @@ async fn report_invalid(
     // The app statuses of the last run stay, but the new spec is not rolled out.
     let mut status = stack.status.clone().unwrap_or_default();
     status.ready = false;
-    if status.phase == StackPhase::Ready {
+    if matches!(status.phase, StackPhase::Ready | StackPhase::RollingOut) {
         status.phase = StackPhase::Degraded;
     }
+    // The tier timeout must not run while the stack is refused.
+    status.current_tier = None;
+    status.tier_blocked_since = None;
     status.set_condition(Condition::fail(
         "Ready",
         "InvalidSpec",
