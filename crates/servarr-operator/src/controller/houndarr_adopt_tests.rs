@@ -1034,9 +1034,12 @@ async fn an_accepted_retry_clears_the_refusal_before_the_id_read() {
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    let error = adopt_existing(&client, &app(false, None), &houndarr, &apps)
         .await
         .expect_err("the read-back fails");
+    let message = error.to_string();
+    assert!(message.contains("read back sonarr-1: "), "{message}");
+    assert!(message.contains("500"), "{message}");
 
     let saved = saved_maps(&server).await;
     let last = saved.last().expect("a write");
