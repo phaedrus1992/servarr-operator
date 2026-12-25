@@ -5,7 +5,6 @@ use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service};
-use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::events::{Event, EventType, Recorder};
@@ -51,6 +50,7 @@ mod health_throttle;
 mod houndarr_adopt;
 mod houndarr_bootstrap;
 mod loop_analysis;
+mod network_policy;
 mod observation;
 mod owned_delete;
 mod peer_blocklist;
@@ -861,30 +861,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         None
     };
 
-    // Build and apply NetworkPolicy.
-    // Enabled when: network_policy_config is set (takes precedence), or the
-    // boolean network_policy flag is true (default).
-    let has_explicit_config = app.spec.network_policy_config.is_some();
-    let network_policy_enabled = has_explicit_config || app.spec.network_policy.unwrap_or(true);
-    if has_explicit_config && app.spec.network_policy == Some(false) {
-        tracing::debug!(
-            app = %name,
-            "network_policy_config is set; overriding network_policy=false"
-        );
-    }
-    if network_policy_enabled {
-        let np = servarr_resources::networkpolicy::build(&app, ctx.operator_namespace.as_deref())
-            .map_err(Error::AppDefaults)?;
-        let np_api = Api::<NetworkPolicy>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, "SSA: applying NetworkPolicy");
-        np_api
-            .patch(&name, &pp, &Patch::Apply(&np))
-            .await
-            .map_err(Error::Kube)?;
-    }
-    let namespace = ctx.operator_namespace.as_deref();
-    let open = admin_account::open_first_run_warning(&app, network_policy_enabled, namespace);
-    if let Some(event) = open {
+    // Apply or delete the NetworkPolicy.
+    let operator_namespace = ctx.operator_namespace.as_deref();
+    for event in network_policy::reconcile(client, &app, operator_namespace, &pp).await? {
         publish_event(&recorder, &obj_ref, event).await;
     }
 

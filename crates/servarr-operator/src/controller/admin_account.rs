@@ -45,8 +45,9 @@ pub(super) fn open_first_run_warning(
         type_: EventType::Warning,
         reason: "FirstRunRoutesOpen",
         note: TenantSafeMessage::new(format!(
-            "The first-run routes need no login and are not restricted, because {why}. \
-             Any pod that can reach the Service can make the first account."
+            "The operator has not verified a login yet, and the first-run routes are not \
+             restricted, because {why}. If no account exists, any pod that can reach the \
+             Service can make one."
         )),
         action: "Bootstrap",
     })
@@ -74,6 +75,17 @@ mod tests {
         app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
             secret_name: "admin".into(),
         });
+        let mut verified = app.clone();
+        let mut status = servarr_crds::ServarrAppStatus::default();
+        status.set_condition(Condition::ok(
+            condition_types::ADMIN_ACCOUNT_VERIFIED,
+            "LoginSeen",
+            TenantSafeMessage::new("ok"),
+            "t",
+        ));
+        verified.status = Some(status);
+        assert!(open_first_run_warning(&verified, false, None).is_none());
+
         for (enabled, namespace, why) in [
             (false, Some("ops"), Some("is off")),
             (false, None, Some("is off")),
@@ -82,7 +94,11 @@ mod tests {
         ] {
             let event = open_first_run_warning(&app, enabled, namespace);
             match (event, why) {
-                (Some(event), Some(why)) => assert!(event.note.to_string().contains(why)),
+                (Some(event), Some(why)) => {
+                    assert_eq!(event.reason, "FirstRunRoutesOpen");
+                    assert!(matches!(event.type_, EventType::Warning));
+                    assert!(event.note.to_string().contains(why));
+                }
                 (event, why) => assert!(event.is_none() && why.is_none()),
             }
         }

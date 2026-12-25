@@ -145,8 +145,12 @@ jobs:
           curl -sSfL "https://github.com/stackrox/kube-linter/releases/download/v${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" -o "$RUNNER_TEMP/kube-linter.tar.gz"
           echo "1a6d8419b11971372971fdbc22682b684ebfb7cf1c39591662d1b6ca736c41df  $RUNNER_TEMP/kube-linter.tar.gz" | sha256sum --check
           tar xzf "$RUNNER_TEMP/kube-linter.tar.gz" -C /usr/local/bin kube-linter
-          helm template test charts/servarr-crds/ --set operatorNamespace=servarr | kube-linter lint -
-          helm template test charts/servarr-operator/ | kube-linter lint -
+          helm template test charts/servarr-crds/ --set operatorNamespace=servarr |
+            kube-linter lint --fail-if-no-objects-found -
+          helm template test charts/servarr-operator/ |
+            kube-linter lint --fail-if-no-objects-found -
+          helm template test charts/servarr-operator/ --set watchAllNamespaces=true |
+            kube-linter lint --fail-if-no-objects-found -
 
       - name: Lint charts with chart-testing
         uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
