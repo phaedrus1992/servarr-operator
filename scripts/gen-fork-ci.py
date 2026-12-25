@@ -43,6 +43,8 @@ STEP_START = "      - "
 # A list item at the indent of a step key is a step with the wrong indent.
 DEEP_DASH = "        - "
 STEPS_KEY = re.compile(r"    steps:\s*(#.*)?")
+# A `uses` key in any spelling. A line of a `run:` block is indented 10 or more.
+ANY_USES = re.compile(r" {0,9}(-\s+)?[{\"' ]*uses[\"']?\s*:")
 CACHE_ACTION = "Swatinem/rust-cache@"
 # Actions that cache unless told otherwise, with the input that stops it.
 CACHE_INPUTS = {
@@ -118,7 +120,8 @@ def split_parts(lines: list[str]) -> list[list[str]]:
             raise ValueError(f"write each step with a six-space '- ': {line!r}")
         comment = line.lstrip().startswith("#")
         wrong_first = first_step and not comment and not line.startswith(STEP_START)
-        if wrong_first or (in_steps and line.startswith(DEEP_DASH)):
+        bare = line.startswith("      -") and not line.startswith(STEP_START)
+        if wrong_first or (in_steps and (bare or line.startswith(DEEP_DASH))):
             raise ValueError(f"write each step with a six-space '- ': {line!r}")
         first_step = first_step and comment
         if STEPS_KEY.fullmatch(line):
@@ -166,6 +169,15 @@ def disable_cache(step: list[str]) -> list[str]:
     return step
 
 
+def check_cache_uses(lines: list[str]) -> None:
+    """Refuse a `uses` line of a CACHE_INPUTS action that `disable_cache` cannot read."""
+    for line in lines:
+        for action in CACHE_INPUTS:
+            named = f"{action}@" in line and ANY_USES.match(line)
+            if named and not is_use_of(line, f"{action}@"):
+                raise ValueError(f"write the step as 'uses: {action}@<ref>': {line!r}")
+
+
 def convert_part(part: list[str]) -> list[str]:
     """Return one job header, job key, or step as the fork workflow needs it."""
     code = [i for i, line in enumerate(part) if not is_lead_in(line)]
@@ -194,7 +206,10 @@ def generate(source: str) -> str:
         for part in split_parts(jobs.rstrip("\n").split("\n"))
         for line in convert_part(part)
     ]
+    check_cache_uses(lines)
     jobs_in = sum(is_job(row) and not is_lead_in(row) for row in jobs.split("\n"))
+    if not jobs_in:
+        raise ValueError("found no job; write each job id with two spaces")
     if lines.count(f"    if: {IS_FORK}") != jobs_in:
         raise ValueError("a job lost its fork guard; check the indent of its steps")
     body = "\n".join(lines)

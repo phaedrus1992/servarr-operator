@@ -172,11 +172,10 @@ jobs:
             echo "::error::helm-docs did not generate every chart README"
             exit 1
           fi
-          # `git status` also lists a new README that no commit holds.
-          changed="$(git status --porcelain -- 'charts/*/README.md')"
-          if [[ -n "$changed" ]]; then
-            git diff -- 'charts/*/README.md'
-            echo "::error::The chart READMEs do not match the values: $changed"
+          # Intent-to-add makes `git diff` show a new file that no commit holds.
+          git add --intent-to-add -- 'charts/*/README.md'
+          if ! git diff --exit-code -- 'charts/*/README.md'; then
+            echo "::error::The chart READMEs do not match the values"
             exit 1
           fi
 
@@ -287,6 +286,16 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check the CRD templates
+        run: |
+          bash scripts/generate-crds.sh
+          # Intent-to-add makes `git diff` show a new file that no commit holds.
+          git add --intent-to-add -- 'charts/servarr-crds/templates/*.yaml'
+          if ! git diff --exit-code -- 'charts/servarr-crds/templates/*.yaml'; then
+            echo "::error::Run scripts/generate-crds.sh and commit the result"
+            exit 1
+          fi
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

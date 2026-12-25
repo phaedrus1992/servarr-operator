@@ -44,11 +44,10 @@ jobs:
 
       - name: Check for drift
         run: |
-          # `git status` also lists a new template that no commit holds.
-          changed="$(git status --porcelain -- 'charts/servarr-crds/templates/*.yaml')"
-          if [[ -n "$changed" ]]; then
-            git diff -- 'charts/servarr-crds/templates/*.yaml'
-            echo "::error::The CRD templates do not match the types: $changed"
+          # Intent-to-add makes `git diff` show a new file that no commit holds.
+          git add --intent-to-add -- 'charts/servarr-crds/templates/*.yaml'
+          if ! git diff --exit-code -- 'charts/servarr-crds/templates/*.yaml'; then
+            echo "::error::The CRD templates do not match the types"
             exit 1
           fi
 

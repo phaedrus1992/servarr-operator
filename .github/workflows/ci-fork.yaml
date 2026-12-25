@@ -186,11 +186,10 @@ jobs:
             echo "::error::helm-docs did not generate every chart README"
             exit 1
           fi
-          # `git status` also lists a new README that no commit holds.
-          changed="$(git status --porcelain -- 'charts/*/README.md')"
-          if [[ -n "$changed" ]]; then
-            git diff -- 'charts/*/README.md'
-            echo "::error::The chart READMEs do not match the values: $changed"
+          # Intent-to-add makes `git diff` show a new file that no commit holds.
+          git add --intent-to-add -- 'charts/*/README.md'
+          if ! git diff --exit-code -- 'charts/*/README.md'; then
+            echo "::error::The chart READMEs do not match the values"
             exit 1
           fi
 
@@ -309,6 +308,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the CRD templates
+        run: |
+          bash scripts/generate-crds.sh
+          # Intent-to-add makes `git diff` show a new file that no commit holds.
+          git add --intent-to-add -- 'charts/servarr-crds/templates/*.yaml'
+          if ! git diff --exit-code -- 'charts/servarr-crds/templates/*.yaml'; then
+            echo "::error::Run scripts/generate-crds.sh and commit the result"
+            exit 1
+          fi
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

@@ -133,4 +133,17 @@ printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: |\n          echo "use
 gen
 [[ $(cat "$tmp/fork.yaml") != *"enable-cache"* ]] || fail "a mention counted as a use"
 
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n      -\n        run: false\n' >"$tmp/ci.yaml"
+rejects 1 "six-space"
+
+# A spelling that the cache step cannot read is refused.
+for step in '-   uses: astral-sh/setup-uv@abc' '- {uses: astral-sh/setup-uv@abc}' \
+  '- "uses": aquasecurity/trivy-action@abc'; do
+  printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n      %s\n' "$step" >"$tmp/ci.yaml"
+  rejects 1 "write"
+done
+
+printf 'name: CI\n\njobs:\n    a:\n        runs-on: x\n' >"$tmp/ci.yaml"
+rejects 1 "found no job"
+
 echo "gen-fork-ci: all tests passed"
