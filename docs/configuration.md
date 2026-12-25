@@ -1444,6 +1444,8 @@ The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts 
 When `tagDetectedItems` is `true`, the operator adds a `looping` tag to the parent entity of each detected item.
 Sonarr tags the series, Radarr the movie, and Lidarr the artist.
 The operator keeps every existing tag and never removes one.
+To add a tag, the operator reads the series, movie, or artist and writes the whole item back.
+The *arr app has no revision check, so a change that you make in its UI in the same moment can be lost.
 A tag write failure is visible and does not remove the detection result.
 A `DownloadLoopTagFailed` Event appears when a tag write fails.
 
@@ -1483,10 +1485,14 @@ spec:
 
 `searchDefaults` applies when the operator registers an instance (#924).
 For an instance that the operator already manages, only the three search modes apply.
+To change the search modes, the operator reads the edit form of the instance and sends the whole form back.
+Houndarr has no revision check, so a change that you make in the UI in the same moment can be lost.
 `batchSize`, `hourlyCap`, and `sonarrSearchMode` do not change on an existing instance.
 The operator keeps a mapping from the source app UID to the Houndarr instance ID in a ConfigMap owned by the Houndarr CR.
 When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match the discovered app.
 When `adoptExistingRegistrations` is `false`, or when the identity does not match, the instance stays unmanaged and the `ExistingRegistrationUnmanaged` condition names it.
+One case ignores the `false` value: the operator started a registration and did not save the instance ID.
+The operator then adopts that instance when its identity matches, unless Houndarr refused the registration.
 The same condition names an instance that lost its app, which happens when you rename it in Houndarr and another instance has the app name.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
