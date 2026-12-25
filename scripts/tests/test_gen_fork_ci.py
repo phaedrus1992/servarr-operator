@@ -36,7 +36,9 @@ def run(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
 def test_the_checked_in_fork_workflow_matches_ci() -> None:
     source = (WORKFLOWS / "ci.yaml").read_text(encoding="utf-8")
 
-    assert gen.generate(source) == (WORKFLOWS / "ci-fork.yaml").read_text(encoding="utf-8")
+    assert gen.generate(source) == (WORKFLOWS / "ci-fork.yaml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_each_job_gets_the_fork_guard() -> None:
