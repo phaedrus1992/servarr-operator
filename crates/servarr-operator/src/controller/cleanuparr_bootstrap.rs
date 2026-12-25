@@ -12,7 +12,8 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
-    Account, RETRY_LATER, RETRY_SOON, Stop, read_account, stop, unreachable_stop, wait_condition,
+    Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, note_held_route, read_account, stop,
+    unreachable_stop, wait_condition,
 };
 use super::{FIELD_MANAGER, chrono_now, kube_err_public_summary};
 
@@ -103,17 +104,7 @@ pub(super) async fn run(
             retry: None,
         },
         Err(mut stopped) => {
-            if app
-                .spec
-                .gateway
-                .as_ref()
-                .is_some_and(|g| g.enabled == Some(true))
-            {
-                stopped.message = TenantSafeMessage::new(format!(
-                    "{} The Gateway route is not made until this passes.",
-                    stopped.message
-                ));
-            }
+            note_held_route(app, &mut stopped);
             tracing::warn!(app = %app.name_any(), reason = stopped.reason,
                 message = %stopped.message, "Cleanuparr bootstrap did not finish");
             Outcome {
@@ -175,21 +166,12 @@ async fn drive(
 
 /// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
 fn api_stop(error: &ApiError) -> Stop {
-    match error {
-        ApiError::Request(_)
-        | ApiError::Transport { .. }
-        | ApiError::ApiResponse {
-            status: 500..=599, ..
-        } => unreachable(error),
-        _ => Stop {
-            reason: "CleanuparrUnexpectedResponse",
-            message: TenantSafeMessage::new(format!(
-                "Cleanuparr gave an answer that the operator cannot use: {}",
-                error.log_summary()
-            )),
-            retry: RETRY_SOON,
-        },
-    }
+    answer_stop(
+        "Cleanuparr",
+        "CleanuparrUnreachable",
+        "CleanuparrUnexpectedResponse",
+        error,
+    )
 }
 
 fn unreachable(error: &ApiError) -> Stop {

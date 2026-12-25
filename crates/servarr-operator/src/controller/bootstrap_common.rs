@@ -5,7 +5,7 @@ use std::time::Duration;
 use kube::Client;
 use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{ApiError, SecretError, TenantSafeMessage, read_secret_keys};
-use servarr_crds::Condition;
+use servarr_crds::{Condition, ServarrApp};
 
 use super::chrono_now;
 
@@ -82,6 +82,43 @@ pub(super) fn unreachable_stop(reason: &'static str, server: &str, error: &ApiEr
         &format!("Cannot reach {server}: {}", error.log_summary()),
         RETRY_SOON,
     )
+}
+
+/// The stop for a failed call to `server`: no answer, or an answer that the operator
+/// cannot use.
+pub(super) fn answer_stop(
+    server: &str,
+    unreachable_reason: &'static str,
+    unexpected_reason: &'static str,
+    error: &ApiError,
+) -> Stop {
+    match error {
+        ApiError::Request(_)
+        | ApiError::Transport { .. }
+        | ApiError::ApiResponse {
+            status: 500..=599, ..
+        } => unreachable_stop(unreachable_reason, server, error),
+        _ => stop(
+            unexpected_reason,
+            &format!(
+                "{server} gave an answer that the operator cannot use: {}",
+                error.log_summary()
+            ),
+            RETRY_SOON,
+        ),
+    }
+}
+
+/// Add to the message of `stopped` that an enabled Gateway route waits for the bootstrap.
+pub(super) fn note_held_route(app: &ServarrApp, stopped: &mut Stop) {
+    let gateway = app.spec.gateway.as_ref();
+    if gateway.is_some_and(|g| g.enabled == Some(true)) {
+        let message = stopped.message.to_string();
+        stopped.message = TenantSafeMessage::new(format!(
+            "{}. The Gateway route is not made until this passes.",
+            message.trim_end_matches('.')
+        ));
+    }
 }
 
 /// The admin account of a bootstrap.
@@ -172,6 +209,22 @@ mod tests {
                     prop_assert!(wait == retry || wait == MAX_BOOTSTRAP_WAIT);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_held_route_note_starts_a_new_sentence() {
+        let mut app = ServarrApp::new("a", servarr_crds::ServarrAppSpec::default());
+        app.spec.gateway = serde_json::from_value(serde_json::json!({ "enabled": true })).ok();
+        for message in ["no key", "no key."] {
+            let mut stopped = stop("Reason", message, RETRY_SOON);
+
+            note_held_route(&app, &mut stopped);
+
+            assert_eq!(
+                stopped.message.to_string(),
+                "no key. The Gateway route is not made until this passes."
+            );
         }
     }
 

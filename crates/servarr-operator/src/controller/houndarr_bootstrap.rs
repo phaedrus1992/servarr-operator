@@ -11,7 +11,8 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
-    Account, RETRY_LATER, RETRY_SOON, Stop, read_account, stop, unreachable_stop, wait_condition,
+    Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, note_held_route, read_account, stop,
+    wait_condition,
 };
 use super::chrono_now;
 
@@ -92,17 +93,7 @@ pub(super) async fn run(
             retry: None,
         },
         Err(mut stopped) => {
-            if app
-                .spec
-                .gateway
-                .as_ref()
-                .is_some_and(|g| g.enabled == Some(true))
-            {
-                stopped.message = TenantSafeMessage::new(format!(
-                    "{} The Gateway route is not made until this passes.",
-                    stopped.message
-                ));
-            }
+            note_held_route(app, &mut stopped);
             tracing::warn!(app = %app.name_any(), reason = stopped.reason,
                 message = %stopped.message, "Houndarr bootstrap did not finish");
             Outcome {
@@ -143,25 +134,12 @@ async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), 
 
 /// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
 fn api_stop(error: &ApiError) -> Stop {
-    match error {
-        ApiError::Request(_)
-        | ApiError::Transport { .. }
-        | ApiError::ApiResponse {
-            status: 500..=599, ..
-        } => unreachable(error),
-        _ => Stop {
-            reason: "HoundarrUnexpectedResponse",
-            message: TenantSafeMessage::new(format!(
-                "Houndarr gave an answer that the operator cannot use: {}",
-                error.log_summary()
-            )),
-            retry: RETRY_SOON,
-        },
-    }
-}
-
-fn unreachable(error: &ApiError) -> Stop {
-    unreachable_stop("HoundarrUnreachable", "Houndarr", error)
+    answer_stop(
+        "Houndarr",
+        "HoundarrUnreachable",
+        "HoundarrUnexpectedResponse",
+        error,
+    )
 }
 
 /// Create the admin account. A later call to this function is safe: it ends in
