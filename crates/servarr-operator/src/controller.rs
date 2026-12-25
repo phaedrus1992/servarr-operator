@@ -882,6 +882,11 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
             .await
             .map_err(Error::Kube)?;
     }
+    let namespace = ctx.operator_namespace.as_deref();
+    let open = admin_account::open_first_run_warning(&app, network_policy_enabled, namespace);
+    if let Some(event) = open {
+        publish_event(&recorder, &obj_ref, event).await;
+    }
 
     // Build and apply ConfigMap (Transmission settings, SABnzbd whitelist)
     if let Some(cm) = servarr_resources::configmap::build(&app) {

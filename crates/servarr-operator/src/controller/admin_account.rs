@@ -1,7 +1,10 @@
 //! The record that the admin account of an app logged in at least once (#973).
 
+use kube::runtime::events::EventType;
 use servarr_api::TenantSafeMessage;
 use servarr_crds::{Condition, ServarrApp, condition_types};
+
+use super::TenantEvent;
 
 /// The `AdminAccountVerified` condition, once a bootstrap has passed.
 ///
@@ -23,6 +26,32 @@ pub(super) fn verified_condition(
     })
 }
 
+/// The Warning Event for a pending first-run bootstrap whose routes stay open (#1000).
+/// `None` when nothing is pending or the NetworkPolicy restricts the routes.
+pub(super) fn open_first_run_warning(
+    app: &ServarrApp,
+    policy_enabled: bool,
+    operator_namespace: Option<&str>,
+) -> Option<TenantEvent> {
+    if !app.bootstrap_pending() {
+        return None;
+    }
+    let why = match (policy_enabled, operator_namespace) {
+        (false, _) => "the NetworkPolicy of the app is off",
+        (true, None) => "the operator does not know its namespace (OPERATOR_NAMESPACE)",
+        (true, Some(_)) => return None,
+    };
+    Some(TenantEvent {
+        type_: EventType::Warning,
+        reason: "FirstRunRoutesOpen",
+        note: TenantSafeMessage::new(format!(
+            "The first-run routes need no login and are not restricted, because {why}. \
+             Any pod that can reach the Service can make the first account."
+        )),
+        action: "Bootstrap",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,6 +63,29 @@ mod tests {
         } else {
             Condition::fail(kind, "Unreachable", TenantSafeMessage::new("no"), "t")
         })
+    }
+
+    #[test]
+    fn open_first_run_routes_are_reported() {
+        let mut app = ServarrApp::new("houndarr", Default::default());
+        app.spec.app = servarr_crds::AppType::Houndarr;
+        assert!(open_first_run_warning(&app, false, None).is_none());
+
+        app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
+            secret_name: "admin".into(),
+        });
+        for (enabled, namespace, why) in [
+            (false, Some("ops"), Some("is off")),
+            (false, None, Some("is off")),
+            (true, None, Some("OPERATOR_NAMESPACE")),
+            (true, Some("ops"), None),
+        ] {
+            let event = open_first_run_warning(&app, enabled, namespace);
+            match (event, why) {
+                (Some(event), Some(why)) => assert!(event.note.to_string().contains(why)),
+                (event, why) => assert!(event.is_none() && why.is_none()),
+            }
+        }
     }
 
     #[test]
