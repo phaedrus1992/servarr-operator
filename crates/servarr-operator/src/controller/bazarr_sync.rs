@@ -80,13 +80,23 @@ fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
     (primaries, skipped)
 }
 
-/// The primary Sonarr and Radarr that the operator cannot read. Bazarr uses no other one.
+/// Why each unusable primary Sonarr or Radarr is not written. Bazarr uses no other one.
 fn unreadable_arr(found: &Discovery) -> Vec<String> {
     let mut unreadable = found.unreadable.clone();
     unreadable.retain(|(kind, name, _)| {
         matches!(kind, AppType::Sonarr | AppType::Radarr) && is_primary(found, kind, name)
     });
-    unreadable_arr_apps(&unreadable)
+    let mut unusable = unreadable_arr_apps(&unreadable);
+    unusable.extend(
+        found
+            .keyless
+            .iter()
+            .filter(|(kind, name)| {
+                matches!(kind, AppType::Sonarr | AppType::Radarr) && is_primary(found, kind, name)
+            })
+            .map(|(kind, name)| format!("{kind} {name}: the primary app has no apiKeySecret")),
+    );
+    unusable
 }
 
 fn is_primary(found: &Discovery, kind: &AppType, name: &str) -> bool {
@@ -289,6 +299,13 @@ mod tests {
                 "{} movies: cannot read the API key Secret: denied",
                 AppType::Radarr
             )]
+        );
+        found.keyless.push((AppType::Sonarr, "tv".to_string()));
+        found.primaries.push((AppType::Sonarr, "tv".to_string()));
+        assert!(
+            unreadable_arr(&found)
+                .iter()
+                .any(|m| m.ends_with("tv: the primary app has no apiKeySecret"))
         );
     }
 

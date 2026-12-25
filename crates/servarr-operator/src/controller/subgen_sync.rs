@@ -71,7 +71,8 @@ pub(super) async fn sync_subgen_jellyfin(
         .service
         .as_ref()
         .unwrap_or(&jf_defaults.service);
-    let jf_port = jf_svc_spec.url_port();
+    // Jellyfin listens on 8096, so `url_port` is not the fallback here.
+    let jf_port = jf_svc_spec.ports.first().map_or(8096, |p| p.port);
     let jf_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{jf_app_name}.{target_ns}.svc:{jf_port}"));

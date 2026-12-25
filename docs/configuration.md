@@ -1310,7 +1310,7 @@ Configures Bazarr cross-app synchronization. Only applies to `Bazarr`-type apps.
 | `namespaceScope` | `string` | Same namespace as the Bazarr CR |
 | `autoRemove` | `bool` | `true` |
 
-Bazarr holds one Sonarr and one Radarr. The operator writes the primary app: the one with no `spec.instance`, then the first by name. When the primary has no readable API key, the operator writes no other app in its place. The message of `BazarrSyncReady` names each app that was skipped, and why.
+Bazarr holds one Sonarr and one Radarr. The operator writes the primary app: the one with no `spec.instance`, then the first by name. When the primary has no readable API key, the operator writes no other app in its place, and `BazarrSyncReady` is False. The message of `BazarrSyncReady` names each app that was skipped, and why.
 
 When `autoRemove` is true, Sonarr/Radarr are disabled in Bazarr when their corresponding ServarrApp CRs are deleted.
 
@@ -1348,7 +1348,7 @@ spec:
 
 **Type:** `MaintainerrSyncSpec` -- **Optional**
 
-Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. The operator manages Maintainerr's API key automatically -- no `apiKeySecret` is required. Registration is idempotent: already-registered servers are skipped on subsequent reconciles. Maintainerr holds one Seerr, one Tautulli and one Plex. The operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
+Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. The operator manages Maintainerr's API key automatically -- no `apiKeySecret` is required. Registration is idempotent: already-registered servers are skipped on subsequent reconciles. Maintainerr holds one Seerr, one Tautulli and one Plex. For Seerr and Tautulli, the operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
 
 | Sub-field | Type | Default | Description |
 |---|---|---|---|

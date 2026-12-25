@@ -190,7 +190,7 @@ pub(super) async fn maybe_sync_maintainerr(
     ))
 }
 
-/// The message of a successful sync, which names each instance that Maintainerr cannot hold.
+/// The message of a successful sync, which names each app that the sync skipped.
 fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
     with_skipped(
         "The apps of the namespace are synced into Maintainerr",
