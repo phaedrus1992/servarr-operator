@@ -131,11 +131,11 @@ async fn desired_settings(
     // A named Secret that cannot be read is an error, never an anonymous registration.
     let (username, password) = match credentials_secret(app) {
         Some((secret, user_key, password_key)) => {
-            let read = |key| servarr_api::read_secret_key(client, &ns, secret, key);
-            (
-                read(user_key).await.map_err(|e| e.public_summary())?,
-                read(password_key).await.map_err(|e| e.public_summary())?,
-            )
+            let keys = [user_key, password_key];
+            let [username, password] = servarr_api::read_secret_keys(client, &ns, secret, keys)
+                .await
+                .map_err(|e| e.public_summary())?;
+            (username, password)
         }
         // Cleanuparr reports an anonymous client as healthy even when the RPC rejects it.
         None if sets_credentials_in_env(app) => {

@@ -1628,3 +1628,49 @@ mod prowlarr_client {
         assert!(result.is_ok());
     }
 }
+
+async fn account_secret(data: serde_json::Value) -> (MockServer, kube::Client) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/media/secrets/account"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "account", "namespace": "media"}, "data": data
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = kube::Config::new(server.uri().parse().expect("uri"));
+    let client = kube::Client::try_from(config).expect("client");
+    (server, client)
+}
+
+#[tokio::test]
+async fn read_secret_keys_reads_the_keys_in_order_with_one_request() {
+    // "admin" and "hunter2" in base64.
+    let (_server, client) =
+        account_secret(serde_json::json!({"username": "YWRtaW4=", "password": "aHVudGVyMg=="}))
+            .await;
+
+    let values =
+        servarr_api::read_secret_keys(&client, "media", "account", ["username", "password"])
+            .await
+            .expect("read");
+
+    assert_eq!(values, ["admin", "hunter2"]);
+}
+
+#[tokio::test]
+async fn read_secret_keys_names_the_missing_key() {
+    let (_server, client) = account_secret(serde_json::json!({"username": "YWRtaW4="})).await;
+
+    let error =
+        servarr_api::read_secret_keys(&client, "media", "account", ["username", "password"])
+            .await
+            .expect_err("no password");
+
+    assert!(
+        matches!(error, servarr_api::SecretError::KeyNotFound { ref key, .. } if key == "password"),
+        "{error:?}"
+    );
+}

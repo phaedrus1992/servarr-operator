@@ -325,7 +325,10 @@ async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
     let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))
         .await
         .expect_err("the admin Secret is absent");
-    assert!(error.as_ref().contains("admin username"), "{error:?}");
+    assert!(
+        error.as_ref().contains("Houndarr admin account"),
+        "{error:?}"
+    );
 
     mount_secret(&server, "houndarr-admin").await;
     let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))

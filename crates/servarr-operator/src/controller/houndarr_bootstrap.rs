@@ -8,7 +8,7 @@ use kube::{Client, ResourceExt};
 use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{
     ApiError, HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
-    SecretError, TenantSafeMessage, read_secret_key, validate_houndarr_account,
+    SecretError, TenantSafeMessage, read_secret_keys, validate_houndarr_account,
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
@@ -204,19 +204,6 @@ fn api_stop(error: &ApiError) -> Stop {
     }
 }
 
-/// The longest wait that a bootstrap can put on the reconcile of an app. A
-/// server can ask for a day, and the rest of the app must not stall that long.
-const MAX_BOOTSTRAP_WAIT: Duration = Duration::from_secs(3600);
-
-/// The requeue wait: the shortest bootstrap retry, or `default` without one.
-pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -> Duration {
-    retries
-        .into_iter()
-        .flatten()
-        .min()
-        .map_or(default, |wait| wait.min(MAX_BOOTSTRAP_WAIT))
-}
-
 fn unreachable_stop(error: &ApiError) -> Stop {
     Stop {
         reason: "HoundarrUnreachable",
@@ -236,8 +223,7 @@ async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop
     })?;
     let ns = servarr_resources::common::app_namespace(app);
 
-    let username = read_account_field(client, &ns, secret_name, "username").await?;
-    let password = read_account_field(client, &ns, secret_name, "password").await?;
+    let [username, password] = read_account_fields(client, &ns, secret_name).await?;
 
     if username.is_empty() || password.is_empty() {
         return Err(stop(
@@ -249,19 +235,14 @@ async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop
     Ok(Account { username, password })
 }
 
-/// Read one key from the admin credentials Secret.
+/// Read the two keys of the admin credentials Secret with one request.
 ///
 /// A missing Secret is `AdminCredentialsSecretMissing`. A Secret that exists but has no usable
 /// key is `AdminCredentialsIncomplete`. A transient API error is
 /// `AdminCredentialsSecretUnreadable`, with a short retry, so a 403 or a timeout does not read
 /// as a missing Secret (#999).
-async fn read_account_field(
-    client: &Client,
-    ns: &str,
-    secret: &str,
-    key: &str,
-) -> Result<String, Stop> {
-    read_secret_key(client, ns, secret, key)
+async fn read_account_fields(client: &Client, ns: &str, secret: &str) -> Result<[String; 2], Stop> {
+    read_secret_keys(client, ns, secret, ["username", "password"])
         .await
         .map_err(|e| match &e {
             SecretError::Kube(inner) if !is_kube_not_found(inner) => stop(

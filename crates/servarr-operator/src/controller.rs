@@ -41,6 +41,7 @@ mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
 mod admin_account;
 mod backup_prune;
+mod bootstrap_requeue;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
 mod cleanuparr_settings;
@@ -1256,9 +1257,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // Use a short requeue interval when admin credential sync is still pending so
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
-    let requeue = Duration::from_secs(requeue_secs);
-    let requeue = houndarr_bootstrap::requeue_after(
-        requeue,
+    let requeue = bootstrap_requeue::requeue_after(
+        Duration::from_secs(requeue_secs),
         [cleanuparr_bootstrap.retry, houndarr_bootstrap.retry],
     );
     Ok(Action::requeue(requeue))
@@ -1455,30 +1455,15 @@ async fn sync_admin_credentials(
     // #517: the Transmission check runs on each reconcile. A time limit on it would hide a
     // pod restart that brought the daemon back without authentication.
 
-    let username = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "username").await
-    {
-        Ok(v) => v,
+    // One request, so a rotation between two reads cannot mix an old and a new value.
+    let keys = ["username", "password"];
+    let read = servarr_api::read_secret_keys(client, ns, &ac.secret_name, keys).await;
+    let [username, password] = match read {
+        Ok(values) => values,
         Err(e) => {
             warn!(
-                app = %app.name_any(), error = %e.log_summary(),
-                "admin-credentials: failed to read username"
-            );
-            return Some(Condition {
-                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
-                status: "Unknown".to_string(),
-                reason: "SecretReadError".to_string(),
-                message: e.public_summary(),
-                last_transition_time: now,
-            });
-        }
-    };
-    let password = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "password").await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(
-                app = %app.name_any(), error = %e.log_summary(),
-                "admin-credentials: failed to read password"
+                app = %app.name_any(), secret = %ac.secret_name, error = %e.log_summary(),
+                "admin-credentials: failed to read the account"
             );
             return Some(Condition {
                 condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
@@ -3589,6 +3574,10 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 mod api_key_secret_tests;
 
 #[cfg(test)]
+#[path = "controller/api_key_need_tests.rs"]
+mod api_key_need_tests;
+
+#[cfg(test)]
 mod tests {
     use super::cleanup::{
         SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
@@ -4467,7 +4456,7 @@ mod tests {
     #[tokio::test]
     async fn check_download_client_health_fails_closed_on_total_credential_read_failure() {
         // adminCredentials is configured, but the secret doesn't exist at all (deleted,
-        // renamed, RBAC revoked) -- both username and password reads fail, landing back at
+        // renamed, RBAC revoked) -- the one Secret read fails, landing back at
         // (None, None). Must still fail closed, not be mistaken for "adminCredentials unset".
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -10773,7 +10762,7 @@ mod tests {
             secret_name: "admin-creds".into(),
         });
 
-        // Secret has "username" key but no "password" — second read_secret_key call fails
+        // Secret has "username" key but no "password", so the one read fails.
         Mock::given(method("GET"))
             .and(path("/api/v1/namespaces/test/secrets/admin-creds"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -10781,6 +10770,7 @@ mod tests {
                 "metadata": { "name": "admin-creds", "namespace": "test" },
                 "data": { "username": "dXNlcg==" }
             })))
+            .expect(1)
             .mount(&mock_server)
             .await;
 

@@ -421,27 +421,17 @@ async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop
         .as_ref()
         .map(|ac| ac.secret_name.as_str())
         .unwrap_or_default();
-    Ok(Account {
-        username: read_account_field(client, &ns, secret, "username").await?,
-        password: read_account_field(client, &ns, secret, "password").await?,
-    })
-}
-
-async fn read_account_field(
-    client: &Client,
-    ns: &str,
-    secret: &str,
-    key: &str,
-) -> Result<String, Stop> {
-    servarr_api::read_secret_key(client, ns, secret, key)
-        .await
-        .map_err(|e| {
-            stop(
-                "AdminCredentialsUnreadable",
-                &format!("Cannot read adminCredentials: {}", e.public_summary()),
-                RETRY_LATER,
-            )
-        })
+    let [username, password] =
+        servarr_api::read_secret_keys(client, &ns, secret, ["username", "password"])
+            .await
+            .map_err(|e| {
+                stop(
+                    "AdminCredentialsUnreadable",
+                    &format!("Cannot read adminCredentials: {}", e.public_summary()),
+                    RETRY_LATER,
+                )
+            })?;
+    Ok(Account { username, password })
 }
 
 /// Record the step before the account is made, so a crash leaves a trace in the status.

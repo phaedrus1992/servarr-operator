@@ -622,6 +622,10 @@ async fn adopt_existing_does_not_write_modes_onto_a_reset_database_instance() {
 
     // The operator must not write modes onto the unrelated instance 42.
     assert_eq!(posted_paths(&server).await, ["/settings/instances"]);
+    // Without the app name on another instance, the id can belong to an unrelated one.
+    let saved = saved_maps(&server).await;
+    assert!(!saved.is_empty(), "the pass writes the map");
+    assert!(saved.iter().all(|m| !m.contains("orphaned")), "{saved:?}");
 }
 
 #[tokio::test]
@@ -1161,11 +1165,56 @@ async fn adopt_existing_saves_the_left_instance_when_it_adopts_the_new_name() {
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    let _ = adopt_existing(&client, &app(true, None), &houndarr, &apps).await;
+    let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect("adopt");
 
-    let saved = saved_maps(&server).await;
-    assert!(
-        saved.iter().any(|body| body.contains("orphaned")),
-        "{saved:?}"
+    assert_eq!(
+        unmanaged,
+        ["old-name (Houndarr id 42, not managed by any app)"]
     );
+    let saved = last_saved_map(&server).await;
+    assert_eq!(saved["entries"], json!({ "uid-sonarr-1": 43 }));
+    assert_eq!(saved["orphaned"], json!({ "42": "sonarr" }));
+}
+
+/// The registration map of the last write.
+async fn last_saved_map(server: &MockServer) -> Value {
+    let saved = saved_maps(server).await;
+    let body: Value = serde_json::from_str(saved.last().expect("a write")).expect("body");
+    serde_json::from_str(body["data"]["registrations.json"].as_str().expect("map")).expect("map")
+}
+
+#[tokio::test]
+async fn an_orphan_that_an_app_manages_again_leaves_the_record() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({
+            "entries": { "uid-sonarr-1": 42 }, "orphaned": { "42": "sonarr" }
+        })),
+    )
+    .await;
+    let instance = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
+    // Radarr runs after Sonarr, so its adoption writes the map after the record is dropped.
+    let other = json!({ "id": 44, "name": "radarr-1", "type": "radarr" });
+    mount_status(&server, json!([instance, other])).await;
+    let url = "http://radarr-1.media.svc:8989";
+    let html = form_html("radarr-1", "radarr", url, 44, false, false, false);
+    mount_edit_form(&server, 44, html).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [
+        discovered("sonarr-1", AppType::Sonarr),
+        discovered("radarr-1", AppType::Radarr),
+    ];
+
+    let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect("adopt");
+
+    assert!(unmanaged.is_empty(), "{unmanaged:?}");
+    let saved = last_saved_map(&server).await;
+    assert_eq!(saved.get("orphaned"), None, "{saved}");
 }

@@ -177,9 +177,28 @@ async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
         &client,
     )
     .await;
-    assert!(changed.is_err(), "{changed:?}");
+    let message = changed.expect_err("a changed spec is checked");
+    assert!(message.contains("cpu"), "{message}");
 
     let null = object("-1", serde_json::Value::Null);
     let result = validate_spec(&null, Some(&null), "UPDATE", "media", &client).await;
-    assert!(result.is_err(), "{result:?}");
+    let message = result.expect_err("no deletion stamp, so the spec is checked");
+    assert!(message.contains("cpu"), "{message}");
+}
+
+#[tokio::test]
+async fn validate_spec_checks_a_deleting_object_with_no_old_object() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = serde_json::json!({
+        "metadata": { "deletionTimestamp": "2026-01-01T00:00:00Z" },
+        "spec": { "app": "Sonarr", "resources": {
+            "limits": { "cpu": "-1", "memory": "1Gi" },
+            "requests": { "cpu": "1", "memory": "1Gi" },
+        }},
+    });
+
+    let result = validate_spec(&object, None, "UPDATE", "media", &client).await;
+
+    let message = result.expect_err("without an old object the delete skip does not apply");
+    assert!(message.contains("cpu"), "{message}");
 }
