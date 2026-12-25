@@ -13,7 +13,7 @@
 #   Lidarr                   /music
 #   SABnzbd / Transmission   /movies  /tv  /music  /movies-4k  /tv-4k
 #   Maintainerr               /movies  /tv
-#   SshBastion (rsync/shell)  /movies  /tv  /music
+#   FileServer                /movies  /tv  /music
 #
 # No manual nfsMounts config is needed for these apps.
 #
@@ -249,7 +249,7 @@ spec:
       # Automated media cleanup.  Gets /movies and /tv auto-injected.
 
     - app: SshBastion
-      # Per-user access modes. Gets /movies, /tv, and /music auto-injected.
+      # A jump host. It mounts no media.
       appConfig:
         sshBastion:
           users:
@@ -257,18 +257,17 @@ spec:
             - name: mediaadmin
               uid: 1000
               gid: 1000
-              mode: shell
               publicKeys: |
                 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... mediaadmin@workstation
-            # Read-only rsync access for automated backups.
+
+    - app: FileServer
+      # Read-only sync. Gets /movies, /tv, and /music auto-injected.
+      appConfig:
+        fileServer:
+          users:
             - name: backup
               uid: 1001
               gid: 1001
-              mode: restricted-rsync
-              restrictedRsync:
-                allowedPaths:
-                  - /movies
-                  - /tv
-                  - /music
+              folders: [movies, tv, music]
               publicKeys: |
                 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... backup@nas

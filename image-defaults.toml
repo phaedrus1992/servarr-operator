@@ -141,6 +141,14 @@ security = "linuxserver"
 downloads = false
 probe_path = "/identity"
 
+[file-server]
+repository = "ghcr.io/phaedrus1992/servarr-file-server"
+tag = "1.10.0-r1"
+port = 2222
+security = "file-server"
+downloads = false
+probe_type = "tcp"
+
 [ssh-bastion]
 repository = "quay.io/panubo/sshd"
 tag = "1.10.0"

@@ -52,7 +52,7 @@
 
 Selects which application this resource manages. The operator uses this to determine default images, ports, security profiles, and volume layouts.
 
-Valid values: `Plex`, `Jellyfin`, `SshBastion`, `Sabnzbd`, `Transmission`, `Sonarr`, `Radarr`, `Lidarr`, `Tautulli`, `Seerr`, `Maintainerr`, `Prowlarr`, `Jackett`, `Bazarr`, `Subgen`, `Unpackerr`, `Cleanuparr`, `Houndarr`
+Valid values: `Plex`, `Jellyfin`, `SshBastion`, `FileServer`, `Sabnzbd`, `Transmission`, `Sonarr`, `Radarr`, `Lidarr`, `Tautulli`, `Seerr`, `Maintainerr`, `Prowlarr`, `Jackett`, `Bazarr`, `Subgen`, `Unpackerr`, `Cleanuparr`, `Houndarr`
 
 ```yaml
 spec:
@@ -741,15 +741,16 @@ spec:
 
 #### Variant: `SshBastion`
 
+The SSH bastion is a jump host.
+Its users get a shell, with TCP forwarding on, and it mounts no media.
+For file access, use a [`FileServer`](#variant-fileserver).
+
 | Sub-field | Type | Default |
 |---|---|---|
 | `users` | `[]SshUser` | `[]` |
 | `enablePasswordAuth` | `bool` | `false` |
-| `tcpForwarding` | `bool` | `false` |
 | `gatewayPorts` | `bool` | `false` |
 | `motd` | `string` | `""` |
-| `disableSftp` | `bool` | `false` |
-| `sftpChroot` | `string` | `"%h"` (user home) |
 
 **SshUser fields:**
 
@@ -759,41 +760,12 @@ spec:
 | `uid` | `int64` | -- |
 | `gid` | `int64` | -- |
 | `mode` | `SshMode` | `shell` |
-| `restrictedRsync` | `RestrictedRsyncConfig` | -- (only for `restricted-rsync`) |
-| `shell` | `string` | `/bin/sh` (only for `shell` mode) |
+| `shell` | `string` | `/bin/sh` |
 | `publicKeys` | `string` | `""` (one key per line) |
 
-Valid `mode` values: `shell`, `sftp`, `scp`, `rsync`, `restricted-rsync`. The
-`restrictedRsync.allowedPaths` list restricts a `restricted-rsync` user to
-read-only transfers from the listed paths.
-
-Source paths may contain spaces and shell globs (e.g. `host:/mnt/media/Show Name/`
-or `host:/mnt/media/Season *`), matching a normal `rsync`-over-ssh session. Paths
-containing other shell metacharacters (`$ ; & | < > ( ) { } ~` backtick) are
-rejected, so filenames using those characters are not supported over rsync mode.
-Each path in `allowedPaths` must be absolute, with no empty, `.`, or `..` segments.
-One trailing slash is permitted.
-
-The bastion does not use `rrsync`.
-Its own wrapper script enforces both limits.
-A `Match User` block with `ForceCommand` sends each SSH request of an `rsync` or `restricted-rsync` user to it, so SFTP, shells, and port forwards are refused.
-The `shell` field has no effect for these two modes.
-A custom image must include `/etc/ssh/sshd_config.d` in its `sshd_config`, or SFTP skips the wrapper; `panubo/sshd` does from 1.8.0.
-A `restricted-rsync` user needs at least one `allowedPaths` entry.
-
-`allowedPaths` limits the source paths of a pull.
-It does not limit each file that the rsync process reads: a changed client can send filter rules that name other files.
-Mount only the volumes that the user can read.
-
-The `sftp` and `scp` modes do not restrict a user: both give a normal shell.
-
-The wrapper limits:
-
-- It accepts pull commands only.
-- It accepts a subset of the rsync options that `rrsync -ro` accepts.
-  `--remove-source-files`, `--remove-sent-files`, `--log-file`, `--files-from`, and `-s` (`--secluded-args`) are refused.
-- With an `allowedPaths` list, it checks each requested source path against the list.
-  It also refuses `-L`, `-k`, `-K`, and `--copy-unsafe-links`, because they follow symlinks out of those paths.
+`shell` is the only accepted `mode`.
+A stored user with another mode gets no account, and the `SshUsersSkipped` condition names the user.
+See [Upgrading to 2.0](upgrade-2.0.md).
 
 ```yaml
 spec:
@@ -804,19 +776,43 @@ spec:
         - name: admin
           uid: 1000
           gid: 1000
-          mode: shell
           publicKeys: |
             ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... admin@example.com
-        - name: backup
-          uid: 1001
-          gid: 1001
-          mode: restricted-rsync
-          restrictedRsync:
-            allowedPaths:
-              - /mnt/media
-          publicKeys: |
-            ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... backup@example.com
 ```
+
+#### Variant: `FileServer`
+
+A read-only file server with `rsync` on port 2222 and SFTP on port 2223.
+The library is the `persistence` volumes and NFS mounts of the resource, except `host-keys`.
+
+| Sub-field | Type | Default |
+|---|---|---|
+| `users` | `[]FileUser` | `[]` |
+| `sftpParentRefs` | `[]GatewayParentRef` | `[]` (no SFTP route) |
+
+**FileUser fields:**
+
+| Field | Type | Default |
+|---|---|---|
+| `name` | `string` | -- |
+| `uid` | `int64` | -- (1000 or above, not 65534, one for each user) |
+| `gid` | `int64` | -- (above 0, users can share it) |
+| `publicKeys` | `string` | `""` (one key per line) |
+| `folders` | `[]string` | `[]` (the user sees nothing) |
+| `allFolders` | `bool` | `false` |
+
+A folder is the name of a volume or NFS mount, with an optional path below it, such as `tv/Taskmaster`.
+`folders` and `allFolders` cannot both be set.
+One folder of a user cannot hold another folder of that user.
+
+Each listed folder is mounted read-only for that user.
+A user cannot open a shell or forward a port, and the pod can open no connection.
+A folder path that does not exist on the volume is created there, empty, so check the spelling.
+When the volume refuses that write, such as a read-only NFS export, the pod does not start.
+The status condition `FileUsersSkipped` names each user or folder that got nothing.
+`networkPolicy: false` removes the limit on the connections of the pod.
+The `NetworkPolicy` has an effect only when the network plugin enforces it.
+
 
 #### Variant: `Unpackerr`
 

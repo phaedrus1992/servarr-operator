@@ -3256,7 +3256,7 @@ async fn test_gateway_httproute_only() {
 
 #[tokio::test]
 async fn test_ssh_bastion_reconcile() {
-    use servarr_crds::{AppConfig, RestrictedRsyncConfig, SshBastionConfig, SshMode, SshUser};
+    use servarr_crds::{AppConfig, SshBastionConfig, SshMode, SshUser};
 
     let mock_server = MockServer::start().await;
     let client = mock_client(&mock_server.uri()).await;
@@ -3266,13 +3266,11 @@ async fn test_ssh_bastion_reconcile() {
         app: AppType::SshBastion,
         app_config: Some(AppConfig::SshBastion(SshBastionConfig {
             users: vec![SshUser {
+                restricted_rsync: None,
                 name: "testuser".into(),
                 uid: 1000,
                 gid: 1000,
-                mode: SshMode::RestrictedRsync,
-                restricted_rsync: Some(RestrictedRsyncConfig {
-                    allowed_paths: vec!["/data/media".into()],
-                }),
+                mode: SshMode::Shell,
                 shell: None,
                 public_keys: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 test@example".into(),
             }],
@@ -3303,19 +3301,34 @@ async fn test_ssh_bastion_reconcile() {
         .mount(&mock_server)
         .await;
 
-    // PATCH restricted-rsync ConfigMap
-    Mock::given(method("PATCH"))
-        .and(path(
-            "/api/v1/namespaces/test/configmaps/test-bastion-restricted-rsync",
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(configmap_response("test-bastion-restricted-rsync", "test")),
-        )
-        .named("patch-restricted-rsync-cm")
+    // The wrapper ConfigMap of an earlier release is deleted.
+    let old_config = "/api/v1/namespaces/test/configmaps/test-bastion-restricted-rsync";
+    let mut owned = configmap_response("test-bastion-restricted-rsync", "test");
+    owned["metadata"]["ownerReferences"] = serde_json::json!([{
+        "apiVersion": "servarr.dev/v1alpha1",
+        "kind": "ServarrApp",
+        "name": "test-bastion",
+        "uid": "test-uid-bastion",
+    }]);
+    Mock::given(method("GET"))
+        .and(path(old_config))
+        .respond_with(ResponseTemplate::new(200).set_body_json(owned))
+        .mount(&mock_server)
+        .await;
+    // A refused delete must not stop the reconcile.
+    Mock::given(method("DELETE"))
+        .and(path(old_config))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "Forbidden", "code": 403,
+        })))
+        .named("remove-restricted-rsync-cm")
         .expect(1..)
         .mount(&mock_server)
         .await;
+    // With a subscriber the warning is built, so a bad field in it shows up here.
+    let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
 
     let result = servarr_operator::controller::reconcile(app, ctx).await;
     assert!(

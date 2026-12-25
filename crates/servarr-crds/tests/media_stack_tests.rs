@@ -1128,8 +1128,17 @@ fn test_nfs_inject_maintainerr_gets_movies_and_tv() {
 }
 
 #[test]
-fn test_nfs_inject_ssh_bastion_gets_movies_tv_music() {
-    let app = minimal_stack_app(AppType::SshBastion);
+fn stack_nfs_goes_to_file_server() {
+    let bastion = minimal_stack_app(AppType::SshBastion);
+    let result = bastion
+        .expand("mystack", "media", None, Some(&nfs_in_cluster()))
+        .unwrap();
+    assert!(
+        result[0].1.persistence.is_none(),
+        "a jump host mounts no media"
+    );
+
+    let app = minimal_stack_app(AppType::FileServer);
     let nfs = nfs_in_cluster();
     let result = app.expand("mystack", "media", None, Some(&nfs)).unwrap();
     let (_, spec) = &result[0];

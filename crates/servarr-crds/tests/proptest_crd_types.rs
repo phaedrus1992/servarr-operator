@@ -410,11 +410,6 @@ fn arb_ssh_mode() -> impl Strategy<Value = SshMode> {
     ]
 }
 
-fn arb_restricted_rsync_config() -> impl Strategy<Value = RestrictedRsyncConfig> {
-    prop::collection::vec(arb_string(), 0..3)
-        .prop_map(|allowed_paths| RestrictedRsyncConfig { allowed_paths })
-}
-
 prop_compose! {
     // Named bindings so `uid`/`gid` (both `i64`) can't be silently swapped.
     fn arb_ssh_user()(
@@ -422,11 +417,10 @@ prop_compose! {
         uid in any::<i64>(),
         gid in any::<i64>(),
         mode in arb_ssh_mode(),
-        restricted_rsync in prop::option::of(arb_restricted_rsync_config()),
         shell in arb_opt_string(),
         public_keys in arb_string(),
     ) -> SshUser {
-        SshUser { name, uid, gid, mode, restricted_rsync, shell, public_keys }
+        SshUser { restricted_rsync: None, name, uid, gid, mode, shell, public_keys }
     }
 }
 
@@ -436,20 +430,14 @@ prop_compose! {
     fn arb_ssh_bastion_config()(
         users in prop::collection::vec(arb_ssh_user(), 0..3),
         enable_password_auth in any::<bool>(),
-        tcp_forwarding in any::<bool>(),
         gateway_ports in any::<bool>(),
         motd in arb_string(),
-        disable_sftp in any::<bool>(),
-        sftp_chroot in arb_string(),
     ) -> SshBastionConfig {
         SshBastionConfig {
             users,
             enable_password_auth,
-            tcp_forwarding,
             gateway_ports,
             motd,
-            disable_sftp,
-            sftp_chroot,
         }
     }
 }
@@ -998,5 +986,84 @@ proptest::proptest! {
         let back: servarr_crds::UnpackerrConfig = serde_json::from_str(&json).expect("deserialize");
         proptest::prop_assert_eq!(back.sonarr.map(|i| i.url), config.sonarr.map(|i| i.url));
         proptest::prop_assert_eq!(back.radarr.map(|i| i.url), config.radarr.map(|i| i.url));
+    }
+}
+
+/// A 1.x operator that runs against the new CRD still needs the stored path list.
+#[test]
+fn stored_restricted_rsync_paths_survive_a_round_trip() {
+    let stored = serde_json::json!({
+        "name": "backup", "uid": 1001, "gid": 1001, "mode": "restricted-rsync",
+        "restrictedRsync": { "allowedPaths": ["/movies"] },
+    });
+    let user: SshUser = serde_json::from_value(stored).expect("stored user");
+    let written = serde_json::to_value(&user).expect("user as JSON");
+    assert_eq!(written["restrictedRsync"]["allowedPaths"][0], "/movies");
+}
+
+proptest! {
+    /// An accepted folder is exactly its segments, and none of them leaves the volume.
+    #[test]
+    fn accepted_folder_stays_inside_its_volume(folder in "[a-z./:\\n ]{0,24}") {
+        if let Some(segments) = folder_segments(&folder) {
+            prop_assert_eq!(&segments.join("/"), &folder);
+            for segment in segments {
+                prop_assert!(!matches!(segment, "" | "." | ".."));
+                prop_assert!(!segment.chars().any(|c| c == ':' || c.is_control()));
+            }
+        }
+    }
+
+    #[test]
+    fn folder_with_a_parent_segment_is_refused(
+        head in "([a-z]{1,8}/){0,3}",
+        tail in "(/[a-z]{1,8}){0,3}",
+    ) {
+        let folder = format!("{head}..{tail}");
+        prop_assert!(folder_segments(&folder).is_none());
+    }
+
+    #[test]
+    fn each_posix_name_is_accepted(name in "[a-z_][a-z0-9_-]{0,31}") {
+        prop_assert!(is_valid_ssh_username(&name));
+    }
+
+    /// An accepted name holds nothing that splits an `sshd` or an `SSH_USERS` entry.
+    #[test]
+    fn accepted_name_has_no_separator(name in "\\PC{0,40}") {
+        if is_valid_ssh_username(&name) {
+            prop_assert!(name.len() <= 32);
+            prop_assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        }
+    }
+}
+
+proptest! {
+    /// An accepted shell splits no `SSH_USERS` record and starts no shell expansion.
+    #[test]
+    fn accepted_shell_has_no_separator(tail in "[a-z/:,\"\\\\$` \n]{0,24}") {
+        let shell = format!("/{tail}");
+        if is_valid_shell_path(&shell) {
+            prop_assert!(!shell.chars().any(|c| ":,\"\\$`".contains(c) || c.is_whitespace()));
+        }
+    }
+}
+
+proptest! {
+    /// A user can log in exactly when the account is buildable and one line holds a key.
+    #[test]
+    fn log_in_needs_an_account_and_a_key_line(
+        lines in proptest::collection::vec("[ \t]{0,2}(#?[a-z ]{0,6})?", 0..5),
+        uid in 0i64..2000,
+    ) {
+        let user = FileUser {
+            name: "alice".into(),
+            uid,
+            gid: 1000,
+            public_keys: lines.join("\n"),
+            ..Default::default()
+        };
+        let has_key = lines.iter().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+        prop_assert_eq!(user.can_log_in(), user.is_buildable() && has_key);
     }
 }

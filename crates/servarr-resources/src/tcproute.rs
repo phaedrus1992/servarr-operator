@@ -1,6 +1,6 @@
 use kube::api::DynamicObject;
 use serde_json::json;
-use servarr_crds::{AppDefaults, RouteType, ServarrApp};
+use servarr_crds::{AppConfig, AppDefaults, AppType, GatewayParentRef, RouteType, ServarrApp};
 
 use crate::common;
 
@@ -9,6 +9,31 @@ use crate::common;
 /// Returns `Some` only when the gateway is enabled and `route_type` is `Tcp`
 /// (or TLS is enabled, which forces TCP mode).
 pub fn build(app: &ServarrApp) -> Result<Option<DynamicObject>, String> {
+    let Some(gateway) = app.spec.gateway.as_ref() else {
+        return Ok(None);
+    };
+    build_route(app, common::app_name(app), &gateway.parent_refs, 0)
+}
+
+/// Every TCPRoute of the app. The file server has a second port, and a route to it needs
+/// its own Gateway listener.
+pub fn build_all(app: &ServarrApp) -> Result<Vec<DynamicObject>, String> {
+    let mut routes: Vec<DynamicObject> = build(app)?.into_iter().collect();
+    if let Some(AppConfig::FileServer(ref config)) = app.spec.app_config
+        && !config.sftp_parent_refs.is_empty()
+    {
+        let name = format!("{}-sftp", common::app_name(app));
+        routes.extend(build_route(app, name, &config.sftp_parent_refs, 1)?);
+    }
+    Ok(routes)
+}
+
+fn build_route(
+    app: &ServarrApp,
+    name: String,
+    parents: &[GatewayParentRef],
+    port_index: usize,
+) -> Result<Option<DynamicObject>, String> {
     let Some(gateway) = app.spec.gateway.as_ref() else {
         return Ok(None);
     };
@@ -28,13 +53,17 @@ pub fn build(app: &ServarrApp) -> Result<Option<DynamicObject>, String> {
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let first_port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    // The FileServer route must name the port that `sshd` listens on.
+    let port = if app.spec.app == AppType::FileServer {
+        let (rsync, sftp) = crate::file_server::ports(app);
+        if port_index == 0 { rsync } else { sftp }
+    } else {
+        svc_spec.ports.get(port_index).map_or(80, |p| p.port)
+    };
 
-    let name = common::app_name(app);
     let ns = common::app_namespace(app);
 
-    let parent_refs: Vec<serde_json::Value> = gateway
-        .parent_refs
+    let parent_refs: Vec<serde_json::Value> = parents
         .iter()
         .map(|pr| {
             let mut ref_obj = json!({
@@ -64,7 +93,7 @@ pub fn build(app: &ServarrApp) -> Result<Option<DynamicObject>, String> {
             "rules": [{
                 "backendRefs": [{
                     "name": common::service_name(app),
-                    "port": first_port,
+                    "port": port,
                 }],
             }],
         },

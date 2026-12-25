@@ -25,13 +25,13 @@ use security::{build_security_contexts, shell_to_apk_package};
 
 /// Compute a SHA-256 checksum of any config data that should trigger a pod restart.
 pub fn config_checksum(app: &ServarrApp) -> Option<String> {
+    let app = &*crate::ssh_bastion::jump_host_view(app);
     use sha2::{Digest, Sha256};
 
     let config_maps = [
         crate::configmap::build(app),
         crate::configmap::build_prowlarr_definitions(app),
-        // ponytail: sub_path mounts are not auto-updated by kubelet; restart required
-        crate::configmap::build_ssh_bastion_restricted_rsync(app),
+        crate::file_server::build_config(app),
         crate::configmap::build_tar_unpack(app),
     ];
 
@@ -53,13 +53,13 @@ pub fn config_checksum(app: &ServarrApp) -> Option<String> {
     // authorized-keys is copied by an init container at startup; key rotation
     // requires a pod restart to take effect.
     if let Some(secret) = crate::secret::build_authorized_keys(app)
-        && let Some(data) = secret.string_data.as_ref()
+        && let Some(data) = secret.data.as_ref()
     {
         let mut keys: Vec<_> = data.keys().collect();
         keys.sort();
         for key in keys {
             hasher.update(key.as_bytes());
-            hasher.update(data[key].as_bytes());
+            hasher.update(&data[key].0);
         }
         has_data = true;
     }
@@ -71,6 +71,7 @@ pub fn build(
     app: &ServarrApp,
     image_overrides: &HashMap<String, ImageSpec>,
 ) -> Result<Deployment, String> {
+    let app = &*crate::ssh_bastion::jump_host_view(app);
     let mut defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
 
@@ -182,20 +183,8 @@ pub fn build(
     // panubo/sshd defaults to port 22 but operators configure port 2222 via
     // the service spec.  Passing -p avoids mutating sshd_config inside the
     // container, which would only take effect in that container's overlay layer.
-    let ssh_bastion_args: Option<Vec<String>> = if matches!(app.spec.app, AppType::SshBastion) {
-        let ssh_port = svc_spec.ports.first().map_or(22, |p| p.port);
-        Some(vec![
-            "/usr/sbin/sshd".into(),
-            "-D".into(),
-            "-e".into(),
-            "-f".into(),
-            "/etc/ssh/sshd_config".into(),
-            "-p".into(),
-            ssh_port.to_string(),
-        ])
-    } else {
-        None
-    };
+    let ssh_bastion_args = matches!(app.spec.app, AppType::SshBastion)
+        .then(|| crate::ssh_bastion::sshd_args(&[svc_spec.ports.first().map_or(22, |p| p.port)]));
 
     let container = Container {
         name: app.spec.app.to_string(),
@@ -227,6 +216,8 @@ pub fn build(
         volumes: Some(volumes),
         ..Default::default()
     };
+
+    crate::file_server::customize(app, &persistence, &mut pod_spec);
 
     if !init_containers.is_empty() {
         pod_spec.init_containers = Some(init_containers);
@@ -448,16 +439,13 @@ fn build_volume_mounts(persistence: &PersistenceSpec, app: &ServarrApp) -> Vec<V
                 ..Default::default()
             });
         }
-        mounts.extend(crate::ssh_bastion::rsync_mounts(&sc.users));
         for user in &sc.users {
-            // Shell mode: per-user ~/.ssh PVC for persistent SSH client state
-            if user.mode == SshMode::Shell {
-                mounts.push(VolumeMount {
-                    name: format!("ssh-home-{}", user.name),
-                    mount_path: format!("/home/{}/.ssh", user.name),
-                    ..Default::default()
-                });
-            }
+            // A ~/.ssh claim for each user keeps the SSH client state.
+            mounts.push(VolumeMount {
+                name: format!("ssh-home-{}", user.name),
+                mount_path: format!("/home/{}/.ssh", user.name),
+                ..Default::default()
+            });
         }
     }
 
@@ -679,33 +667,15 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
                 ..Default::default()
             });
         }
-        if sc
-            .users
-            .iter()
-            .any(|u| u.mode == SshMode::RestrictedRsync || u.mode == SshMode::Rsync)
-        {
+        for user in &sc.users {
             volumes.push(Volume {
-                name: "restricted-rsync".into(),
-                config_map: Some(ConfigMapVolumeSource {
-                    name: common::child_name(app, "restricted-rsync"),
-                    default_mode: Some(0o755),
-                    ..Default::default()
+                name: format!("ssh-home-{}", user.name),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: common::child_name(app, &format!("ssh-home-{}", user.name)),
+                    read_only: None,
                 }),
                 ..Default::default()
             });
-        }
-        // Shell mode: per-user ~/.ssh PVC volumes
-        for user in &sc.users {
-            if user.mode == SshMode::Shell {
-                volumes.push(Volume {
-                    name: format!("ssh-home-{}", user.name),
-                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                        claim_name: common::child_name(app, &format!("ssh-home-{}", user.name)),
-                        read_only: None,
-                    }),
-                    ..Default::default()
-                });
-            }
         }
     }
 
@@ -822,33 +792,15 @@ fn build_env_vars(
                 ..Default::default()
             });
         }
-        if sc.tcp_forwarding {
-            env.push(EnvVar {
-                name: "TCP_FORWARDING".into(),
-                value: Some("true".into()),
-                ..Default::default()
-            });
-        }
+        env.push(EnvVar {
+            name: "TCP_FORWARDING".into(),
+            value: Some("true".into()),
+            ..Default::default()
+        });
         if sc.gateway_ports {
             env.push(EnvVar {
                 name: "GATEWAY_PORTS".into(),
                 value: Some("true".into()),
-                ..Default::default()
-            });
-        }
-        if sc.disable_sftp {
-            // Two entries of one name fail the apply of the Deployment.
-            env.retain(|existing| existing.name != "DISABLE_SFTP");
-            env.push(EnvVar {
-                name: "DISABLE_SFTP".into(),
-                value: Some("true".into()),
-                ..Default::default()
-            });
-        }
-        if sc.sftp_chroot != "%h" {
-            env.push(EnvVar {
-                name: "SFTP_CHROOT".into(),
-                value: Some(sc.sftp_chroot.clone()),
                 ..Default::default()
             });
         }
@@ -1384,20 +1336,7 @@ echo "Authorized keys copied and permissions set."
 
     // Patch entry.sh to no longer skip chown/chmod on authorized_keys
     // (they're now in a writable emptyDir with proper permissions from copy-authorized-keys)
-    // and install restricted-rsync if in that mode
     let mut patch_script = String::from(ENTRY_PATCH_SCRIPT);
-
-    if ssh_config
-        .users
-        .iter()
-        .any(|u| u.mode == SshMode::RestrictedRsync || u.mode == SshMode::Rsync)
-    {
-        patch_script.push_str(
-            r#"# Install rsync (required for rsync/restricted-rsync modes)
-apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add failed. Check that the pod can reach the Alpine package mirror." >&2; exit 1; }
-"#,
-        );
-    }
 
     // Collect any non-default shells requested by users and install their packages.
     let shell_packages: Vec<&str> = ssh_config
@@ -1424,20 +1363,16 @@ apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add fai
         ..Default::default()
     });
 
-    // Shell mode: set up per-user ~/.ssh directories with correct ownership and permissions.
+    // Set up per-user ~/.ssh directories with correct ownership and permissions.
     // The PVCs are mounted read-write; this init container initialises them on first boot
     // and is idempotent on subsequent restarts.
-    let shell_users: Vec<_> = ssh_config
-        .users
-        .iter()
-        .filter(|u| u.mode == SshMode::Shell)
-        .collect();
+    let shell_users = &ssh_config.users;
     if !shell_users.is_empty() {
         let setup_cmds: String = shell_users
             .iter()
             .map(|u| {
                 format!(
-                    "mkdir -p /home/{name}/.ssh\nchown {uid}:{gid} /home/{name}/.ssh\nchmod 700 /home/{name}/.ssh",
+                    "mkdir -p /home/{name}/.ssh\nchown 0:0 /home/{name}/.ssh\nchmod 700 /home/{name}/.ssh\nchown {uid}:{gid} /home/{name}/.ssh",
                     name = u.name,
                     uid = u.uid,
                     gid = u.gid,
@@ -1446,6 +1381,8 @@ apk add --no-cache rsync >/dev/null || { echo "Cannot install rsync: apk add fai
             .collect::<Vec<_>>()
             .join("\n");
 
+        // The pod has no FOWNER, so the mode changes only while root owns the folder, and
+        // a restart finds a folder that the user owns.
         let setup_script =
             format!("#!/bin/sh\nset -e\n{setup_cmds}\necho 'SSH home dirs ready.'\n");
 

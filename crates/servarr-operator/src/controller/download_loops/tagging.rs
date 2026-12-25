@@ -32,6 +32,7 @@ impl ParentKind {
             | AppType::Jellyfin
             | AppType::Plex
             | AppType::SshBastion
+            | AppType::FileServer
             | AppType::Bazarr
             | AppType::Subgen
             | AppType::Unpackerr
