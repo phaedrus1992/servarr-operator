@@ -138,6 +138,16 @@ jobs:
             kubeconform -strict -kubernetes-version 1.29.0 -schema-location default \
               -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/949aa8790a8382b195262b7b0655f7c91989fb62/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
 
+      - name: Apply the kube-linter policy to the rendered manifests
+        run: |
+          set -euo pipefail
+          KUBE_LINTER_VERSION="0.8.3"
+          curl -sSfL "https://github.com/stackrox/kube-linter/releases/download/v${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" -o "$RUNNER_TEMP/kube-linter.tar.gz"
+          echo "1a6d8419b11971372971fdbc22682b684ebfb7cf1c39591662d1b6ca736c41df  $RUNNER_TEMP/kube-linter.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/kube-linter.tar.gz" -C /usr/local/bin kube-linter
+          helm template test charts/servarr-crds/ --set operatorNamespace=servarr | kube-linter lint -
+          helm template test charts/servarr-operator/ | kube-linter lint -
+
       - name: Lint charts with chart-testing
         uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
         with:
