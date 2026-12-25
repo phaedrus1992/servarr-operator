@@ -145,7 +145,8 @@ pub(super) async fn patch_admin_credentials_checksum(
 /// vars at startup — handled by the deployment builder and checksum annotation.
 /// This function handles the remaining apps via their respective APIs.
 ///
-/// This is idempotent and safe to call on every reconcile cycle.
+/// This is idempotent and safe to call on every reconcile cycle. It does not limit how often the
+/// Transmission check runs, because a limit hides a pod restart without authentication (#517).
 pub(super) async fn sync_admin_credentials(
     client: &Client,
     app: &ServarrApp,
@@ -154,192 +155,228 @@ pub(super) async fn sync_admin_credentials(
     servarr_access: Option<&ServarrAccess>,
 ) -> Option<Condition> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
-    let ns = ns.as_str();
-    let ac = app.spec.admin_credentials.as_ref()?;
+    let secret_name = &app.spec.admin_credentials.as_ref()?.secret_name;
     let now = chrono_now();
-
-    // #517: the Transmission check runs on each reconcile. A time limit on it would hide a
-    // pod restart that brought the daemon back without authentication.
 
     // One request, so a rotation between two reads cannot mix an old and a new value.
     let keys = ["username", "password"];
-    let read = servarr_api::read_secret_keys(client, ns, &ac.secret_name, keys).await;
+    let read = servarr_api::read_secret_keys(client, &ns, secret_name, keys).await;
     let [username, password] = match read {
         Ok(values) => values,
         Err(e) => {
             warn!(
-                app = %app.name_any(), secret = %ac.secret_name, error = %e.log_summary(),
+                app = %app.name_any(), secret = %secret_name, error = %e.log_summary(),
                 "admin-credentials: failed to read the account"
             );
-            return Some(Condition {
-                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
-                status: "Unknown".to_string(),
-                reason: "SecretReadError".to_string(),
-                message: e.public_summary(),
-                last_transition_time: now,
-            });
+            return Some(unknown("SecretReadError", e.public_summary(), &now));
         }
     };
-
-    let app_name = servarr_resources::common::service_name(app);
-    let defaults = match servarr_crds::AppDefaults::try_for_app(&app.spec.app) {
-        Ok(d) => d,
-        Err(e) => {
-            warn!(app = %app.name_any(), error = %e, "sync_admin_credentials: failed to load app defaults");
-            return Some(Condition {
-                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
-                status: "Unknown".to_string(),
-                reason: "DefaultsLoadError".to_string(),
-                message: e.to_string(),
-                last_transition_time: now,
-            });
-        }
+    let base_url = match admin_base_url(app, &ns, base_url_override) {
+        Ok(url) => url,
+        Err(condition) => return Some(unknown("DefaultsLoadError", condition, &now)),
     };
-    let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
-    let base_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{app_name}.{ns}.svc:{port}"));
-
-    let result: Result<(), String> = match app.spec.app {
-        AppType::Sabnzbd => {
-            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
-                Ok(Some(k)) => k,
-                Ok(None) => {
-                    return Some(Condition::fail(
-                        condition_types::ADMIN_CREDENTIALS_CONFIGURED,
-                        "NoApiKey",
-                        TenantSafeMessage::new(
-                            "SABnzbd credential sync requires apiKeySecret to be set",
-                        ),
-                        &now,
-                    ));
-                }
-                Err(cond) => return Some(cond),
-            };
-            match servarr_api::SabnzbdClient::new(&base_url, &api_key) {
-                Ok(c) => c
-                    .set_credentials(&username, &password)
-                    .await
-                    .map_err(|e| e.log_summary()),
-                Err(e) => Err(e.log_summary()),
-            }
-        }
-        AppType::Transmission => {
-            rpc_auth::verify_credentials(transmission_access, &base_url, &username, &password).await
-        }
-        AppType::Jellyfin => match servarr_api::JellyfinClient::new(&base_url) {
-            Ok(c) => c
-                .configure_admin(&username, &password)
-                .await
-                .map_err(|e| e.log_summary()),
-            Err(e) => Err(e.log_summary()),
-        },
-        AppType::Tautulli => match servarr_api::TautulliClient::new(&base_url) {
-            Ok(c) => c
-                .set_credentials(&username, &password)
-                .await
-                .map_err(|e| e.log_summary()),
-            Err(e) => Err(e.log_summary()),
-        },
-        AppType::Seerr => {
-            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
-                Ok(Some(k)) => k,
-                Ok(None) => {
-                    return Some(Condition::fail(
-                        condition_types::ADMIN_CREDENTIALS_CONFIGURED,
-                        "NoApiKey",
-                        TenantSafeMessage::new(
-                            "Seerr credential sync requires apiKeySecret to be set",
-                        ),
-                        &now,
-                    ));
-                }
-                Err(cond) => return Some(cond),
-            };
-            let c = servarr_api::SeerrClient::new(&base_url, &api_key);
-            c.setup_local_auth(&username, &password)
-                .await
-                .map_err(|e| e.log_summary())
-        }
-        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
-            let api_key = match sync_api_key(client, ns, app, servarr_access, &now).await {
-                Ok(Some(k)) => k,
-                Ok(None) => String::new(),
-                Err(cond) => return Some(cond),
-            };
-            let app_kind = app_type_to_kind(&app.spec.app)?;
-            match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
-                Ok(c) => match c.configure_admin(&username, &password).await {
-                    Ok(()) => Ok(()),
-                    Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                        // Auth is already enabled and we have no valid API key to reach it.
-                        // This can happen if the pod started with stale auth env vars or was
-                        // configured out-of-band.  Leave the condition unchanged; the operator
-                        // will retry on the next reconcile (triggered by pod/Deployment events).
-                        warn!(app = %app.name_any(), "admin-credentials: configure_admin returned 401 — auth already active, no api key");
-                        return None;
-                    }
-                    Err(e) => Err(e.log_summary()),
-                },
-                Err(e) => Err(e.log_summary()),
-            }
-        }
-        AppType::Bazarr => {
-            // Read the operator-managed API key for Bazarr
-            let api_key_secret = servarr_resources::common::child_name(app, "api-key");
-            let api_key = match servarr_api::read_secret_key(client, ns, &api_key_secret, "api-key")
-                .await
-            {
-                Ok(k) => k,
-                Err(e) => {
-                    return Some(Condition {
-                        condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
-                        status: "Unknown".to_string(),
-                        reason: "ApiKeyReadError".to_string(),
-                        message: e.public_summary(),
-                        last_transition_time: now,
-                    });
-                }
-            };
-            match servarr_api::BazarrClient::new(&base_url, &api_key) {
-                Ok(c) => {
-                    let password_md5 = format!("{:x}", md5::compute(password.as_bytes()));
-                    c.set_credentials(&username, &password_md5)
-                        .await
-                        .map_err(|e| e.log_summary())
-                }
-                Err(e) => Err(e.log_summary()),
-            }
-        }
-        // Plex: uses plex.tv account auth, not configurable via operator
-        // Maintainerr, Cleanuparr, Houndarr: no admin-credential API exposed (Cleanuparr/
-        // Houndarr sync *arr instances, not admin logins; Houndarr logs in with its own
-        // separate houndarrSync.adminCredentialsSecret, not this generic mechanism)
-        // Unpackerr: config-file driven, no live API at all
-        _ => return None,
+    let account = Account {
+        client,
+        app,
+        ns: &ns,
+        base_url,
+        username,
+        password,
+        now: &now,
+        servarr_access,
     };
-
-    Some(match result {
-        Ok(()) => Condition::ok(
+    match account.apply(transmission_access).await {
+        Ok(()) => Some(Condition::ok(
             condition_types::ADMIN_CREDENTIALS_CONFIGURED,
             "Configured",
             TenantSafeMessage::new("Admin credentials applied successfully"),
             &now,
-        ),
-        Err(ref msg) => {
+        )),
+        Err(Failure::Sync(msg)) => {
             warn!(app = %app.name_any(), error = %msg, "admin-credentials: sync failed");
-            Condition::fail(
+            Some(Condition::fail(
                 condition_types::ADMIN_CREDENTIALS_CONFIGURED,
                 "SyncFailed",
-                // msg is already sanitizer output (.log_summary() / .public_summary()) from
-                // the match arms above, not a raw untrusted string -- category (c) of
-                // TenantSafeMessage::new's contract.
-                TenantSafeMessage::new(msg.as_str()),
+                // msg is already sanitizer output (.log_summary() / .public_summary()), so it
+                // is category (c) of TenantSafeMessage::new's contract.
+                TenantSafeMessage::new(msg),
                 &now,
-            )
+            ))
         }
-    })
+        Err(Failure::Report(condition)) => Some(*condition),
+        Err(Failure::Silent) => None,
+    }
+}
+
+fn unknown(reason: &str, message: String, now: &str) -> Condition {
+    Condition {
+        condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+        status: "Unknown".to_string(),
+        reason: reason.to_string(),
+        message,
+        last_transition_time: now.to_string(),
+    }
+}
+
+fn admin_base_url(app: &ServarrApp, ns: &str, over: Option<&str>) -> Result<String, String> {
+    if let Some(url) = over {
+        return Ok(url.to_owned());
+    }
+    let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
+        warn!(app = %app.name_any(), error = %e, "sync_admin_credentials: failed to load app defaults");
+        e.to_string()
+    })?;
+    let service = app.spec.service.as_ref().unwrap_or(&defaults.service);
+    let port = service.ports.first().map(|p| p.port).unwrap_or(80);
+    let app_name = servarr_resources::common::service_name(app);
+    Ok(format!("http://{app_name}.{ns}.svc:{port}"))
+}
+
+/// Why the account did not reach the app.
+enum Failure {
+    /// The app refused the write, or the client did not start. The text is safe for a tenant.
+    Sync(String),
+    /// A step before the write failed, and it names its own condition.
+    Report(Box<Condition>),
+    /// The condition stays as it is.
+    Silent,
+}
+
+fn sync_failed(e: servarr_api::ApiError) -> Failure {
+    Failure::Sync(e.log_summary())
+}
+
+struct Account<'a> {
+    client: &'a Client,
+    app: &'a ServarrApp,
+    ns: &'a str,
+    base_url: String,
+    username: String,
+    password: String,
+    now: &'a str,
+    servarr_access: Option<&'a ServarrAccess>,
+}
+
+impl Account<'_> {
+    async fn apply(
+        &self,
+        transmission_access: Option<&Result<TransmissionAccess, String>>,
+    ) -> Result<(), Failure> {
+        match self.app.spec.app {
+            AppType::Sabnzbd => self.sabnzbd().await,
+            AppType::Transmission => rpc_auth::verify_credentials(
+                transmission_access,
+                &self.base_url,
+                &self.username,
+                &self.password,
+            )
+            .await
+            .map_err(Failure::Sync),
+            AppType::Jellyfin => self.jellyfin().await,
+            AppType::Tautulli => self.tautulli().await,
+            AppType::Seerr => self.seerr().await,
+            AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
+                self.servarr().await
+            }
+            AppType::Bazarr => self.bazarr().await,
+            // Plex uses a plex.tv account. Maintainerr, Cleanuparr and Houndarr have no
+            // admin-credential API here, and Unpackerr has no live API.
+            _ => Err(Failure::Silent),
+        }
+    }
+
+    async fn api_key(&self) -> Result<Option<String>, Failure> {
+        sync_api_key(
+            self.client,
+            self.ns,
+            self.app,
+            self.servarr_access,
+            self.now,
+        )
+        .await
+        .map_err(|condition| Failure::Report(Box::new(condition)))
+    }
+
+    async fn required_api_key(&self, kind: &str) -> Result<String, Failure> {
+        self.api_key().await?.ok_or_else(|| {
+            Failure::Report(Box::new(Condition::fail(
+                condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                "NoApiKey",
+                TenantSafeMessage::new(format!(
+                    "{kind} credential sync requires apiKeySecret to be set"
+                )),
+                self.now,
+            )))
+        })
+    }
+
+    async fn sabnzbd(&self) -> Result<(), Failure> {
+        let api_key = self.required_api_key("SABnzbd").await?;
+        let client =
+            servarr_api::SabnzbdClient::new(&self.base_url, &api_key).map_err(sync_failed)?;
+        client
+            .set_credentials(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn jellyfin(&self) -> Result<(), Failure> {
+        let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
+        client
+            .configure_admin(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn tautulli(&self) -> Result<(), Failure> {
+        let client = servarr_api::TautulliClient::new(&self.base_url).map_err(sync_failed)?;
+        client
+            .set_credentials(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn seerr(&self) -> Result<(), Failure> {
+        let api_key = self.required_api_key("Seerr").await?;
+        servarr_api::SeerrClient::new(&self.base_url, &api_key)
+            .setup_local_auth(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    /// A 401 means that authentication is on and the operator holds no valid API key, for
+    /// example after a configuration outside the operator. A later pass tries again.
+    async fn servarr(&self) -> Result<(), Failure> {
+        let api_key = self.api_key().await?.unwrap_or_default();
+        let kind = app_type_to_kind(&self.app.spec.app).ok_or(Failure::Silent)?;
+        let client =
+            servarr_api::ServarrClient::new(&self.base_url, &api_key, kind).map_err(sync_failed)?;
+        match client.configure_admin(&self.username, &self.password).await {
+            Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
+                warn!(app = %self.app.name_any(), "admin-credentials: configure_admin returned 401 — auth already active, no api key");
+                Err(Failure::Silent)
+            }
+            other => other.map_err(sync_failed),
+        }
+    }
+
+    /// Bazarr takes the operator-managed API key and the MD5 of the password.
+    async fn bazarr(&self) -> Result<(), Failure> {
+        let secret = servarr_resources::common::child_name(self.app, "api-key");
+        let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
+            .await
+            .map_err(|e| {
+                let condition = unknown("ApiKeyReadError", e.public_summary(), self.now);
+                Failure::Report(Box::new(condition))
+            })?;
+        let client =
+            servarr_api::BazarrClient::new(&self.base_url, &api_key).map_err(sync_failed)?;
+        let password_md5 = format!("{:x}", md5::compute(self.password.as_bytes()));
+        client
+            .set_credentials(&self.username, &password_md5)
+            .await
+            .map_err(sync_failed)
+    }
 }
 
 /// Resolve the API key for a `sync_admin_credentials` arm that authenticates with one
@@ -381,5 +418,80 @@ pub(super) async fn sync_api_key(
             message: e.public_summary(),
             last_transition_time: now.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::ByteString;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const SECRETS: &str = "/api/v1/namespaces/test/secrets";
+
+    async fn mount_secret(server: &MockServer, name: &str, data: &[(&str, &str)]) {
+        let secret = Secret {
+            data: Some(
+                data.iter()
+                    .map(|(k, v)| (k.to_string(), ByteString(v.as_bytes().to_vec())))
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(secret))
+            .mount(server)
+            .await;
+    }
+
+    /// Run the sync of one app against a server that answers every other request with `status`.
+    async fn sync(app_type: &str, account: bool, status: u16) -> Option<Condition> {
+        let server = MockServer::start().await;
+        if account {
+            mount_secret(&server, "admin", &[("username", "u"), ("password", "p")]).await;
+        }
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(status))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": app_type, "adminCredentials": { "secretName": "admin" } }
+        }))
+        .expect("app");
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        sync_admin_credentials(&client, &app, Some(&server.uri()), None, None).await
+    }
+
+    fn reason(condition: Option<Condition>) -> (String, String) {
+        let condition = condition.expect("a condition");
+        (condition.status, condition.reason)
+    }
+
+    #[tokio::test]
+    async fn each_failed_step_names_its_reason() {
+        for (app_type, account, expected) in [
+            ("Jellyfin", false, ("Unknown", "SecretReadError")),
+            ("Sabnzbd", true, ("False", "NoApiKey")),
+            ("Seerr", true, ("False", "NoApiKey")),
+            ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
+            ("Jellyfin", true, ("False", "SyncFailed")),
+            ("Tautulli", true, ("False", "SyncFailed")),
+            ("Sonarr", true, ("False", "SyncFailed")),
+            ("Transmission", true, ("False", "SyncFailed")),
+        ] {
+            let (status, why) = reason(sync(app_type, account, 500).await);
+            assert_eq!((status.as_str(), why.as_str()), expected, "{app_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_without_an_admin_api_gets_no_condition() {
+        assert!(sync("Plex", true, 500).await.is_none());
     }
 }
