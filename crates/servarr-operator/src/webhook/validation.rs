@@ -28,7 +28,8 @@ mod settings;
 mod ssh;
 mod storage;
 
-/// Check the quantities of a `MediaStack` through the apps that it makes (#1084).
+/// Check the quantities and storage paths of a `MediaStack` through the apps that it makes
+/// (#1084).
 pub(super) fn validate_media_stack(
     object: &serde_json::Value,
     old_object: Option<&serde_json::Value>,

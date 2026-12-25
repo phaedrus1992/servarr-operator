@@ -279,3 +279,15 @@ fn an_nfs_path_that_is_relative_is_refused() {
         );
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn a_claim_size_passes_only_above_zero(
+        amount in 0_u32..1000,
+        suffix in proptest::sample::select(vec!["", "m", "k", "Mi", "Gi", "Ti"]),
+    ) {
+        let mut errors = Vec::new();
+        check_size("size", &format!("{amount}{suffix}"), &mut errors);
+        proptest::prop_assert_eq!(errors.is_empty(), amount > 0, "{:?}", errors);
+    }
+}

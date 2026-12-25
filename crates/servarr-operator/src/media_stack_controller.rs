@@ -95,6 +95,7 @@ async fn report_invalid(
     message: String,
 ) -> Result<Action, Error> {
     let ns = stack.namespace().unwrap_or_else(|| "default".into());
+    warn!(name = %stack.name_any(), reason, error = %message, "invalid MediaStack");
     let mut status = MediaStackStatus::default();
     status.set_condition(Condition::fail(
         "Valid",
@@ -160,7 +161,6 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
                 }
             }
             Err(msg) => {
-                warn!(%name, error = %msg, "split4k validation failed");
                 return report_invalid(&stack, client, "InvalidSplit4k", msg).await;
             }
         }
@@ -171,7 +171,6 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         let mut seen = HashSet::new();
         for (child_name, _, _, _) in &expanded {
             if !seen.insert(child_name.clone()) {
-                warn!(%name, child = %child_name, "duplicate app+instance in MediaStack");
                 let message = format!("Duplicate app+instance: {child_name}");
                 return report_invalid(&stack, client, "DuplicateApp", message).await;
             }
@@ -741,11 +740,20 @@ async fn detach_pvc_owner_refs<'a>(
             // The API server answers 422 when the PVC has no owner reference to delete.
             Err(e) if is_invalid(&e) => match still_owned(pvc_api, pvc_name, uid).await {
                 Ok(false) => {
-                    debug!(%name, child = %child_name, pvc = %pvc_name, "PVC has no such owner");
+                    debug!(
+                        %name, child = %child_name, pvc = %pvc_name,
+                        "PVC is gone or has no such owner"
+                    );
                     continue;
                 }
                 Ok(true) => e,
-                Err(read_error) => read_error,
+                Err(read_error) => {
+                    warn!(
+                        %name, pvc = %pvc_name, error = %kube_err_summary(&e),
+                        "cannot read the PVC after a refused detach"
+                    );
+                    read_error
+                }
             },
             Err(e) if is_not_found(&e) => {
                 // #670: a 404 here is ambiguous by construction -- it could mean the PVC was

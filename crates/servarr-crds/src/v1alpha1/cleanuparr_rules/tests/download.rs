@@ -146,7 +146,9 @@ fn control_characters_in_names_and_categories_are_refused() {
         "{errors:?}"
     );
     assert!(
-        errors.iter().any(|e| e.contains("ignoredRootDirs")),
+        errors
+            .iter()
+            .any(|e| e.contains("ignoredRootDirs") && e.contains("control character")),
         "{errors:?}"
     );
 }
