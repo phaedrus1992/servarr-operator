@@ -813,6 +813,9 @@ async fn a_seeding_rule_that_differs_is_updated_in_place() {
         "maxRatio": 1, "minSeedTime": 0, "maxSeedTime": 168, "deleteSourceFiles": true,
         "priority": 4, "tagsAny": ["keep"]
     }]);
+    fake.own(
+        json!({format!("seeding/{CLIENT_ID}"): {"ids": ["5a1c0000-0000-0000-0000-000000000001"]}}),
+    );
     fake.mount(&server).await;
     mount_cluster(&server, json!([]), &[]).await;
     let cfg = only_rules(json!({"downloadCleaner": {"seedingRules": [
@@ -961,6 +964,9 @@ async fn a_rule_list_that_is_not_a_list_stops_every_queue_write() {
     assert!(!wrote(&server, "stall").await, "no copy of a rule is made");
     assert!(!wrote(&server, "queue_cleaner").await);
 }
+
+#[path = "cleanuparr_settings_tests/ownership.rs"]
+mod ownership;
 
 #[path = "cleanuparr_settings_tests/client_names.rs"]
 mod client_names;

@@ -58,10 +58,24 @@ The operator does not change the schedule.
 ## Rule ownership
 
 A rule is a record in Cleanuparr, with an id.
-The operator owns a rule by its name, as Cleanuparr treats a name as unique and compares it without case.
-The operator makes a rule that does not exist, and changes a rule with the same name.
+The operator owns a rule that it made, and records its id (#979).
+The record is the key `ownership` of the ConfigMap `<app>-rule-ids`, which the Cleanuparr app owns.
+Before a create, the record holds the name of the rule, so a run that stops after the create does not lose it.
+The next read of the list changes the name to the id.
+For a dead-torrent or unlinked entry, the record holds the download client id.
+
+A name is unique in its list, and Cleanuparr compares it without case.
+A rule in the spec whose name belongs to a rule that the operator did not make is a conflict.
+The operator does not write that rule, and `CleanuparrConfigReady` is `False` with reason `ConfigurationRequired`.
+The dead-torrent and unlinked settings have no name, so the spec entry for a client takes them over.
+
+A rule that the operator made and that leaves the spec is turned off, and is not deleted.
+A stall rule, a slow rule, a dead-torrent entry, and an unlinked entry get `enabled: false`.
+Cleanuparr has no `enabled` field on a Transmission seeding rule.
+The operator sets its categories to `servarr-operator-disabled`, which matches no torrent, and sets `deleteSourceFiles: false`.
+The rule returns to its settings when it returns to the spec.
+
 The `PUT` replaces the whole rule, so the operator sends the rule as Cleanuparr returned it, with its own fields changed. A field that the spec does not name keeps its value.
-The operator never deletes a rule. A rule that leaves the spec stays in Cleanuparr for the user to remove, as for the download clients of #793.
 A seeding rule belongs to a Transmission download client, and its name is unique for that client.
 
 ## Writes
@@ -69,7 +83,8 @@ A seeding rule belongs to a Transmission download client, and its name is unique
 The settings of the queue cleaner (`failedImport`, `downloadingMetadataMaxStrikes`) are fields of the same document as `enabled`.
 The operator writes the document with the new fields first, and the `enabled` flag in a later write, as for the blocklist of #792.
 Every rule write is a non-destructive configuration write. It belongs to the step that runs after the prerequisite checks of #792, and before the enable flags.
-A feature that the spec turns off gets no rule write. Queue rules, the failed-import settings, and the per-*arr strikes follow `queueCleanerEnabled`. Seeding, dead-torrent, and unlinked rules follow `downloadCleanerEnabled`.
+A turn-off of a rule that left the spec runs with the explicit disables, before the prerequisite checks.
+A feature that the spec turns off gets no rule write, because a cleaner that is off runs no rule. Queue rules, the failed-import settings, and the per-*arr strikes follow `queueCleanerEnabled`. Seeding, dead-torrent, and unlinked rules follow `downloadCleanerEnabled`.
 A reference to a Transmission app that has no saved download client is `ConfigurationRequired`, as for the orphaned-files scan.
 
 ## Readback

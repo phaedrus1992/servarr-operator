@@ -1,214 +1,177 @@
-//! Tracking of which Cleanuparr rules the operator created (#979).
+//! The record of the cleanup rules that the operator made (#979).
 //!
-//! The operator stores the IDs of the rules it made in a ConfigMap. When a rule leaves the spec,
-//! the operator disables it. When a rule with the same name exists but was not made by the
-//! operator, the operator reports a conflict instead of taking it over.
+//! Design: docs/designs/971-cleanuparr-cleanup-rules-in-the-crd-with-sane-defaults.md
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use servarr_crds::ServarrApp;
 use servarr_resources::common;
 
-use super::Failure;
+use super::{Failure, failure};
 use crate::controller::FIELD_MANAGER;
 
-/// The name of the ConfigMap that stores rule ownership.
-const RULE_OWNERSHIP_MAP: &str = "cleanuparr-rules";
+/// The suffix of the ConfigMap that stores the record.
+const RULE_MAP: &str = "rule-ids";
+const RULE_KEY: &str = "ownership";
 
-/// The ownership record for all rule types.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub(super) struct RuleOwnership {
-    /// Stall rule IDs by name.
+/// The rules that the operator made, for each rule list. A list key is `stall`, `slow`,
+/// `seeding/<client id>`, `deadTorrent`, or `unlinked`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct RuleOwnership(BTreeMap<String, Owned>);
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Owned {
+    /// Rule ids. For `deadTorrent` and `unlinked` they are download client ids.
     #[serde(default)]
-    pub stall: BTreeMap<String, String>,
-    /// Slow rule IDs by name.
+    ids: BTreeSet<String>,
+    /// Names of rules that a run is about to make. The id is not known before the next read.
     #[serde(default)]
-    pub slow: BTreeMap<String, String>,
-    /// Seeding rule IDs by (client_id, name).
-    #[serde(default)]
-    pub seeding: BTreeMap<String, BTreeMap<String, String>>,
+    pending: BTreeSet<String>,
 }
 
-/// Read the rule ownership record from the ConfigMap.
-pub(super) async fn read_ownership(
-    client: &Client,
-    app: &ServarrApp,
-) -> Result<RuleOwnership, Failure> {
-    let ns = common::app_namespace(app);
-    let map_name = common::child_name(app, RULE_OWNERSHIP_MAP);
-
-    let maps = Api::<ConfigMap>::namespaced(client.clone(), &ns)
-        .list(&ListParams::default().fields(&format!("metadata.name={map_name}")))
-        .await
-        .map_err(|e| Failure {
-            reason: "ReadFailed",
-            message: format!(
-                "failed to read rule ownership: {}",
-                crate::controller::kube_err_public_summary(&e)
-            ),
-        })?;
-
-    let Some(map) = maps
-        .items
-        .into_iter()
-        .find(|map| map.name_any() == map_name)
-    else {
-        return Ok(RuleOwnership::default());
-    };
-
-    let uid = app.uid();
-    let owned = map
-        .owner_references()
-        .iter()
-        .any(|o| Some(&o.uid) == uid.as_ref());
-    if !owned {
-        return Err(Failure {
-            reason: "ConfigurationRequired",
-            message: format!(
-                "ConfigMap {map_name} exists and this app does not own it; delete or rename it"
-            ),
-        });
+impl RuleOwnership {
+    pub(super) fn owns(&self, list: &str, id: &str) -> bool {
+        self.0.get(list).is_some_and(|o| o.ids.contains(id))
     }
 
-    let data = map.data.unwrap_or_default();
-    let json_str = data.get("ownership").map(|s| s.as_str()).unwrap_or("{}");
+    pub(super) fn ids(&self, list: &str) -> impl Iterator<Item = &str> {
+        self.0
+            .get(list)
+            .into_iter()
+            .flat_map(|o| o.ids.iter().map(String::as_str))
+    }
 
-    serde_json::from_str(json_str).map_err(|e| Failure {
-        reason: "ReadFailed",
-        message: format!("failed to parse rule ownership: {}", e),
-    })
+    /// Record a name before the create, so an interrupted run does not lose the rule.
+    pub(super) fn claim_name(&mut self, list: &str, name: &str) {
+        let owned = self.0.entry(list.to_owned()).or_default();
+        owned.pending.insert(name.to_lowercase());
+    }
+
+    pub(super) fn claim_id(&mut self, list: &str, id: &str) {
+        let owned = self.0.entry(list.to_owned()).or_default();
+        owned.ids.insert(id.to_owned());
+    }
+
+    /// Bring one list to what Cleanuparr holds: a pending name that exists gets its id, and
+    /// an id or a pending name with no rule is dropped.
+    pub(super) fn settle(&mut self, list: &str, rules: &Value) {
+        let Some(owned) = self.0.get_mut(list) else {
+            return;
+        };
+        let mut present = BTreeSet::new();
+        for rule in rules.as_array().into_iter().flatten() {
+            let Some(id) = rule.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = rule.get("name").and_then(Value::as_str);
+            let claimed = name.is_some_and(|n| owned.pending.contains(&n.to_lowercase()));
+            if claimed || owned.ids.contains(id) {
+                present.insert(id.to_owned());
+            }
+        }
+        owned.ids = present;
+        owned.pending.clear();
+        self.prune();
+    }
+
+    /// The download clients that have a record of seeding rules.
+    pub(super) fn seeding_clients(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().filter_map(|k| k.strip_prefix("seeding/"))
+    }
+
+    /// Drop the record of each download client that Cleanuparr does not hold.
+    pub(super) fn retain_clients(&mut self, saved: &BTreeSet<&str>) {
+        self.0.retain(|list, owned| {
+            if let Some(client) = list.strip_prefix("seeding/") {
+                return saved.contains(client);
+            }
+            if list == "deadTorrent" || list == "unlinked" {
+                owned.ids.retain(|id| saved.contains(id.as_str()));
+            }
+            true
+        });
+        self.prune();
+    }
+
+    fn prune(&mut self) {
+        self.0
+            .retain(|_, o| !o.ids.is_empty() || !o.pending.is_empty());
+    }
 }
 
-/// Write the rule ownership record to the ConfigMap.
-pub(super) async fn write_ownership(
+/// The list key of the seeding rules of one download client.
+pub(super) fn seeding_list(client_id: &str) -> String {
+    format!("seeding/{client_id}")
+}
+
+/// Read the record. No ConfigMap means that the operator made no rule yet.
+pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwnership, Failure> {
+    let ns = common::app_namespace(app);
+    let name = common::child_name(app, RULE_MAP);
+    let fail = |what: String| failure("ReadFailed", format!("read the rule record: {what}"));
+    // The operator has `list` on ConfigMaps, not `get`.
+    let maps = Api::<ConfigMap>::namespaced(client.clone(), &ns)
+        .list(&ListParams::default().fields(&format!("metadata.name={name}")))
+        .await
+        .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))?;
+    let Some(map) = maps.items.into_iter().find(|m| m.name_any() == name) else {
+        return Ok(RuleOwnership::default());
+    };
+    let uid = app.uid();
+    if !map
+        .owner_references()
+        .iter()
+        .any(|o| Some(&o.uid) == uid.as_ref())
+    {
+        // A forced apply would take over a map that someone else made.
+        return Err(failure(
+            "ConfigurationRequired",
+            format!("ConfigMap {name} exists and this app does not own it; delete or rename it"),
+        ));
+    }
+    let data = map.data.unwrap_or_default();
+    let text = data.get(RULE_KEY).map_or("{}", String::as_str);
+    serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}")))
+}
+
+/// Save the record.
+pub(super) async fn write(
     client: &Client,
     app: &ServarrApp,
     ownership: &RuleOwnership,
 ) -> Result<(), Failure> {
     let ns = common::app_namespace(app);
-    let map_name = common::child_name(app, RULE_OWNERSHIP_MAP);
-
-    let json_str = serde_json::to_string(ownership).map_err(|e| Failure {
-        reason: "WriteFailed",
-        message: format!("failed to serialize rule ownership: {}", e),
-    })?;
-
+    let name = common::child_name(app, RULE_MAP);
+    let fail = |what: String| failure("ApplyFailed", format!("save the rule record: {what}"));
+    let text = serde_json::to_string(ownership).map_err(|e| fail(e.to_string()))?;
     let map = ConfigMap {
         metadata: ObjectMeta {
-            name: Some(map_name.clone()),
+            name: Some(name.clone()),
             namespace: Some(ns.clone()),
             labels: Some(common::labels(app)),
             owner_references: Some(vec![common::owner_reference(app)]),
             ..Default::default()
         },
-        data: Some(BTreeMap::from([("ownership".to_string(), json_str)])),
+        data: Some(BTreeMap::from([(RULE_KEY.to_owned(), text)])),
         ..Default::default()
     };
-
     Api::<ConfigMap>::namespaced(client.clone(), &ns)
         .patch(
-            &map_name,
+            &name,
             &PatchParams::apply(FIELD_MANAGER).force(),
             &Patch::Apply(&map),
         )
         .await
         .map(drop)
-        .map_err(|e| Failure {
-            reason: "WriteFailed",
-            message: format!(
-                "failed to save rule ownership: {}",
-                crate::controller::kube_err_public_summary(&e)
-            ),
-        })
-}
-
-/// Record that the operator created a stall rule.
-pub(super) fn record_stall_rule(ownership: &mut RuleOwnership, name: &str, id: &str) {
-    ownership.stall.insert(name.to_lowercase(), id.to_string());
-}
-
-/// Record that the operator created a slow rule.
-pub(super) fn record_slow_rule(ownership: &mut RuleOwnership, name: &str, id: &str) {
-    ownership.slow.insert(name.to_lowercase(), id.to_string());
-}
-
-/// Record that the operator created a seeding rule.
-pub(super) fn record_seeding_rule(
-    ownership: &mut RuleOwnership,
-    client_id: &str,
-    name: &str,
-    id: &str,
-) {
-    ownership
-        .seeding
-        .entry(client_id.to_string())
-        .or_default()
-        .insert(name.to_lowercase(), id.to_string());
-}
-
-/// Check if the operator owns a stall rule.
-pub(super) fn owns_stall_rule<'a>(ownership: &'a RuleOwnership, name: &str) -> Option<&'a str> {
-    ownership
-        .stall
-        .get(&name.to_lowercase())
-        .map(|s| s.as_str())
-}
-
-/// Check if the operator owns a slow rule.
-pub(super) fn owns_slow_rule<'a>(ownership: &'a RuleOwnership, name: &str) -> Option<&'a str> {
-    ownership.slow.get(&name.to_lowercase()).map(|s| s.as_str())
-}
-
-/// Check if the operator owns a seeding rule.
-pub(super) fn owns_seeding_rule<'a>(
-    ownership: &'a RuleOwnership,
-    client_id: &str,
-    name: &str,
-) -> Option<&'a str> {
-    ownership
-        .seeding
-        .get(client_id)?
-        .get(&name.to_lowercase())
-        .map(|s| s.as_str())
+        .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ownership_round_trips_through_json() {
-        let mut ownership = RuleOwnership::default();
-        record_stall_rule(&mut ownership, "TestRule", "id-1");
-        record_slow_rule(&mut ownership, "SlowRule", "id-2");
-        record_seeding_rule(&mut ownership, "client-1", "SeedingRule", "id-3");
-
-        let json = serde_json::to_string(&ownership).unwrap();
-        let parsed: RuleOwnership = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(parsed.stall.get("testrule"), Some(&"id-1".to_string()));
-        assert_eq!(parsed.slow.get("slowrule"), Some(&"id-2".to_string()));
-        assert_eq!(
-            parsed
-                .seeding
-                .get("client-1")
-                .and_then(|m| m.get("seedingrule")),
-            Some(&"id-3".to_string())
-        );
-    }
-
-    #[test]
-    fn ownership_lookup_is_case_insensitive() {
-        let mut ownership = RuleOwnership::default();
-        record_stall_rule(&mut ownership, "MyRule", "id-1");
-
-        assert_eq!(owns_stall_rule(&ownership, "myrule"), Some("id-1"));
-        assert_eq!(owns_stall_rule(&ownership, "MYRULE"), Some("id-1"));
-        assert_eq!(owns_stall_rule(&ownership, "MyRule"), Some("id-1"));
-    }
-}
+#[path = "rule_ownership_tests.rs"]
+mod tests;
