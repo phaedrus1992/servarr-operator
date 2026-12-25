@@ -219,16 +219,8 @@ jobs:
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
           if [ "${CRD_CHART_CHANGED}" = "true" ]; then
-            # Belt-and-suspenders: cargo-release's pre-release-hook is supposed to
-            # guarantee CRD_CHART_VERSION is already bumped past whatever's
-            # published (RELEASING.md), but if a release is ever tagged without
-            # running it, this would otherwise publish genuinely different CRD
-            # content under a version tag already shipped. OCI registries don't
-            # refuse that overwrite on their own, so check first and fail loud.
-            if helm show chart "${HELM_REGISTRY}/servarr-crds" --version "${CRD_CHART_VERSION}" >/dev/null 2>&1; then
-              echo "::error::servarr-crds ${CRD_CHART_VERSION} is already published, but CRD templates changed again without a version bump landing on the release branch — refusing to overwrite a shipped version with different content. Bump charts/servarr-crds/Chart.yaml by hand and retry."
-              exit 1
-            fi
+            # push-chart.sh refuses a published version with other content, which means
+            # that a release was tagged without the CRD chart version bump (RELEASING.md).
             helm dependency build charts/servarr-crds/
             helm package charts/servarr-crds/ \
               --version "${CRD_CHART_VERSION}" \

@@ -5,7 +5,7 @@ operatorNamespace: ""
 webhook:
   # -- Register the validating webhook
   enabled: true
-  # -- cert-manager issuer of the webhook TLS certificate
+  # -- Not read by this chart. Set it on `servarr-operator`.
   certIssuer: selfsigned-issuer
-  # -- Kind of the cert-manager issuer
+  # -- Not read by this chart. Set it on `servarr-operator`.
   certIssuerKind: ClusterIssuer

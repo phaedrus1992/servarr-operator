@@ -152,4 +152,6 @@ cosign verify \
 ```
 
 For the CRD chart, use `ghcr.io/phaedrus1992/servarr/servarr-crds:<chart-version>`.
-Charts that were published before 2.0.0 have no signature.
+Charts that were published before operator release 2.0.0 have no signature.
+The CRD chart has its own version numbers, and a release publishes it only when the CRDs change.
+Its first signed version is the first one that release 2.0.0 or later publishes.

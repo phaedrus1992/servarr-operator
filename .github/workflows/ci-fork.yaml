@@ -178,8 +178,14 @@ jobs:
           curl -sSfL "https://github.com/norwoodj/helm-docs/releases/download/v${VERSION}/helm-docs_${VERSION}_Linux_x86_64.tar.gz" -o "$ARCHIVE"
           echo "cb5c16ef31b591c4cfe9c11ff164ec4df9edb9f62c479bfac32749a6af496f8a  $ARCHIVE" | sha256sum --check
           tar xzf "$ARCHIVE" -C "$RUNNER_TEMP" helm-docs
+          # helm-docs skips a broken chart with a warning, and exits 0.
           "$RUNNER_TEMP/helm-docs" --chart-search-root charts --ignore-non-descriptions \
-            --chart-to-generate charts/servarr-crds,charts/servarr-operator
+            --chart-to-generate charts/servarr-crds,charts/servarr-operator \
+            2>&1 | tee "$RUNNER_TEMP/helm-docs.log"
+          if grep -E 'level=(warning|error)' "$RUNNER_TEMP/helm-docs.log"; then
+            echo "::error::helm-docs did not generate every chart README"
+            exit 1
+          fi
           git diff --exit-code -- 'charts/*/README.md'
 
       - name: Test the chart push script

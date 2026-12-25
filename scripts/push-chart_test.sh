@@ -7,42 +7,88 @@ work="$(mktemp -d)"
 trap 'rm -r "$work"' EXIT
 digest="sha256:$(printf 'a%.0s' {1..64})"
 
+mkdir -p "$work/src/servarr-crds" "$work/other/servarr-crds"
+echo "name: servarr-crds" >"$work/src/servarr-crds/Chart.yaml"
+echo "changed" >"$work/other/servarr-crds/Chart.yaml"
+tar czf "$work/chart.tgz" -C "$work/src" servarr-crds
+tar czf "$work/other.tgz" -C "$work/other" servarr-crds
+
+# PUBLISHED holds the package that the registry has. PULL_ERROR replaces the answer of a pull.
 cat >"$work/helm" <<'STUB'
 #!/usr/bin/env bash
-[[ -n "${HELM_FAILS:-}" ]] && exit 1
-echo "Pushed: ghcr.io/owner/servarr/servarr-crds:1.0.0" >&2
-echo "Digest: ${STUB_DIGEST}" >&2
+case "$1" in
+  show)
+    printf 'name: servarr-crds\nversion: 1.0.0\n'
+    ;;
+  pull)
+    if [[ -z "${PUBLISHED:-}" ]]; then
+      echo "Error: ${PULL_ERROR:-servarr-crds:1.0.0: not found}" >&2
+      exit 1
+    fi
+    cp "$PUBLISHED" "${@: -1}/servarr-crds-1.0.0.tgz"
+    echo "Digest: ${STUB_DIGEST}" >&2
+    ;;
+  push)
+    echo "push" >>"$LOG"
+    echo "Digest: ${STUB_DIGEST}" >&2
+    ;;
+esac
 STUB
 cat >"$work/cosign" <<'STUB'
 #!/usr/bin/env bash
-echo "$*" >>"$COSIGN_LOG"
+echo "$*" >>"$LOG"
+[[ "${COSIGN_FAILS:-}" != "$1" ]]
 STUB
 chmod +x "$work/helm" "$work/cosign"
 
+# run [VAR=value]... : run the script with a stub setup, and keep its output in $work/out.
 run() {
   : >"$work/log"
-  PATH="$work:$PATH" COSIGN_LOG="$work/log" STUB_DIGEST="$1" \
-    bash "$script_dir/push-chart.sh" chart.tgz oci://ghcr.io/owner/servarr >/dev/null 2>&1
+  env PATH="$work:$PATH" LOG="$work/log" STUB_DIGEST="$digest" PUSH_CHART_RETRY_DELAY=0 "$@" \
+    bash "$script_dir/push-chart.sh" "$work/chart.tgz" oci://ghcr.io/owner/servarr \
+    >"$work/out" 2>&1
 }
 
 fail() {
   echo "FAIL: $1" >&2
+  cat "$work/out" >&2
   exit 1
 }
 
-run "$digest" || fail "a good push must succeed"
-grep -qF "sign --yes ghcr.io/owner/servarr/servarr-crds@${digest}" "$work/log" ||
-  fail "the pushed digest must be signed"
+said() {
+  grep -qF "$1" "$work/out" || fail "expected the message: $1"
+}
+
+signed="sign --yes ghcr.io/owner/servarr/servarr-crds@${digest}"
+
+run || fail "a new version must be pushed and signed"
+grep -qx push "$work/log" || fail "a new version must be pushed"
+grep -qxF "$signed" "$work/log" || fail "the pushed digest must be signed"
 grep -q '^verify ' "$work/log" || fail "the signature must be verified"
 
-if run "not-a-digest"; then
-  fail "a push with no digest must fail"
-fi
-[[ ! -s "$work/log" ]] || fail "nothing may be signed without a digest"
+run PUBLISHED="$work/chart.tgz" || fail "a rerun with the same content must succeed"
+! grep -qx push "$work/log" || fail "a published version must not be pushed again"
+grep -qxF "$signed" "$work/log" || fail "a rerun must sign the published digest"
 
-if HELM_FAILS=1 run "$digest"; then
-  fail "a failed push must fail"
+if run PUBLISHED="$work/other.tgz"; then
+  fail "a published version with other content must be refused"
 fi
-[[ ! -s "$work/log" ]] || fail "nothing may be signed after a failed push"
+said "already published with other content"
+[[ ! -s "$work/log" ]] || fail "nothing may be pushed or signed over other content"
+
+if run PULL_ERROR="unauthorized"; then
+  fail "an unknown registry fault must stop the push"
+fi
+said "cannot tell whether"
+[[ ! -s "$work/log" ]] || fail "nothing may be pushed after a registry fault"
+
+for step in sign verify; do
+  if run COSIGN_FAILS="$step"; then
+    fail "a failed cosign $step must fail the script"
+  fi
+  said "published but not signed"
+  ! grep -q '^signed ' "$work/out" || fail "a failed $step must not report a signature"
+  [[ "$(grep -c '^sign ' "$work/log")" -eq 3 ]] || fail "a failed $step must be tried 3 times"
+done
 
 echo "push-chart.sh tests passed"

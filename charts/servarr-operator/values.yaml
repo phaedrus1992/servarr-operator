@@ -82,14 +82,6 @@ nfd:
           deviceLabelFields:
             - class
             - vendor
-        kernel:
-          # Detect loaded kernel modules for GPU drivers.
-          # Labels: feature.node.kubernetes.io/kernel-loadedmodule.<module>
-          loadedModules:
-            - i915      # Intel Gen 9+ (Skylake–Arrow Lake)
-            - xe        # Intel Gen 12.5+ (Meteor Lake, Lunar Lake)
-            - nvidia    # NVIDIA proprietary
-            - amdgpu    # AMD open-source
 
 # Default container images for managed apps.
 # AUTO-GENERATED from image-defaults.toml — edit that file instead.
