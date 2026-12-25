@@ -72,6 +72,7 @@ pub(super) async fn sync_maintainerr_servers(
     info!(maintainerr = %name, failures, sonarr = counts.sonarr, radarr = counts.radarr,
         plex_configured, ?skipped, "Maintainerr sync complete");
     if failures > 0 {
+        skipped.extend(counts.in_use.iter().map(|app| format!("(in use: {app})")));
         return Err(TenantSafeMessage::new(failure_text(
             failures, &failed, &skipped,
         )));
@@ -79,13 +80,10 @@ pub(super) async fn sync_maintainerr_servers(
     Ok(skipped)
 }
 
-/// The failed steps, then the instances that Maintainerr cannot hold.
+/// The failed steps, then the apps that were skipped.
 fn failure_text(failures: u32, failed: &[String], skipped: &[String]) -> String {
     let message = cross_app::failure_message(failures, "Maintainerr", failed);
-    if skipped.is_empty() {
-        return message;
-    }
-    format!("{message}. Skipped: {}", skipped.join(", "))
+    with_skipped_suffix(message, skipped)
 }
 
 /// A client with the operator-managed API key of Maintainerr.
@@ -213,6 +211,8 @@ struct Registration {
     radarr: u32,
     /// The instances that Maintainerr cannot hold.
     skipped: Vec<String>,
+    /// The Seerr and Tautulli that Maintainerr accepted.
+    in_use: Vec<String>,
 }
 
 /// The names of the servers that Maintainerr already holds.
@@ -259,7 +259,6 @@ impl Target<'_> {
         failed: &mut Vec<String>,
     ) -> Registration {
         let mut single: Vec<AppType> = Vec::new();
-        let mut refused: Vec<AppType> = Vec::new();
         let mut done = Registration::default();
         for app in apps {
             let result = match app.app_type {
@@ -295,13 +294,7 @@ impl Target<'_> {
                         AppType::Radarr => done.radarr += 1,
                         _ => {
                             single.push(app.app_type.clone());
-                            // A failure message must also say which instance is in use.
-                            if refused.contains(&app.app_type) {
-                                done.skipped.push(format!(
-                                    "none of the others: {} {} is synced",
-                                    app.app_type, app.name
-                                ));
-                            }
+                            done.in_use.push(format!("{} {}", app.app_type, app.name));
                         }
                     }
                 }
@@ -310,7 +303,6 @@ impl Target<'_> {
                     warn!(maintainerr = %self.name, app = %app.name, app_type = %app.app_type,
                         error = %summary, "failed to sync an app to Maintainerr");
                     failed.push(format!("{} {}: {summary}", app.app_type, app.name));
-                    refused.push(app.app_type.clone());
                 }
             }
         }

@@ -112,7 +112,7 @@ pub(super) fn base_url(app: &ServarrApp, base_url_override: Option<&str>) -> Opt
         return Some(url.to_owned());
     }
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map_or(80, |p| p.port);
+    let port = svc_spec.url_port();
     let ns = kube::ResourceExt::namespace(app).unwrap_or_else(|| "default".into());
     Some(format!("http://{app_name}.{ns}.svc:{port}"))
 }

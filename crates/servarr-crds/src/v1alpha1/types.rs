@@ -157,6 +157,17 @@ pub struct ServiceSpec {
     pub ports: Vec<ServicePort>,
 }
 
+impl ServiceSpec {
+    /// The port of each URL to the app: the first one of the Service.
+    ///
+    /// Admission refuses an empty list, and Kubernetes refuses a Service with no port, so the
+    /// fallback serves no running app.
+    #[must_use]
+    pub fn url_port(&self) -> i32 {
+        self.ports.first().map_or(80, |p| p.port)
+    }
+}
+
 fn default_service_type() -> String {
     "ClusterIP".to_string()
 }

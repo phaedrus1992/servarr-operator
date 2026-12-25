@@ -105,7 +105,7 @@ pub(super) async fn maybe_sync_bazarr(
     let now = chrono_now();
     let result = sync_bazarr_apps(client, app, target_ns, base_url_override).await;
     let ok_message = with_skipped(
-        "Sonarr and Radarr configured in Bazarr",
+        "Bazarr sync complete",
         result.as_deref().unwrap_or_default(),
     );
     Some(result_to_condition(

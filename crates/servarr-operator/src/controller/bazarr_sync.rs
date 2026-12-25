@@ -12,7 +12,8 @@ use servarr_api::{ApiError, BazarrClient};
 ///
 /// # Errors
 ///
-/// Returns a message that names each failure. The other writes still run.
+/// Returns a message that names the first failures, counts the rest, and then names the
+/// skipped apps. The other writes still run.
 pub(super) async fn sync_bazarr_apps(
     client: &Client,
     bazarr: &ServarrApp,
@@ -39,12 +40,16 @@ pub(super) async fn sync_bazarr_apps(
         return Ok(skipped);
     }
     let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
-    Err(TenantSafeMessage::new(cross_app::failure_message(
-        failures, "Bazarr", &failed,
+    let message = cross_app::failure_message(failures, "Bazarr", &failed);
+    Err(TenantSafeMessage::new(with_skipped_suffix(
+        message, &skipped,
     )))
 }
 
-/// The first Sonarr and the first Radarr of the discovery order, and a note for each other app.
+/// The primary Sonarr and Radarr that have a usable key, and a note for each other app.
+///
+/// A primary with no usable key is not replaced, because Bazarr would then point at another
+/// instance.
 fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
     let mut primaries: Vec<&DiscoveredApp> = Vec::new();
     let mut skipped: Vec<String> = found
@@ -57,22 +62,23 @@ fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
         if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
             continue;
         }
-        if primaries.iter().any(|p| p.app_type == app.app_type) {
-            skipped.push(format!("{} {} (Bazarr holds one)", app.app_type, app.name));
-        } else {
+        let primary = found
+            .primaries
+            .iter()
+            .any(|(kind, name)| *kind == app.app_type && *name == app.name);
+        if primary {
             primaries.push(app);
+        } else {
+            skipped.push(format!("{} {} (not the primary)", app.app_type, app.name));
         }
     }
     (primaries, skipped)
 }
 
 fn unreadable_arr(found: &Discovery) -> Vec<String> {
-    found
-        .unreadable
-        .iter()
-        .filter(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
-        .map(|(_, name, _)| format!("cannot read the API key Secret of {name}"))
-        .collect()
+    let mut unreadable = found.unreadable.clone();
+    unreadable.retain(|(kind, ..)| matches!(kind, AppType::Sonarr | AppType::Radarr));
+    unreadable_arr_apps(&unreadable)
 }
 
 /// A client with the operator-managed API key of Bazarr.
@@ -263,7 +269,10 @@ mod tests {
             .push((AppType::Radarr, "movies".to_string(), "denied".to_string()));
         assert_eq!(
             unreadable_arr(&found),
-            ["cannot read the API key Secret of movies"]
+            [format!(
+                "{} movies: cannot read the API key Secret: denied",
+                AppType::Radarr
+            )]
         );
     }
 
@@ -284,6 +293,11 @@ mod tests {
                 app("tv-4k", AppType::Sonarr),
                 app("movies", AppType::Radarr),
             ],
+            // The primary Radarr has no key, so the other one does not take its place.
+            primaries: vec![
+                (AppType::Sonarr, "tv".to_string()),
+                (AppType::Radarr, "old".to_string()),
+            ],
             ..Default::default()
         };
         found.keyless.push((AppType::Radarr, "old".to_string()));
@@ -291,12 +305,13 @@ mod tests {
         let (primaries, skipped) = split_primaries(&found);
 
         let names: Vec<&str> = primaries.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["tv", "movies"]);
+        assert_eq!(names, ["tv"]);
         assert_eq!(
             skipped,
             [
                 format!("{} old (no apiKeySecret)", AppType::Radarr),
-                format!("{} tv-4k (Bazarr holds one)", AppType::Sonarr),
+                format!("{} tv-4k (not the primary)", AppType::Sonarr),
+                format!("{} movies (not the primary)", AppType::Radarr),
             ]
         );
     }

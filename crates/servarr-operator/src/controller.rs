@@ -58,7 +58,9 @@ use api_health::{
 mod status;
 use status::{ConditionSpec, StatusConditions, result_to_condition, update_status};
 mod discovery;
-use discovery::{DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps};
+use discovery::{
+    DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps, with_skipped_suffix,
+};
 mod bazarr_sync;
 use bazarr_sync::sync_bazarr_apps;
 mod maintainerr_sync;
@@ -439,7 +441,7 @@ fn resolve_service_base_url(
     let app_name = servarr_resources::common::service_name(app);
     let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app)?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = svc_spec.url_port();
     Ok(format!("http://{app_name}.{ns}.svc:{port}"))
 }
 

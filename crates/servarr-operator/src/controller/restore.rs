@@ -309,7 +309,7 @@ pub(super) async fn try_restore(
     let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app)
         .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = svc_spec.url_port();
     let base_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{app_name}.{ns}.svc:{port}"));

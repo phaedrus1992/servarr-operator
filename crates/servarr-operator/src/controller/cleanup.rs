@@ -52,7 +52,7 @@ pub(super) async fn cleanup_prowlarr_registration_body(
     let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app)
         .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = svc_spec.url_port();
     let app_url = format!("http://{app_name_str}.{namespace}.svc:{port}");
 
     // Find the Prowlarr instance
@@ -85,7 +85,7 @@ pub(super) async fn cleanup_prowlarr_registration_body(
         .service
         .as_ref()
         .unwrap_or(&prowlarr_defaults.service);
-    let prowlarr_port = prowlarr_svc.ports.first().map(|p| p.port).unwrap_or(80);
+    let prowlarr_port = prowlarr_svc.url_port();
     let prowlarr_ns = prowlarr.namespace().unwrap_or_else(|| namespace.into());
     let prowlarr_url = base_url_override
         .map(str::to_owned)
@@ -444,7 +444,7 @@ pub(super) async fn cleanup_seerr_registration_body(
         .service
         .as_ref()
         .unwrap_or(&defaults_for_app.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = svc_spec.url_port();
     let app_hostname = format!("{app_name_str}.{namespace}.svc");
 
     // Find the Seerr instance
@@ -478,7 +478,7 @@ pub(super) async fn cleanup_seerr_registration_body(
         .service
         .as_ref()
         .unwrap_or(&seerr_defaults.service);
-    let seerr_port = seerr_svc.ports.first().map(|p| p.port).unwrap_or(80);
+    let seerr_port = seerr_svc.url_port();
     let seerr_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{seerr_app_name}.{seerr_ns}.svc:{seerr_port}"));

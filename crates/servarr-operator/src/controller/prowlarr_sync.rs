@@ -33,7 +33,7 @@ pub(super) async fn sync_prowlarr_apps(
     let defaults = servarr_crds::AppDefaults::try_for_app(&prowlarr.spec.app)
         .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
     let svc_spec = prowlarr.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = svc_spec.url_port();
     let prowlarr_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{prowlarr_app_name}.{ns}.svc:{port}"));
@@ -51,6 +51,7 @@ pub(super) async fn sync_prowlarr_apps(
         apps: discovered,
         unreadable,
         keyless,
+        ..
     } = discover_apps(client, target_ns).await?;
     let mut failed: Vec<String> = unreadable_arr_apps(&unreadable);
     // A keyless app can never be synced, so it must not look like a vanished app

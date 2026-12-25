@@ -46,9 +46,11 @@ pub(super) async fn sync_subgen_jellyfin(
         None => {
             warn!(subgen = %subgen_name,
                 "subgen-sync: Jellyfin CR has no apiKeySecret, skipping");
-            return Err(TenantSafeMessage::new(
-                "Jellyfin CR has no apiKeySecret configured",
-            ));
+            return Err(TenantSafeMessage::new(format!(
+                "Jellyfin {} has no apiKeySecret. It is the primary: no spec.instance, \
+                     then the first name",
+                jellyfin.name_any()
+            )));
         }
     };
     // Verify the secret is readable; the Deployment will reference it via secretKeyRef.
@@ -69,7 +71,7 @@ pub(super) async fn sync_subgen_jellyfin(
         .service
         .as_ref()
         .unwrap_or(&jf_defaults.service);
-    let jf_port = jf_svc_spec.ports.first().map(|p| p.port).unwrap_or(8096);
+    let jf_port = jf_svc_spec.url_port();
     let jf_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{jf_app_name}.{target_ns}.svc:{jf_port}"));

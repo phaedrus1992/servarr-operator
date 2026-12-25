@@ -161,7 +161,7 @@ fn secret_stop(error: &SecretError) -> Stop {
         ),
         SecretError::EmptyValue { .. } => (
             "AdminCredentialsIncomplete",
-            "the admin credentials Secret has an empty value",
+            "the admin credentials Secret needs a non-empty value",
             RETRY_LATER,
         ),
     };
@@ -199,7 +199,7 @@ mod tests {
 
         let text = format!("{:?}", secret_stop(&error).message);
         assert!(
-            text.contains("admin") && text.contains("password"),
+            text.contains("secret admin") && text.contains("key password"),
             "{text}"
         );
     }
