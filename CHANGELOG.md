@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Read an admin account Secret with one request, so a rotation during a reconcile cannot mix an old user name with a new password (#1027).
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
 - Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
 - Report a Houndarr instance that loses its app, after a rename in Houndarr when another instance has the app name, in the `ExistingRegistrationUnmanaged` condition (#1011).
