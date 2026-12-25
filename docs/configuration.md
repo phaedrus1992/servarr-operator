@@ -1529,9 +1529,10 @@ When `adoptExistingRegistrations` is `false`, or when the identity does not matc
 One case ignores the `false` value: the operator started a registration and did not save the instance ID.
 The operator then adopts that instance when its identity matches, unless Houndarr refused the registration.
 The same condition names an instance that lost its app, which happens when you rename it in Houndarr and the operator cannot tell that it belongs to the app.
-The mapping also holds the URL that the operator last saw on each instance.
-A renamed instance that still has that URL stays mapped, also after the URL of the app changes.
-`HoundarrSyncReady` then says that the instance has an old URL. Set the new URL in the Houndarr UI.
+The mapping also holds the last URL of the app that each instance had.
+A renamed instance that still has that URL stays mapped after the URL of the app changes, unless another instance has the app name.
+`ExistingRegistrationUnmanaged` then says that the instance has an old URL. Set the new URL in the Houndarr UI.
+The same report covers an instance that keeps its name and has the old URL.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 #### Houndarr first-run setup

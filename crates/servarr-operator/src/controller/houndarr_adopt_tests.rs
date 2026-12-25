@@ -364,6 +364,11 @@ async fn adopt_existing_registers_a_new_instance() {
             .any(|r| r.method.as_str() == "POST" && r.url.path() == "/settings/instances"),
         "expected a register POST"
     );
+    let saved = saved_maps(&server).await;
+    let last = saved.last().expect("the registration writes the map");
+    assert!(
+        last.contains("urls") && last.contains(&discovered("sonarr-1", AppType::Sonarr).base_url())
+    );
 }
 
 #[tokio::test]
@@ -852,7 +857,7 @@ fn saved_url(patch: &str) -> String {
     let map: Value = serde_json::from_str(data).expect("map");
     map["urls"]["uid-sonarr-1"]
         .as_str()
-        .unwrap_or_default()
+        .expect("a recorded URL for uid-sonarr-1")
         .to_owned()
 }
 
@@ -861,7 +866,7 @@ const OLD_URL: &str = "http://sonarr-1.media.svc:1234";
 
 /// The result of one sync pass over the mapped instance 42.
 struct Pass {
-    error: Option<String>,
+    report: Vec<String>,
     posted: Vec<String>,
     saved: Vec<String>,
 }
@@ -887,12 +892,11 @@ async fn sync_mapped(name: &str, kind: &str, url: &str, recorded: Option<&str>) 
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    let error = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    let report = adopt_existing(&client, &app(false, None), &houndarr, &apps)
         .await
-        .err()
-        .map(|e| e.as_ref().to_string());
+        .unwrap_or_else(|e| vec![e.as_ref().to_string()]);
     Pass {
-        error,
+        report,
         posted: posted_paths(&server).await,
         saved: saved_maps(&server).await,
     }
@@ -902,8 +906,8 @@ async fn sync_mapped(name: &str, kind: &str, url: &str, recorded: Option<&str>) 
 async fn a_renamed_instance_with_the_recorded_url_is_not_registered_again() {
     let pass = sync_mapped("renamed", "sonarr", OLD_URL, Some(OLD_URL)).await;
 
-    let error = pass.error.expect("the old URL is reported");
-    assert!(error.contains("instance 42 has an old URL"), "{error}");
+    let report = pass.report.join(", ");
+    assert!(report.contains("id 42 has an old URL"), "{report}");
     assert!(pass.posted.is_empty(), "{:?}", pass.posted);
 }
 
@@ -926,17 +930,44 @@ async fn a_corrected_instance_updates_the_recorded_url() {
     for name in ["renamed", "sonarr-1"] {
         let pass = sync_mapped(name, "sonarr", APP_URL, Some(OLD_URL)).await;
 
-        assert_eq!(pass.error, None, "{name}");
+        assert!(pass.report.is_empty(), "{name}: {:?}", pass.report);
         assert_eq!(pass.saved.len(), 1, "{name}: {:?}", pass.saved);
         assert_eq!(saved_url(&pass.saved[0]), APP_URL, "{name}");
     }
 }
 
 #[tokio::test]
-async fn a_mapping_without_a_url_records_the_url_of_the_instance() {
-    let pass = sync_mapped("sonarr-1", "sonarr", OLD_URL, None).await;
+async fn a_url_that_is_not_the_url_of_the_app_is_not_recorded() {
+    let typed = "http://user:secret@elsewhere:8989";
 
-    assert_eq!(saved_url(&pass.saved[0]), OLD_URL);
+    let pass = sync_mapped("sonarr-1", "sonarr", typed, None).await;
+
+    assert!(pass.saved.is_empty(), "{:?}", pass.saved);
+    assert!(pass.report.is_empty(), "{:?}", pass.report);
+}
+
+#[tokio::test]
+async fn an_instance_that_keeps_its_name_and_an_old_url_is_reported() {
+    let pass = sync_mapped("sonarr-1", "sonarr", OLD_URL, Some(OLD_URL)).await;
+
+    let report = pass.report.join(", ");
+    assert!(report.contains("id 42 has an old URL"), "{report}");
+}
+
+#[tokio::test]
+async fn a_failed_url_read_does_not_fail_the_sync() {
+    let server = MockServer::start().await;
+    mapped_to_42_named(&server, "sonarr-1").await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let report = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    assert!(report.is_empty(), "{report:?}");
+    assert!(saved_maps(&server).await.is_empty());
 }
 
 #[tokio::test]

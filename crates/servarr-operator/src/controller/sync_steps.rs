@@ -290,7 +290,7 @@ pub(super) async fn maybe_sync_houndarr(
         Ok(unmanaged) => Condition::ok(
             condition_types::EXISTING_REGISTRATION_UNMANAGED,
             "InstancesUnmanaged",
-            TenantSafeMessage::new(format!("Not managed: {}", unmanaged.join(", "))),
+            TenantSafeMessage::new(format!("Check in Houndarr: {}", unmanaged.join(", "))),
             &now,
         ),
         Err(_) => Condition::unknown(

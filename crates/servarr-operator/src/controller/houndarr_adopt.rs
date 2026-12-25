@@ -25,6 +25,7 @@ use tracing::warn;
 use super::DiscoveredApp;
 use super::cross_app::{HOUNDARR_KINDS, failure_message, record_failure};
 
+mod instance_url;
 mod registration_map;
 use registration_map::{RegistrationMap, read_map, write_map};
 
@@ -141,18 +142,12 @@ impl SyncContext<'_> {
         let named_elsewhere = instances.iter().any(|i| i.name == app.name);
         let live = match instances.iter().find(|i| i.id == instance_id) {
             Some(i) if i.name == app.name => {
-                self.read_instance_url(app, kind, instance_id).await;
+                self.check_named_url(app, kind, instance_id).await;
                 true
             }
             Some(_) if !named_elsewhere => {
                 match self.houndarr.get_instance_form(instance_id).await {
-                    Ok(form) => {
-                        let ours = self.renamed_is_ours(&form, app, kind);
-                        if same_target(&form, app, kind) {
-                            self.store_url(app, kind, app.base_url()).await;
-                        }
-                        ours
-                    }
+                    Ok(form) => self.check_url(&form, app, kind).await,
                     Err(e) => {
                         record_failure(
                             &mut self.failed,
@@ -176,6 +171,7 @@ impl SyncContext<'_> {
             instance_id,
             id_exists,
             named_elsewhere,
+            has_recorded_url = self.map.urls.contains_key(&app.uid),
             "removing a Houndarr mapping: no instance has this ID, name, kind and URL together"
         );
         // The ID can belong to an unrelated instance of a reset Houndarr database. The report
@@ -186,58 +182,6 @@ impl SyncContext<'_> {
         self.map.entries.remove(&app.uid);
         self.map.urls.remove(&app.uid);
         true
-    }
-
-    /// Record the address that the instance has, when the record is absent or is not the
-    /// address of the app. The second case covers a user who corrects the instance.
-    async fn read_instance_url(&mut self, app: &DiscoveredApp, kind: &str, instance_id: i64) {
-        if self.map.urls.get(&app.uid) == Some(&app.base_url()) {
-            return;
-        }
-        // A failed read leaves the record as it is, and the next pass reads again.
-        let form = match self.houndarr.get_instance_form(instance_id).await {
-            Ok(form) => form,
-            Err(e) => {
-                warn!(app = %app.name, instance_id, error = %e.log_summary(),
-                    "cannot read the URL of a Houndarr instance");
-                return;
-            }
-        };
-        let (_, form_kind, url) = form.identity();
-        if form_kind == kind {
-            self.store_url(app, kind, url.to_owned()).await;
-        }
-    }
-
-    /// Record the address of the instance of `app`, and write the map when it changed.
-    async fn store_url(&mut self, app: &DiscoveredApp, kind: &str, url: String) {
-        if self.map.urls.get(&app.uid) == Some(&url) {
-            return;
-        }
-        self.map.urls.insert(app.uid.clone(), url);
-        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
-            self.failed.push(format!("{kind} {}: {e}", app.name));
-        }
-    }
-
-    /// Whether the renamed instance of a mapping belongs to `app`: it points at the app, or it
-    /// still has the address that the operator mapped. The second case is reported, because
-    /// the instance then points at an old address.
-    fn renamed_is_ours(&mut self, form: &InstanceForm, app: &DiscoveredApp, kind: &str) -> bool {
-        if same_target(form, app, kind) {
-            return true;
-        }
-        let (_, form_kind, url) = form.identity();
-        let ours = form_kind == kind && self.map.urls.get(&app.uid).is_some_and(|u| u == url);
-        if ours {
-            self.failed.push(format!(
-                "{kind} {}: Houndarr instance {} has an old URL; set it to {} in Houndarr",
-                app.name,
-                form.instance_id(),
-                app.base_url()
-            ));
-        }
-        ours
     }
 
     /// Report each instance of one kind that lost its app and that Houndarr still lists
