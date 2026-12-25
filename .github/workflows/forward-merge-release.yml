@@ -169,7 +169,17 @@ jobs:
             TARGET_SHA=$(git rev-parse "origin/$TARGET")
             CURRENT_SHA=$(git rev-parse "origin/$CURRENT")
 
-            if [[ "$TARGET_SHA" == "$CURRENT_SHA" ]]; then
+            # A merge of an ancestor is a no-op, and forward-merge would read the
+            # parents of the old tip (#1073).
+            ANCESTOR=0
+            git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA" || ANCESTOR=$?
+            if [[ "$ANCESTOR" -gt 1 ]]; then
+              echo "::error::Cascade halted: cannot compare $CURRENT with $TARGET"
+              echo "::endgroup::"
+              HALTED="compare failure at $TARGET"
+              break
+            fi
+            if [[ "$ANCESTOR" -eq 0 ]]; then
               echo "Target $TARGET already up to date"
               echo "::endgroup::"
               continue
