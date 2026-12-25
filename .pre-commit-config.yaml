@@ -44,7 +44,7 @@ repos:
         entry: scripts/push-chart_test.sh
         language: script
         pass_filenames: false
-        files: ^scripts/push-chart(_test)?\.sh$
+        files: ^(scripts/push-chart(_test)?\.sh|\.github/workflows/(_publish|file-server-image)\.yaml|docs/image-verification\.md)$
         stages: [pre-push]
 
       - id: renovate-config-validator
@@ -145,7 +145,7 @@ repos:
 
       - id: crd-drift
         name: CRD drift check
-        entry: bash -c 'scripts/generate-crds.sh && git diff --exit-code charts/servarr-crds/templates/ || { echo "CRD files are out of date. Run scripts/generate-crds.sh and commit the result."; exit 1; }'
+        entry: bash -c 'scripts/generate-crds.sh && test -z "$(git status --porcelain -- charts/servarr-crds/templates/)" || { echo "CRD files are out of date. Run scripts/generate-crds.sh and commit the result."; exit 1; }'
         language: system
         pass_filenames: false
         files: ^(crates/servarr-crds/|crates/servarr-resources/|charts/servarr-crds/)

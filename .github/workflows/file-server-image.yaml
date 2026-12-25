@@ -105,6 +105,6 @@ jobs:
           set -euo pipefail
           cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
           cosign verify \
-            --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@.*' \
+            --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@refs/heads/(main|release/.+)$' \
             --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
             "${IMAGE_NAME}@${DIGEST}"

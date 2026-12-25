@@ -36,7 +36,7 @@ repository, or issuer is rejected.
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-operator:1.5.0
 ```
@@ -53,7 +53,9 @@ accepts only:
 - the repository `phaedrus1992/servarr-operator`,
 - the workflow file `release.yaml` (the caller) or `_publish.yaml` (the reusable
   workflow that signs), and
-- any git ref.
+- a `v*` release tag, such as `refs/tags/v2.0.0`.
+
+The file server image is signed from `main` or a release branch, so its pattern names those two refs.
 
 A signature from a fork, a different workflow, or a different issuer fails this check.
 To pin one exact release, replace the regexp with the full identity and use
@@ -65,7 +67,7 @@ Tags move. The digest does not. To verify the exact bytes you pulled:
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-operator@sha256:<digest>
 ```
@@ -134,7 +136,7 @@ Verify it with this identity:
 
 ```bash
 cosign verify \
-  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@refs/heads/(main|release/.+)$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
 ```
@@ -146,7 +148,7 @@ Verify a chart with the chart version that you deploy:
 
 ```bash
 cosign verify \
-  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr/servarr-operator:<chart-version>
 ```

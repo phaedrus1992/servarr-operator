@@ -117,4 +117,33 @@ rejects 1 "six-space"
 printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - uses: astral-sh/setup-uv@abc\n        with: {a: 1}\n' >"$tmp/ci.yaml"
 rejects 1 "as a block"
 
+printf 'name: CI\n\njobs:\n  a:\n    steps: # note\n        - run: true\n' >"$tmp/ci.yaml"
+rejects 1 "six-space"
+
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n        - run: false\n' >"$tmp/ci.yaml"
+rejects 1 "six-space"
+
+# A deeper comment before the first step is valid, and a quoted action is still a use.
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n          # note\n      - uses: "astral-sh/setup-uv@abc"\n' >"$tmp/ci.yaml"
+gen
+[[ $(cat "$tmp/fork.yaml") == *"enable-cache: false"* ]] || fail "a quoted action kept its cache"
+
+# A line that only mentions an action is not a use of it.
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: |\n          echo "uses: astral-sh/setup-uv@abc"\n' >"$tmp/ci.yaml"
+gen
+[[ $(cat "$tmp/fork.yaml") != *"enable-cache"* ]] || fail "a mention counted as a use"
+
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n      -\n        run: false\n' >"$tmp/ci.yaml"
+rejects 1 "six-space"
+
+# A spelling that the cache step cannot read is refused.
+for step in '-   uses: astral-sh/setup-uv@abc' '- {uses: astral-sh/setup-uv@abc}' \
+  '- "uses": aquasecurity/trivy-action@abc'; do
+  printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n      %s\n' "$step" >"$tmp/ci.yaml"
+  rejects 1 "write"
+done
+
+printf 'name: CI\n\njobs:\n    a:\n        runs-on: x\n' >"$tmp/ci.yaml"
+rejects 1 "found no job"
+
 echo "gen-fork-ci: all tests passed"

@@ -13,7 +13,7 @@ package="$1"
 registry="$2"
 
 # The identity is the workflow that signs, on the tag path or the reusable path.
-identity='https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*'
+identity='^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
 die() {
   echo "::error::push-chart.sh: $1" >&2
@@ -59,11 +59,14 @@ fi
 reference="${registry#oci://}/$name@$digest"
 
 sign_and_verify() {
-  cosign sign --yes "$reference" &&
-    cosign verify \
-      --certificate-identity-regexp "$identity" \
-      --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-      "$reference" >/dev/null
+  cosign sign --yes "$reference" || return 1
+  cosign verify \
+    --certificate-identity-regexp "$identity" \
+    --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+    "$reference" >/dev/null && return
+  echo "push-chart.sh: $reference is signed, but the signature does not verify against the" \
+    "identity of a v* release tag, from ${GITHUB_REF:-an unknown ref}" >&2
+  return 1
 }
 
 for attempt in 1 2 3; do
@@ -74,4 +77,4 @@ for attempt in 1 2 3; do
   echo "push-chart.sh: signing attempt $attempt of 3 failed for $reference" >&2
   [[ "$attempt" -eq 3 ]] || sleep "${PUSH_CHART_RETRY_DELAY:-15}"
 done
-die "$reference is published but not signed. Run the release job again to sign it."
+die "$reference is published but not signed with a verified signature. Run the release job again from its tag."
