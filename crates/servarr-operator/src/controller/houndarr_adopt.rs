@@ -140,10 +140,13 @@ impl SyncContext<'_> {
     ) -> bool {
         let named_elsewhere = instances.iter().any(|i| i.name == app.name);
         let live = match instances.iter().find(|i| i.id == instance_id) {
-            Some(i) if i.name == app.name => true,
+            Some(i) if i.name == app.name => {
+                self.record_missing_url(app, kind).await;
+                true
+            }
             Some(_) if !named_elsewhere => {
                 match self.houndarr.get_instance_form(instance_id).await {
-                    Ok(form) => same_target(&form, app, kind),
+                    Ok(form) => self.renamed_is_ours(&form, app, kind),
                     Err(e) => {
                         record_failure(
                             &mut self.failed,
@@ -175,7 +178,40 @@ impl SyncContext<'_> {
             self.map.orphaned.insert(instance_id, kind.to_owned());
         }
         self.map.entries.remove(&app.uid);
+        self.map.urls.remove(&app.uid);
         true
+    }
+
+    /// Record the address of a mapping that an earlier release wrote without one. An address
+    /// that is wrong only loses the proof of `renamed_is_ours`.
+    async fn record_missing_url(&mut self, app: &DiscoveredApp, kind: &str) {
+        if self.map.urls.contains_key(&app.uid) {
+            return;
+        }
+        self.map.urls.insert(app.uid.clone(), app.base_url());
+        if let Err(e) = write_map(self.kube, self.app, &self.map).await {
+            self.failed.push(format!("{kind} {}: {e}", app.name));
+        }
+    }
+
+    /// Whether the renamed instance of a mapping belongs to `app`: it points at the app, or it
+    /// still has the address that the operator mapped. The second case is reported, because
+    /// the instance then points at an old address.
+    fn renamed_is_ours(&mut self, form: &InstanceForm, app: &DiscoveredApp, kind: &str) -> bool {
+        if same_target(form, app, kind) {
+            return true;
+        }
+        let (_, form_kind, url) = form.identity();
+        let ours = form_kind == kind && self.map.urls.get(&app.uid).is_some_and(|u| u == url);
+        if ours {
+            self.failed.push(format!(
+                "{kind} {}: Houndarr instance {} has an old URL; set it to {} in Houndarr",
+                app.name,
+                form.instance_id(),
+                app.base_url()
+            ));
+        }
+        ours
     }
 
     /// Report each instance of one kind that lost its app and that Houndarr still lists
@@ -236,7 +272,7 @@ impl SyncContext<'_> {
             self.unmanaged.push(app.name.clone());
             return;
         }
-        if let Err(e) = self.record(app.uid.clone(), instance.id).await {
+        if let Err(e) = self.record(app, instance.id).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
             return;
         }
@@ -283,7 +319,7 @@ impl SyncContext<'_> {
                 return;
             }
         };
-        if let Err(e) = self.record(app.uid.clone(), instance_id).await {
+        if let Err(e) = self.record(app, instance_id).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
     }
@@ -322,11 +358,12 @@ impl SyncContext<'_> {
         }
     }
 
-    /// Record one UID to instance ID in the mapping and write it out (#924).
-    async fn record(&mut self, uid: String, instance_id: i64) -> Result<(), String> {
-        self.map.pending.remove(&uid);
-        self.map.refused.remove(&uid);
-        self.map.entries.insert(uid, instance_id);
+    /// Record the instance of one app in the mapping and write it out (#924).
+    async fn record(&mut self, app: &DiscoveredApp, instance_id: i64) -> Result<(), String> {
+        self.map.pending.remove(&app.uid);
+        self.map.refused.remove(&app.uid);
+        self.map.entries.insert(app.uid.clone(), instance_id);
+        self.map.urls.insert(app.uid.clone(), app.base_url());
         write_map(self.kube, self.app, &self.map).await
     }
 

@@ -25,6 +25,10 @@ pub(super) struct RegistrationMap {
     /// The Kubernetes UID of each source app, mapped to its Houndarr ID.
     #[serde(default)]
     pub(super) entries: BTreeMap<String, i64>,
+    /// The address that the instance of each UID had when the operator mapped it. It proves
+    /// that a renamed instance with an old address is the one of the app (#1044).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) urls: BTreeMap<String, String>,
     /// The UIDs that the operator started to register and did not yet map.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) pending: BTreeSet<String>,

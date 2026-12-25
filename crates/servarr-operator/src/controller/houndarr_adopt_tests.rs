@@ -438,6 +438,7 @@ async fn adopt_existing_reports_an_unmanaged_instance_when_adopt_is_off() {
 #[tokio::test]
 async fn adopt_existing_updates_the_modes_of_a_mapped_instance() {
     let server = MockServer::start().await;
+    mount_configmap_patch_ok(&server).await;
     // The mapping already points at instance 42.
     mount_configmap_list(
         &server,
@@ -839,6 +840,60 @@ async fn adopt_existing_keeps_the_id_of_a_renamed_instance() {
     assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
 }
 
+/// Run a sync where instance 42 is renamed and keeps `url`, and the map records `recorded`.
+/// Returns the error of the sync and the paths that it posted to.
+async fn renamed_with_url(url: &str, recorded: &str) -> (Option<String>, Vec<String>) {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({
+            "entries": { "uid-sonarr-1": 42 },
+            "urls": { "uid-sonarr-1": recorded },
+        })),
+    )
+    .await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": "renamed", "type": "sonarr" }]),
+    )
+    .await;
+    let html = form_html("renamed", "sonarr", url, 42, false, false, false);
+    mount_edit_form(&server, 42, html).await;
+    mount_register_ok(&server).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let error = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .err()
+        .map(|e| e.as_ref().to_string());
+    (error, posted_paths(&server).await)
+}
+
+#[tokio::test]
+async fn a_renamed_instance_with_the_recorded_url_is_not_registered_again() {
+    let old = "http://sonarr-1.media.svc:1234";
+
+    let (error, posted) = renamed_with_url(old, old).await;
+
+    let error = error.expect("the old URL is reported");
+    assert!(error.contains("instance 42 has an old URL"), "{error}");
+    assert!(posted.is_empty(), "{posted:?}");
+}
+
+#[tokio::test]
+async fn a_renamed_instance_with_an_unknown_url_is_left_alone() {
+    let (_, posted) = renamed_with_url(
+        "http://other.media.svc:8989",
+        "http://sonarr-1.media.svc:1234",
+    )
+    .await;
+
+    assert_eq!(posted, ["/settings/instances"]);
+}
+
 #[tokio::test]
 async fn adopt_existing_keeps_the_mapping_when_the_edit_form_read_fails() {
     let server = MockServer::start().await;
@@ -863,6 +918,7 @@ async fn adopt_existing_keeps_the_mapping_when_the_edit_form_read_fails() {
 #[tokio::test]
 async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
     let server = MockServer::start().await;
+    mount_configmap_patch_ok(&server).await;
     mount_configmap_list(
         &server,
         configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
@@ -880,8 +936,13 @@ async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
         .expect("sync ok");
 
     assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
-    let requests = server.received_requests().await.expect("requests");
-    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
+    // The one write records the URL of the mapping, and keeps the instance.
+    let saved = saved_maps(&server).await;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(
+        saved[0].contains("urls") && saved[0].contains(": 42"),
+        "{saved:?}"
+    );
 }
 
 #[tokio::test]
