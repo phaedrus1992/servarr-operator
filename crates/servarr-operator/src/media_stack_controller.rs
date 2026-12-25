@@ -2,6 +2,7 @@ use chrono;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use crate::webhook::check_size;
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
@@ -86,6 +87,28 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
     Ok(())
 }
 
+/// Set the `Valid` condition to false, and look again later.
+async fn report_invalid(
+    stack: &MediaStack,
+    client: &Client,
+    reason: &str,
+    message: String,
+) -> Result<Action, Error> {
+    let ns = stack.namespace().unwrap_or_else(|| "default".into());
+    warn!(name = %stack.name_any(), reason, error = %message, "invalid MediaStack");
+    let mut status = MediaStackStatus::default();
+    status.set_condition(Condition::fail(
+        "Valid",
+        reason,
+        TenantSafeMessage::new(message),
+        &chrono_now(),
+    ));
+    status.observed_generation = stack.metadata.generation.unwrap_or(0);
+    patch_status(client, &ns, &stack.name_any(), &status).await?;
+    increment_stack_reconcile_total("error");
+    Ok(Action::requeue(Duration::from_secs(60)))
+}
+
 pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Action, Error> {
     let client = &ctx.client;
     let name = stack.name_any();
@@ -96,6 +119,16 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     let start_time = std::time::Instant::now();
 
     let defaults = stack.spec.defaults.as_ref();
+
+    // The MediaStack webhook fails open, and no child app holds this size.
+    if let Some(nfs) = stack.spec.nfs.as_ref().filter(|n| n.deploy_in_cluster()) {
+        let mut problems = Vec::new();
+        check_size("nfs.storageSize", &nfs.storage_size, &mut problems);
+        if !problems.is_empty() {
+            let message = problems.join("; ");
+            return report_invalid(&stack, client, "InvalidNfsStorageSize", message).await;
+        }
+    }
 
     // Reconcile in-cluster NFS server StatefulSet and Service.
     // Returns the pod IP if the server is running (used below to bypass cluster DNS).
@@ -128,19 +161,7 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
                 }
             }
             Err(msg) => {
-                warn!(%name, error = %msg, "split4k validation failed");
-                let now = chrono_now();
-                let mut status = MediaStackStatus::default();
-                status.set_condition(Condition::fail(
-                    "Valid",
-                    "InvalidSplit4k",
-                    TenantSafeMessage::new(msg),
-                    &now,
-                ));
-                status.observed_generation = stack.metadata.generation.unwrap_or(0);
-                patch_status(client, &ns, &name, &status).await?;
-                increment_stack_reconcile_total("error");
-                return Ok(Action::requeue(Duration::from_secs(60)));
+                return report_invalid(&stack, client, "InvalidSplit4k", msg).await;
             }
         }
     }
@@ -150,19 +171,8 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         let mut seen = HashSet::new();
         for (child_name, _, _, _) in &expanded {
             if !seen.insert(child_name.clone()) {
-                warn!(%name, child = %child_name, "duplicate app+instance in MediaStack");
-                let now = chrono_now();
-                let mut status = MediaStackStatus::default();
-                status.set_condition(Condition::fail(
-                    "Valid",
-                    "DuplicateApp",
-                    TenantSafeMessage::new(format!("Duplicate app+instance: {child_name}")),
-                    &now,
-                ));
-                status.observed_generation = stack.metadata.generation.unwrap_or(0);
-                patch_status(client, &ns, &name, &status).await?;
-                increment_stack_reconcile_total("error");
-                return Ok(Action::requeue(Duration::from_secs(60)));
+                let message = format!("Duplicate app+instance: {child_name}");
+                return report_invalid(&stack, client, "DuplicateApp", message).await;
             }
         }
     }
@@ -675,8 +685,6 @@ fn is_not_found(e: &kube::Error) -> bool {
     servarr_api::k8s::is_kube_not_found(e)
 }
 
-/// Detaches the ownerReference from each named PVC, returning the most severe failure
-/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 /// Whether `pvc`'s ownerReferences include `child_uid`. Used by the #719 fallback lookup to
 /// scope a namespace-wide PVC list down to only what this specific child actually owns --
 /// stricter than a label match, which a third-party PVC (e.g. from Helm) could satisfy without
@@ -691,20 +699,62 @@ fn pvc_owned_by(pvc: &PersistentVolumeClaim, child_uid: Option<&str>) -> bool {
         .is_some_and(|refs| refs.iter().any(|r| r.uid == uid))
 }
 
+fn is_invalid(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(response) if response.code == 422)
+}
+
+async fn still_owned(
+    pvc_api: &Api<PersistentVolumeClaim>,
+    pvc_name: &str,
+    uid: &str,
+) -> Result<bool, kube::Error> {
+    let pvc = pvc_api.get_opt(pvc_name).await?;
+    Ok(pvc.is_some_and(|pvc| pvc_owned_by(&pvc, Some(uid))))
+}
+
+/// Detaches the ownerReference from each named PVC, returning the most severe failure
+/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 async fn detach_pvc_owner_refs<'a>(
     pvc_api: &Api<PersistentVolumeClaim>,
     name: &str,
     child_name: &str,
+    child_uid: Option<&str>,
     pvc_names: impl Iterator<Item = &'a str>,
 ) -> Option<DetachFailureCause> {
+    // With no UID the detach matches no owner, and the child delete then takes its PVCs.
+    let Some(uid) = child_uid else {
+        warn!(%name, child = %child_name, "cannot detach PVCs: the child has no UID");
+        return Some(DetachFailureCause::Transient);
+    };
     let mut detach_failure: Option<DetachFailureCause> = None;
     for pvc_name in pvc_names {
-        let detach = serde_json::json!({ "metadata": { "ownerReferences": null } });
-        match pvc_api
-            .patch(pvc_name, &PatchParams::default(), &Patch::Merge(detach))
-            .await
-        {
-            Ok(_) => {}
+        // `ownerReferences` merges by UID, so the other owners of the PVC stay.
+        let detach = serde_json::json!({ "metadata": { "ownerReferences": [
+            { "$patch": "delete", "uid": uid }
+        ] } });
+        let patched = pvc_api
+            .patch(pvc_name, &PatchParams::default(), &Patch::Strategic(detach))
+            .await;
+        let error = match patched {
+            Ok(_) => continue,
+            // The API server answers 422 when the PVC has no owner reference to delete.
+            Err(e) if is_invalid(&e) => match still_owned(pvc_api, pvc_name, uid).await {
+                Ok(false) => {
+                    debug!(
+                        %name, child = %child_name, pvc = %pvc_name,
+                        "PVC is gone or has no such owner"
+                    );
+                    continue;
+                }
+                Ok(true) => e,
+                Err(read_error) => {
+                    warn!(
+                        %name, pvc = %pvc_name, error = %kube_err_summary(&e),
+                        "cannot read the PVC after a refused detach"
+                    );
+                    read_error
+                }
+            },
             Err(e) if is_not_found(&e) => {
                 // #670: a 404 here is ambiguous by construction -- it could mean the PVC was
                 // already detached (a prior reconcile's patch already succeeded, or the PVC was
@@ -718,17 +768,17 @@ async fn detach_pvc_owner_refs<'a>(
                     "PVC ownerReference detach returned 404 -- already detached/deleted, or the \
                      computed PVC name never matched a real PVC"
                 );
+                continue;
             }
-            Err(e) => {
-                let cause = DetachFailureCause::from_kube_error(&e);
-                detach_failure = Some(detach_failure.map_or(cause, |prev| prev.most_severe(cause)));
-                warn!(
-                    %name, child = %child_name, pvc = %pvc_name,
-                    error = %kube_err_summary(&e), cause = cause.as_str(),
-                    "failed to detach PVC ownership before orphan cleanup"
-                );
-            }
-        }
+            Err(e) => e,
+        };
+        let cause = DetachFailureCause::from_kube_error(&error);
+        detach_failure = Some(detach_failure.map_or(cause, |prev| prev.most_severe(cause)));
+        warn!(
+            %name, child = %child_name, pvc = %pvc_name,
+            error = %kube_err_summary(&error), cause = cause.as_str(),
+            "failed to detach PVC ownership before orphan cleanup"
+        );
     }
     detach_failure
 }
@@ -867,7 +917,14 @@ async fn cleanup_orphaned_children(
                 // refused config claim still detaches its ownerReference instead of being
                 // garbage-collected with the child (#820).
                 let pvc_names: Vec<&str> = plan.claim_names.iter().map(String::as_str).collect();
-                detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter()).await
+                detach_pvc_owner_refs(
+                    pvc_api,
+                    name,
+                    &child_name,
+                    child.metadata.uid.as_deref(),
+                    pvc_names.into_iter(),
+                )
+                .await
             }
             Err(e) => {
                 // Not a `kube::Error` -- `pvc::build_all` has two independent causes (see its
@@ -900,8 +957,14 @@ async fn cleanup_orphaned_children(
                             .filter(|pvc| pvc_owned_by(pvc, child_uid))
                             .filter_map(|pvc| pvc.metadata.name.as_deref())
                             .collect();
-                        detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter())
-                            .await
+                        detach_pvc_owner_refs(
+                            pvc_api,
+                            name,
+                            &child_name,
+                            child_uid,
+                            pvc_names.into_iter(),
+                        )
+                        .await
                     }
                     Err(list_err) => {
                         warn!(
@@ -1864,3 +1927,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "media_stack_detach_tests.rs"]
+mod detach_tests;

@@ -1,4 +1,6 @@
-use servarr_crds::{AppDefaults, AppType, ServarrAppSpec};
+use servarr_crds::{AppDefaults, AppType, PersistenceSpec, ServarrAppSpec, check_directory};
+
+use super::quantity::{Amount, parse_quantity};
 
 /// Unwraps a `try_for_app` result for a validator, rejecting the CR instead of silently
 /// admitting it if the lookup ever fails (#716). Takes the already-computed `Result` (rather
@@ -71,6 +73,48 @@ pub(super) fn validate_removed_default_volumes(spec: &ServarrAppSpec, errors: &m
             ));
         }
     }
+}
+
+/// The path of an NFS export is absolute. The root `/` is a valid export.
+pub(super) fn validate_nfs_paths(persistence: Option<&PersistenceSpec>, errors: &mut Vec<String>) {
+    for mount in persistence.iter().flat_map(|p| &p.nfs_mounts) {
+        if mount.path == "/" {
+            continue;
+        }
+        if let Err(reason) = check_directory(&mount.path) {
+            errors.push(format!(
+                "persistence.nfsMounts '{}': path '{}': {reason}",
+                mount.name, mount.path
+            ));
+        }
+    }
+}
+
+/// Each claim size is a Kubernetes quantity.
+pub(super) fn validate_volume_sizes(
+    persistence: Option<&PersistenceSpec>,
+    errors: &mut Vec<String>,
+) {
+    for volume in persistence.iter().flat_map(|p| &p.volumes) {
+        check_size(
+            &format!("persistence.volumes '{}': size", volume.name),
+            &volume.size,
+            errors,
+        );
+    }
+}
+
+/// A claim size is a quantity above zero. An omitted size gets a serde default, so an empty
+/// string is a value that the user wrote.
+pub(crate) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
+    let reason = match parse_quantity(size) {
+        Err(reason) => reason,
+        Ok(amount) if amount == Amount::default() => "is not above zero",
+        Ok(_) => return,
+    };
+    errors.push(format!(
+        "{label} ({size}) {reason}; use a value such as \"10Gi\""
+    ));
 }
 
 #[cfg(test)]

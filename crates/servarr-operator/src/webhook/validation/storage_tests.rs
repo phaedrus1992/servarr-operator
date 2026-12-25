@@ -1,3 +1,4 @@
+use servarr_crds::PersistenceSpec;
 use servarr_crds::*;
 
 use super::super::testhelpers::minimal_spec;
@@ -209,4 +210,84 @@ fn removed_default_volumes_empty_ok() {
     let mut errors = Vec::new();
     validate_removed_default_volumes(&spec, &mut errors);
     assert!(errors.is_empty());
+}
+
+#[test]
+fn a_claim_size_that_is_no_quantity_is_refused() {
+    let persistence: PersistenceSpec = serde_json::from_value(serde_json::json!({
+        "volumes": [
+            { "name": "config", "mountPath": "/config", "size": "ten" },
+            { "name": "data", "mountPath": "/data", "size": "10Gi" },
+            { "name": "unset", "mountPath": "/unset" }
+        ]
+    }))
+    .expect("persistence");
+    let mut errors = Vec::new();
+
+    validate_volume_sizes(Some(&persistence), &mut errors);
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("'config'"), "{errors:?}");
+}
+
+#[test]
+fn an_nfs_path_with_an_empty_or_dot_part_is_refused() {
+    for (path, refused) in [
+        ("/", false),
+        ("/volume1/tv/", false),
+        ("/volume1//tv", true),
+        ("/volume1/../tv", true),
+        ("/volume1/./tv", true),
+    ] {
+        let persistence: PersistenceSpec = serde_json::from_value(serde_json::json!({
+            "nfsMounts": [{ "name": "tv", "server": "nas", "path": path, "mountPath": "/tv" }]
+        }))
+        .expect("persistence");
+        let mut errors = Vec::new();
+
+        validate_nfs_paths(Some(&persistence), &mut errors);
+
+        assert_eq!(!errors.is_empty(), refused, "{path}: {errors:?}");
+    }
+}
+
+#[test]
+fn a_claim_size_that_is_empty_or_not_above_zero_is_refused() {
+    for size in ["", "0", "0Gi", "-1Gi"] {
+        let mut errors = Vec::new();
+        check_size("size", size, &mut errors);
+        assert_eq!(errors.len(), 1, "{size:?}");
+    }
+}
+
+#[test]
+fn an_nfs_path_that_is_relative_is_refused() {
+    for path in ["", "tv", "volume1/tv"] {
+        let persistence = PersistenceSpec {
+            nfs_mounts: vec![NfsMount {
+                name: "tv".into(),
+                path: path.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut errors = Vec::new();
+        validate_nfs_paths(Some(&persistence), &mut errors);
+        assert!(
+            errors[0].contains("must be absolute"),
+            "{path:?}: {errors:?}"
+        );
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_claim_size_passes_only_above_zero(
+        amount in 0_u32..1000,
+        suffix in proptest::sample::select(vec!["", "m", "k", "Mi", "Gi", "Ti"]),
+    ) {
+        let mut errors = Vec::new();
+        check_size("size", &format!("{amount}{suffix}"), &mut errors);
+        proptest::prop_assert_eq!(errors.is_empty(), amount > 0, "{:?}", errors);
+    }
 }

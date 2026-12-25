@@ -4,7 +4,7 @@
 //! orders `1024` and `1Ki` wrongly.
 
 /// An exact amount in billionths of one unit, which is the smallest step Kubernetes holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Amount(u128);
 
 /// The API server holds an amount in a signed 64-bit integer.

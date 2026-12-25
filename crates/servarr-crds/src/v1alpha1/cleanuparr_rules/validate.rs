@@ -6,6 +6,7 @@
 //! other text are rejected with HTTP 400. The webhook check below matches that
 //! shape so a bad value fails at admission, not on every reconcile.
 
+use crate::v1alpha1::cleanuparr_config::check_directory;
 use std::collections::BTreeSet;
 
 use super::{
@@ -169,14 +170,13 @@ impl CleanuparrDownloadCleaner {
                 ));
             }
             for dir in &unlinked.ignored_root_dirs {
-                if !dir.starts_with('/')
-                    || dir.split('/').any(|p| matches!(p, "." | ".."))
-                    || dir.len() > 4096
-                    || has_control(dir)
-                {
-                    errors.push(format!(
-                        "{at}.ignoredRootDirs '{dir}': the path must be absolute and hold no '.' or '..'"
-                    ));
+                let reason = if dir.len() > 4096 || has_control(dir) {
+                    Some("the path is too long or holds a control character")
+                } else {
+                    check_directory(dir).err()
+                };
+                if let Some(reason) = reason {
+                    errors.push(format!("{at}.ignoredRootDirs '{dir}': {reason}"));
                 }
             }
         }

@@ -70,3 +70,16 @@ async fn invalid_spec_is_denied_with_message() {
     let message = body["response"]["status"]["message"].as_str().unwrap();
     assert!(message.contains("missing spec"), "got: {message}");
 }
+
+#[tokio::test]
+async fn a_media_stack_goes_to_the_stack_check() {
+    let object = json!({
+        "kind": "MediaStack",
+        "spec": { "nfs": { "storageSize": "lots" }, "apps": [] }
+    });
+    let (_, body) = call_handler(review_with(Some(request_with(object, "UPDATE")))).await;
+    let message = body["response"]["status"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("nfs.storageSize"), "{body}");
+}

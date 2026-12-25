@@ -4,8 +4,11 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{ServarrApp, ServarrAppSpec};
 use tracing::{debug, warn};
 
+pub(crate) use storage::check_size;
+
 use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
+use servarr_crds::MediaStackSpec;
 use settings::{
     validate_admin_credentials, validate_admin_secret_not_derived, validate_app_config_match,
     validate_backup_retention, validate_backup_schedule, validate_cleanuparr_config,
@@ -13,7 +16,10 @@ use settings::{
     validate_indexer_definition_names, validate_seerr_migration, validate_transmission_settings,
 };
 use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
-use storage::{validate_persistence_collisions, validate_removed_default_volumes};
+use storage::{
+    validate_nfs_paths, validate_persistence_collisions, validate_removed_default_volumes,
+    validate_volume_sizes,
+};
 
 mod file_server;
 mod quantity;
@@ -21,6 +27,57 @@ mod resources;
 mod settings;
 mod ssh;
 mod storage;
+
+/// Check the quantities and storage paths of a `MediaStack` through the apps that it makes
+/// (#1084).
+pub(super) fn validate_media_stack(
+    object: &serde_json::Value,
+    old_object: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    if is_unchanged_spec(object, old_object) {
+        return Ok(());
+    }
+    let spec = object
+        .get("spec")
+        .ok_or_else(|| "missing spec field".to_string())?;
+    let stack: MediaStackSpec =
+        serde_json::from_value(spec.clone()).map_err(|e| format!("invalid spec: {e}"))?;
+
+    let mut errors = Vec::new();
+    if let Some(nfs) = stack.nfs.as_ref().filter(|nfs| nfs.deploy_in_cluster()) {
+        check_size("nfs.storageSize", &nfs.storage_size, &mut errors);
+    }
+    let name = object["metadata"]["name"].as_str().unwrap_or_default();
+    let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
+    // The reconciler expands the enabled apps only.
+    for app in stack.apps.iter().filter(|app| app.enabled) {
+        let children = app
+            .expand(name, namespace, stack.defaults.as_ref(), stack.nfs.as_ref())
+            .map_err(|e| format!("invalid spec: {e}"))?;
+        for (name, child) in children {
+            let mut found = Vec::new();
+            validate_resource_bounds(&child, &mut found);
+            validate_volume_sizes(child.persistence.as_ref(), &mut found);
+            validate_nfs_paths(child.persistence.as_ref(), &mut found);
+            validate_persistence_collisions(&child, &mut found);
+            validate_removed_default_volumes(&child, &mut found);
+            errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// A write of metadata only, such as a finalizer, must pass for a stored spec that a newer
+/// rule refuses. A create has no old object.
+fn is_unchanged_spec(object: &serde_json::Value, old_object: Option<&serde_json::Value>) -> bool {
+    old_object
+        .and_then(|old| old.get("spec"))
+        .is_some_and(|old| Some(old) == object.get("spec"))
+}
 
 /// Validate a ServarrApp spec. Returns `Ok(())` on success or `Err(message)`.
 pub(super) async fn validate_spec(
@@ -30,17 +87,8 @@ pub(super) async fn validate_spec(
     namespace: &str,
     client: &Client,
 ) -> Result<(), String> {
-    // A rule that a stored object breaks must not block the removal of its finalizer.
-    // Only an unchanged spec passes, so a delete cannot smuggle in a refused one.
-    if object
-        .pointer("/metadata/deletionTimestamp")
-        .is_some_and(serde_json::Value::is_string)
-        && old_object.is_some_and(|old| old.get("spec") == object.get("spec"))
-    {
-        debug!(
-            operation,
-            namespace, "object is being deleted; spec is unchanged"
-        );
+    if is_unchanged_spec(object, old_object) {
+        debug!(operation, namespace, "the spec is unchanged");
         return Ok(());
     }
 
@@ -79,6 +127,9 @@ pub(super) async fn validate_spec(
     // names/paths, same-list duplicate names, and non-canonical '..' mountPaths) — the same
     // checks AppDefaults::resolve_persistence runs at reconcile time (#486)
     validate_persistence_collisions(&parsed, &mut errors);
+
+    validate_nfs_paths(parsed.persistence.as_ref(), &mut errors);
+    validate_volume_sizes(parsed.persistence.as_ref(), &mut errors);
 
     // Rule 5b: removedDefaultVolumes must name an actual default volume
     validate_removed_default_volumes(&parsed, &mut errors);

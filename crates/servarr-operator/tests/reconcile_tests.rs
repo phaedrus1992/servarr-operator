@@ -2530,10 +2530,10 @@ async fn test_media_stack_reconcile_orphan_cleanup_runs_before_apply() {
     let strip_body: serde_json::Value = requests[strip_pvc_owner_idx]
         .body_json()
         .expect("PVC patch body should be valid JSON");
-    assert!(
-        strip_body["metadata"]["ownerReferences"].is_null(),
-        "PVC patch must null out ownerReferences to detach it from the deleted child, got: \
-         {strip_body}"
+    assert_eq!(
+        strip_body["metadata"]["ownerReferences"],
+        serde_json::json!([{ "$patch": "delete", "uid": "sa-uid-orphan" }]),
+        "the patch must remove the reference of the deleted child only, got: {strip_body}"
     );
 
     let delete_body: serde_json::Value = requests[delete_orphan_idx]
@@ -4531,4 +4531,32 @@ async fn a_refused_admin_secret_publishes_the_skipped_rollout() {
             .any(|r| String::from_utf8_lossy(&r.body).contains("CredentialsRolloutSkipped")),
         "the skipped rollout must be published"
     );
+}
+
+#[tokio::test]
+async fn test_media_stack_reports_a_bad_nfs_storage_size() {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut stack = make_media_stack("my-stack", "test");
+    stack.spec.nfs =
+        Some(serde_json::from_value(json!({ "storageSize": "0" })).expect("a valid NFS spec"));
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/mediastacks/my-stack/status",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(mediastack_response("my-stack", "test")),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let result = servarr_operator::media_stack_controller::reconcile(Arc::new(stack), ctx).await;
+
+    assert_eq!(result.ok(), Some(Action::requeue(Duration::from_secs(60))));
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    let [status] = requests.as_slice() else {
+        panic!("only the status is written, got {}", requests.len());
+    };
+    let body = String::from_utf8_lossy(&status.body);
+    assert!(body.contains("InvalidNfsStorageSize"), "{body}");
 }
