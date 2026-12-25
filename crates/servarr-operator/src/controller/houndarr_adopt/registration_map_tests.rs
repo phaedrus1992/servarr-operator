@@ -15,11 +15,12 @@ proptest! {
     #[test]
     fn a_map_reads_back_as_it_was_written(
         entries in proptest::collection::btree_map("\\PC{0,12}", any::<i64>(), 0..6),
+        urls in proptest::collection::btree_map("\\PC{0,12}", "\\PC{0,20}", 0..4),
         pending in proptest::collection::btree_set("\\PC{0,12}", 0..4),
         refused in proptest::collection::btree_set("\\PC{0,12}", 0..4),
         orphaned in proptest::collection::btree_map(any::<i64>(), "[a-z]{0,8}", 0..4),
     ) {
-        let map = RegistrationMap { entries, pending, refused, orphaned };
+        let map = RegistrationMap { entries, urls, pending, refused, orphaned };
 
         prop_assert_eq!(roundtrip(&map), map);
     }

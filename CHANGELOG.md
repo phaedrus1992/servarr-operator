@@ -129,6 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Refuse, at admission, a new `mountPath` with an empty segment, such as `/config//x`. A stored object keeps a path that it already holds (#1131).
 - Refuse an empty or relative media path in `spec.nfs` of a `MediaStack`. A stored stack with such a path, or with a bad `storageSize`, is not reconciled until you fix it (#1132).
 - Keep the phase and the app statuses of a `MediaStack` that the operator refuses, and say that the stack is not reconciled (#1132).
+- Keep the mapping of a renamed Houndarr instance that still has the old URL of its app, and report the old URL in `ExistingRegistrationUnmanaged` instead of registering a duplicate. An instance that loses its app after a rename is now reported also when no instance takes the app name (#1044, #1085).
 - Keep the skipped apps and the earlier failures in a failed Maintainerr or Subgen sync. A deleted app is now removed from each Prowlarr or Seerr that syncs its namespace, also one of another namespace. An instance with `autoRemove: false` keeps the entry, and a `CleanupSkipped` Event says when no instance matches (#1130, #1135).
 - Say why a Cleanuparr or Prowlarr call failed, or why the operator did not send a Maintainerr call. The status said "operation rejected by API" (#1133).
 - Skip the download-loop check of an app with no `metadata.uid`, and say so. Such apps shared one state (#1032).
