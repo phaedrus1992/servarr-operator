@@ -502,6 +502,7 @@ mod api_key_need_tests;
 #[cfg(test)]
 mod tests {
     mod plex_token;
+    mod primary_apps;
 
     use super::cleanup::{
         SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
