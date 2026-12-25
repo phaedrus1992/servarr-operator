@@ -101,6 +101,37 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     Ok(Action::await_change())
 }
 
+/// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
+pub(super) async fn prowlarr_sync_exists(client: &Client, namespace: &str) -> bool {
+    use kube::api::ListParams;
+    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
+    match api.list(&ListParams::default()).await {
+        Ok(list) => list.iter().any(|a| {
+            a.spec.app == AppType::Prowlarr
+                && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
+        }),
+        Err(e) => {
+            warn!(error = %kube_err_summary(&e), %namespace, "failed to list ServarrApps for prowlarr-sync check, assuming no sync exists");
+            false
+        }
+    }
+}
+
+/// Check if any Seerr instance with seerr_sync.enabled exists in the namespace.
+pub(super) async fn seerr_sync_exists(client: &Client, namespace: &str) -> bool {
+    use kube::api::ListParams;
+    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
+    match api.list(&ListParams::default()).await {
+        Ok(list) => list.iter().any(|a| {
+            a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
+        }),
+        Err(e) => {
+            warn!(error = %kube_err_summary(&e), %namespace, "failed to list ServarrApps for seerr-sync check, assuming no sync exists");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

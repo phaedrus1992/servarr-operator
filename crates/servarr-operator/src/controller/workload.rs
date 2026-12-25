@@ -115,3 +115,75 @@ async fn correct_drift(
     increment_drift_corrections(pass.app.spec.app.as_str(), &pass.ns, "Deployment");
     patch(pass, api, deployment).await
 }
+
+/// Return true if `v` is a Kubernetes zero/default value that the API server
+/// omits when serialising resources (false, 0, "", null).  A field absent from
+/// `actual` but present as a zero value in `desired` is not real drift.
+pub(super) fn is_zero_value(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(false) | serde_json::Value::Null => true,
+        serde_json::Value::Number(n) => n.as_i64() == Some(0) || n.as_f64() == Some(0.0),
+        serde_json::Value::String(s) => s.is_empty(),
+        _ => false,
+    }
+}
+
+/// Return paths where `desired` differs from `actual` for debugging drift.
+pub(super) fn json_diff_paths(
+    desired: &serde_json::Value,
+    actual: &serde_json::Value,
+    path: String,
+) -> Vec<String> {
+    use serde_json::Value;
+    match (desired, actual) {
+        (Value::Object(d), Value::Object(a)) => d
+            .iter()
+            .flat_map(|(k, dv)| {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                match a.get(k) {
+                    Some(av) => json_diff_paths(dv, av, p),
+                    // Kubernetes omits zero-value fields; treat as non-diff.
+                    None if is_zero_value(dv) => vec![],
+                    None => vec![format!("{p}: missing in actual")],
+                }
+            })
+            .collect(),
+        (Value::Array(d), Value::Array(a)) if d.len() == a.len() => d
+            .iter()
+            .zip(a.iter())
+            .enumerate()
+            .flat_map(|(i, (dv, av))| json_diff_paths(dv, av, format!("{path}[{i}]")))
+            .collect(),
+        (Value::Array(d), Value::Array(a)) => {
+            vec![format!("{path}: array length {0} vs {1}", d.len(), a.len())]
+        }
+        _ if desired == actual => vec![],
+        _ => vec![format!("{path}: {desired} vs {actual}")],
+    }
+}
+
+/// Check that every field in `desired` exists with the same value in `actual`.
+/// Extra fields in `actual` (e.g. Kubernetes defaults) are ignored.
+/// Fields absent from `actual` but present as zero values in `desired` are
+/// not considered drift — Kubernetes omits zero-value fields on read.
+pub(super) fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (desired, actual) {
+        (Value::Object(d), Value::Object(a)) => d.iter().all(|(k, dv)| match a.get(k) {
+            Some(av) => json_is_subset(dv, av),
+            None => is_zero_value(dv),
+        }),
+        (Value::Array(d), Value::Array(a)) => {
+            d.len() == a.len()
+                && d.iter()
+                    .zip(a.iter())
+                    .all(|(dv, av)| json_is_subset(dv, av))
+        }
+        // Leaf values: exact match
+        _ => desired == actual,
+    }
+}
