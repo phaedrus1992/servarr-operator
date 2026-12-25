@@ -134,12 +134,7 @@ impl HoundarrClient {
             });
         }
         if !status.is_redirection() {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
+            return Err(response_error(resp).await);
         }
 
         let set_cookie: Vec<&str> = resp
@@ -209,6 +204,16 @@ impl HoundarrClient {
     }
 }
 
+/// The error of a response with a status that the call does not accept.
+async fn response_error(resp: reqwest::Response) -> ApiError {
+    let status = resp.status().as_u16();
+    let body = resp.bounded_text().await.unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "failed to read Houndarr error response body");
+        String::new()
+    });
+    ApiError::ApiResponse { status, body }
+}
+
 /// A redirect to `/login` means the session expired or the CSRF token rotated.
 /// The client follows no redirect, so each request checks for one.
 fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
@@ -276,12 +281,7 @@ impl CrossAppSync for HoundarrClient {
         if status.is_redirection() || status.is_success() {
             self.confirm_registered(kind, &instance.name).await
         } else {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            Err(ApiError::ApiResponse { status, body })
+            Err(response_error(resp).await)
         }
     }
 }
