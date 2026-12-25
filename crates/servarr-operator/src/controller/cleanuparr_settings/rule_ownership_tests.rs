@@ -45,3 +45,26 @@ fn a_client_that_cleanuparr_lost_loses_its_record() {
     assert!(ids(&record, "deadTorrent").is_empty());
     assert_eq!(ids(&record, "unlinked"), ["kept"]);
 }
+
+proptest::proptest! {
+    #[test]
+    fn settle_is_idempotent_and_keeps_only_listed_ids(
+        claimed in proptest::collection::vec("[aAbB ]{1,3}", 0..4),
+        owned in proptest::collection::vec("[0-5]", 0..4),
+        listed in proptest::collection::vec(("[0-5]", "[aAbB]{1,2}"), 0..6),
+    ) {
+        let mut record = RuleOwnership::default();
+        claimed.iter().for_each(|name| record.claim_name("stall", name));
+        owned.iter().for_each(|id| record.claim_id("stall", id));
+        let rules: Vec<_> = listed.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+
+        record.settle("stall", &json!(rules));
+        let once = record.clone();
+        record.settle("stall", &json!(rules));
+
+        proptest::prop_assert_eq!(&record, &once);
+        for id in ids(&record, "stall") {
+            proptest::prop_assert!(listed.iter().any(|(listed, _)| listed == &id));
+        }
+    }
+}

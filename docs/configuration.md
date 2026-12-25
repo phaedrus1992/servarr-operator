@@ -924,8 +924,6 @@ Set `stallRules: []` or `slowRules: []` to make no rule of that kind.
 
 An empty object removes each failed import of a public torrent after about 1 hour.
 In the default mode `Exclude`, a pattern protects a download from removal.
-The operator owns a rule by its name, and the match ignores case.
-A rule in Cleanuparr that has the same name as a rule of the spec is taken over, and the operator replaces its fields.
 `deleteSourceFiles` is `true` by default, so a seeding rule that you copy removes the files of a torrent. Set it to `false` to keep them.
 The operator creates a rule that is missing and updates a rule that differs.
 The operator changes only the fields that this spec names, and keeps the other fields of the rule.
@@ -933,6 +931,8 @@ The operator records the id of each rule that it makes, in the ConfigMap `<app>-
 When a rule that it made leaves the spec, the operator turns the rule off and does not delete it.
 A turned-off seeding rule has the category `servarr-operator-disabled` and `deleteSourceFiles: false`, because Cleanuparr has no `enabled` field for it.
 A rule in the spec with the name of a rule that you made is not changed. The condition reason is then `ConfigurationRequired`.
+The name match ignores case. A rule name has no space at its start or end.
+The dead-torrent and unlinked settings have no name, so a spec entry for a client takes them over.
 A seeding rule, a dead-torrent entry, or an unlinked entry that names a Transmission app that Cleanuparr does not know gives `ConfigurationRequired`.
 The operator writes the rules after the prerequisites pass and before it turns a feature on.
 

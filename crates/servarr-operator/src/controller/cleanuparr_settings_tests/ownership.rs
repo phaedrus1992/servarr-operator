@@ -167,3 +167,104 @@ async fn a_rule_record_of_another_owner_stops_the_rule_writes() {
     assert_eq!(reason(&result), "ConfigurationRequired");
     assert!(!wrote(&server, "queue-rules").await);
 }
+
+const RULE_ID: &str = "5a1c0000-0000-0000-0000-000000000001";
+
+/// A recorded seeding rule that the spec names, with the given saved clients.
+fn owned_rule_with_clients(clients: Value) -> Fake {
+    let mut fake = Fake::new();
+    fake.clients = clients;
+    *fake.seeding.lock().expect("lock") =
+        json!([{"id": RULE_ID, "name": "tv", "categories": ["tv"], "deleteSourceFiles": true}]);
+    fake.own(json!({format!("seeding/{CLIENT_ID}"): {"ids": [RULE_ID]}}));
+    fake
+}
+
+#[tokio::test]
+async fn two_clients_with_one_name_turn_off_no_rule() {
+    let client = |id: &str| json!({"id": id, "name": "transmission", "typeName": "Transmission", "enabled": true});
+    let fake = owned_rule_with_clients(
+        json!({"clients": [client(CLIENT_ID), client("9f000000-0000-0000-0000-000000000002")]}),
+    );
+    let server = start(&fake).await;
+
+    let result = run_case(&server, &seeding_cfg(&["tv"])).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert_eq!(first(&fake.seeding)["categories"], json!(["tv"]));
+    assert!(!wrote(&server, "seeding-rules").await);
+}
+
+#[tokio::test]
+async fn a_ref_with_no_saved_client_turns_off_no_rule() {
+    let fake = owned_rule_with_clients(json!({"clients": [
+        {"id": CLIENT_ID, "name": "renamed", "typeName": "Transmission", "enabled": true}]}));
+    let server = start(&fake).await;
+
+    let result = run_case(&server, &seeding_cfg(&["tv"])).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert_eq!(first(&fake.seeding)["categories"], json!(["tv"]));
+    assert!(!wrote(&server, "seeding-rules").await);
+}
+
+#[tokio::test]
+async fn a_user_rule_ahead_of_the_owned_rule_with_its_name_is_not_overwritten() {
+    let fake = Fake::new();
+    let rules = json!([
+        {"id": USER_ID, "name": "tv", "categories": ["mine"], "deleteSourceFiles": false},
+        {"id": RULE_ID, "name": "tv", "categories": ["old"], "deleteSourceFiles": true}
+    ]);
+    *fake.seeding.lock().expect("lock") = rules.clone();
+    fake.own(json!({format!("seeding/{CLIENT_ID}"): {"ids": [RULE_ID]}}));
+    let server = start(&fake).await;
+
+    let result = run_case(&server, &seeding_cfg(&["tv"])).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert_eq!(*fake.seeding.lock().expect("lock"), rules);
+}
+
+#[tokio::test]
+async fn an_unreadable_rule_record_does_not_stop_an_explicit_disable() {
+    let fake = Fake::new();
+    fake.download.lock().expect("lock")["enabled"] = json!(true);
+    fake.own(json!({}));
+    fake.rule_map.lock().expect("lock")["data"]["ownership"] = json!("not json");
+    let server = start(&fake).await;
+    let cfg = CleanuparrConfig {
+        download_cleaner_enabled: false,
+        ..CleanuparrConfig::default()
+    };
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ReadFailed");
+    let message = result.expect_err("failure").message;
+    assert!(message.contains("delete the ConfigMap"), "{message}");
+    assert_eq!(fake.download.lock().expect("lock")["enabled"], false);
+    assert!(
+        !wrote(&server, "queue-rules").await,
+        "no rule without a record"
+    );
+}
+
+#[tokio::test]
+async fn a_dead_torrent_entry_that_already_holds_is_recorded_and_turned_off_later() {
+    let fake = Fake::new();
+    fake.download.lock().expect("lock")["clients"][0]["deadTorrentConfig"] = json!({
+        "enabled": true, "targetCategory": "cleanuparr-dead", "useTag": false,
+        "maxStrikes": 24, "categories": ["tv"]
+    });
+    let server = start(&fake).await;
+    let cfg = only_rules(json!({"downloadCleaner": {
+        "deadTorrents": [{"transmissionRef": "transmission", "categories": ["tv"]}]}}));
+    run_case(&server, &cfg).await.expect("first");
+
+    run_case(&server, &only_rules(json!({})))
+        .await
+        .expect("second");
+
+    let client = fake.download.lock().expect("lock")["clients"][0].clone();
+    assert_eq!(client["deadTorrentConfig"]["enabled"], false);
+}

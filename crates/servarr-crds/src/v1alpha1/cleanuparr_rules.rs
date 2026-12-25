@@ -53,11 +53,13 @@ pub struct CleanuparrQueueCleaner {
     #[serde(default = "default_queue_strikes")]
     pub downloading_metadata_max_strikes: u16,
     /// Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
-    /// The operator never deletes or turns off a rule that it made before.
+    /// The operator turns off, and does not delete, a rule that it made when the rule leaves
+    /// the spec.
     #[serde(default)]
     pub(crate) stall_rules: Option<Vec<CleanuparrStallRule>>,
     /// Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
-    /// The operator never deletes or turns off a rule that it made before.
+    /// The operator turns off, and does not delete, a rule that it made when the rule leaves
+    /// the spec.
     #[serde(default)]
     pub(crate) slow_rules: Option<Vec<CleanuparrSlowRule>>,
 }

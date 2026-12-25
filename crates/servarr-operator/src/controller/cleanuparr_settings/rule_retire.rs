@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use servarr_api::RuleKind;
 use servarr_crds::CleanuparrConfig;
 
-use super::rule_ownership::{RuleOwnership, seeding_list};
+use super::rule_ownership::{RuleOwnership, fold, queue_label, seeding_label, seeding_list};
 use super::rule_sync::QueueRuleState;
 use super::rules::{RuleOp, RuleWrite};
 
@@ -22,30 +22,33 @@ pub(super) struct Inputs<'a> {
     pub cfg: &'a CleanuparrConfig,
     /// Each resolved `transmissionRef` with its download client id.
     pub ids: &'a BTreeMap<String, String>,
+    /// Every cleaner ref of the spec is in `ids`. Without this, a client that `ids` does not
+    /// name is not known to have left the spec.
+    pub complete: bool,
     pub queue: Option<&'a QueueRuleState>,
     pub seeding: Option<&'a BTreeMap<String, Value>>,
     pub download: &'a Value,
 }
 
 /// The names of the spec rules that a rule of someone else already holds.
-pub(super) fn conflicts(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<String> {
-    let mut found = Vec::new();
+pub(super) fn conflicts(inputs: &Inputs<'_>, record: &RuleOwnership) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
     let mut check = |list: &str, rules: Option<&Value>, name: &str, label: String| {
-        let same_name: Vec<&Value> = entries(rules)
-            .filter(|r| name_of(r).is_some_and(|n| n.eq_ignore_ascii_case(name)))
-            .collect();
-        let ours = |r: &&Value| id_of(r).is_some_and(|id| record.owns(list, id));
-        if !same_name.is_empty() && !same_name.iter().any(ours) {
-            found.push(label);
+        // Cleanuparr allows two seeding rules with one name, and the write goes to the first.
+        let theirs = entries(rules)
+            .filter(|r| name_of(r).is_some_and(|n| fold(n) == fold(name)))
+            .any(|r| !id_of(r).is_some_and(|id| record.owns(list, id)));
+        if theirs {
+            found.insert(label);
         }
     };
     if let Some(queue) = inputs.queue.filter(|_| inputs.cfg.queue_cleaner_enabled) {
         for rule in inputs.cfg.queue_cleaner.stall_rules_or_default() {
-            let label = format!("stallRule/{}", rule.name);
+            let label = queue_label(RuleKind::Stall, &rule.name);
             check("stall", Some(&queue.stall), &rule.name, label);
         }
         for rule in inputs.cfg.queue_cleaner.slow_rules_or_default() {
-            let label = format!("slowRule/{}", rule.name);
+            let label = queue_label(RuleKind::Slow, &rule.name);
             check("slow", Some(&queue.slow), &rule.name, label);
         }
     }
@@ -57,7 +60,7 @@ pub(super) fn conflicts(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<Stri
             let Some(client) = inputs.ids.get(&rule.transmission_ref) else {
                 continue;
             };
-            let label = format!("seedingRule/{}/{}", rule.transmission_ref, rule.name);
+            let label = seeding_label(&rule.transmission_ref, &rule.name);
             check(
                 &seeding_list(client),
                 seeding.get(client),
@@ -82,7 +85,7 @@ pub(super) fn retire(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<RuleWri
         let kept = lower(slow.iter().map(|r| r.name.as_str()));
         retire_queue(RuleKind::Slow, &queue.slow, &kept, record, &mut writes);
     }
-    if cfg.download_cleaner_enabled {
+    if cfg.download_cleaner_enabled && inputs.complete {
         for (client, list) in inputs.seeding.into_iter().flatten() {
             retire_seeding(inputs, client, list, record, &mut writes);
         }
@@ -98,16 +101,16 @@ fn retire_queue(
     record: &RuleOwnership,
     writes: &mut Vec<RuleWrite>,
 ) {
-    let (key, label) = match kind {
-        RuleKind::Stall => ("stall", "stallRule"),
-        RuleKind::Slow => ("slow", "slowRule"),
+    let key = match kind {
+        RuleKind::Stall => "stall",
+        RuleKind::Slow => "slow",
     };
     for (id, name, rule) in left_the_spec(list, key, kept, record) {
         if rule.get("enabled") == Some(&Value::Bool(false)) {
             continue;
         }
         writes.push(RuleWrite {
-            name: format!("{label}/{name}"),
+            name: queue_label(kind, name),
             op: RuleOp::Queue {
                 kind,
                 id: Some(id.to_owned()),
@@ -148,7 +151,7 @@ fn retire_seeding(
             ],
         );
         writes.push(RuleWrite {
-            name: format!("seedingRule/{client}/{name}"),
+            name: seeding_label(client, name),
             op: RuleOp::Seeding {
                 client_id: client.to_owned(),
                 id: Some(id.to_owned()),
@@ -232,7 +235,7 @@ fn left_the_spec<'a>(
 ) -> Vec<(&'a str, &'a str, &'a Value)> {
     entries(Some(list))
         .filter_map(|r| Some((id_of(r)?, name_of(r)?, r)))
-        .filter(|(id, name, _)| record.owns(key, id) && !kept.contains(&name.to_lowercase()))
+        .filter(|(id, name, _)| record.owns(key, id) && !kept.contains(&fold(name)))
         .collect()
 }
 
@@ -258,5 +261,9 @@ fn name_of(rule: &Value) -> Option<&str> {
 }
 
 fn lower<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
-    names.map(str::to_lowercase).collect()
+    names.map(fold).collect()
 }
+
+#[cfg(test)]
+#[path = "rule_retire_tests.rs"]
+mod tests;

@@ -37,7 +37,10 @@ pub(super) async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, repor
             WriteKind::Rule(op) => rule_sync::send(api, op).await,
         };
         match result {
-            Ok(()) => report.done.push(write.name),
+            Ok(()) => {
+                tracing::info!(write = %write.name, "Cleanuparr accepted a settings write");
+                report.done.push(write.name);
+            }
             Err(e) => {
                 let summary = e.log_summary();
                 tracing::warn!(section = %write.name, error = %summary,
@@ -106,5 +109,24 @@ pub(super) fn orphaned_write(entry: &CleanuparrOrphanedFiles, id: &str, doc: Val
     Write {
         name: format!("orphanedFiles/{}", entry.transmission_ref),
         kind: WriteKind::Orphaned(id.to_owned(), doc),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_report_names_the_written_the_failed_and_the_first_cause() {
+        let report = Report {
+            done: vec!["a".into()],
+            failed: vec!["b".into()],
+            first_error: Some("HTTP 400".into()),
+        };
+
+        assert_eq!(
+            report.describe(),
+            "written: [a]; failed: [b]; cause: HTTP 400"
+        );
     }
 }

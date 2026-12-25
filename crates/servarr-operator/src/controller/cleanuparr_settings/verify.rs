@@ -87,13 +87,13 @@ pub(super) async fn verify(
         &Inputs {
             cfg,
             ids,
+            complete: true,
             queue: Some(&queue_state),
             seeding: Some(&seeding),
             download: &snap.download,
         },
         record,
     );
-    let retired: Vec<String> = retired.into_iter().map(|w| w.name).collect();
     let state = rules::RuleState {
         stall: queue_state.stall,
         slow: queue_state.slow,
@@ -101,7 +101,7 @@ pub(super) async fn verify(
         arr: queue_state.arr,
     };
     let mut gap = rule_sync::gap(cfg, ids, &state, &snap);
-    gap.extend(retired);
+    gap.extend(retired.into_iter().map(|w| w.name));
     if !gap.is_empty() {
         return Err(failure(
             "ReadbackMismatch",

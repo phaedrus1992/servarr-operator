@@ -10,6 +10,7 @@ use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use servarr_api::RuleKind;
 use servarr_crds::ServarrApp;
 use servarr_resources::common;
 
@@ -50,7 +51,7 @@ impl RuleOwnership {
     /// Record a name before the create, so an interrupted run does not lose the rule.
     pub(super) fn claim_name(&mut self, list: &str, name: &str) {
         let owned = self.0.entry(list.to_owned()).or_default();
-        owned.pending.insert(name.to_lowercase());
+        owned.pending.insert(fold(name));
     }
 
     pub(super) fn claim_id(&mut self, list: &str, id: &str) {
@@ -70,7 +71,7 @@ impl RuleOwnership {
                 continue;
             };
             let name = rule.get("name").and_then(Value::as_str);
-            let claimed = name.is_some_and(|n| owned.pending.contains(&n.to_lowercase()));
+            let claimed = name.is_some_and(|n| owned.pending.contains(&fold(n)));
             if claimed || owned.ids.contains(id) {
                 present.insert(id.to_owned());
             }
@@ -105,6 +106,25 @@ impl RuleOwnership {
     }
 }
 
+/// The form of a rule name for a comparison. Cleanuparr trims a name and ignores its case.
+pub(super) fn fold(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// The name of a stall or slow rule in a report.
+pub(super) fn queue_label(kind: RuleKind, name: &str) -> String {
+    let label = match kind {
+        RuleKind::Stall => "stallRule",
+        RuleKind::Slow => "slowRule",
+    };
+    format!("{label}/{name}")
+}
+
+/// The name of a seeding rule in a report. `client` is the ref of the spec, or the client id.
+pub(super) fn seeding_label(client: &str, name: &str) -> String {
+    format!("seedingRule/{client}/{name}")
+}
+
 /// The list key of the seeding rules of one download client.
 pub(super) fn seeding_list(client_id: &str) -> String {
     format!("seeding/{client_id}")
@@ -136,8 +156,14 @@ pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwners
         ));
     }
     let data = map.data.unwrap_or_default();
-    let text = data.get(RULE_KEY).map_or("{}", String::as_str);
-    serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}")))
+    let repair = format!(
+        "Repair the key `{RULE_KEY}`, or delete the ConfigMap. After a delete, the operator \
+         reports its earlier rules as yours"
+    );
+    let Some(text) = data.get(RULE_KEY) else {
+        return Err(fail(format!("ConfigMap {name} has no record. {repair}")));
+    };
+    serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}. {repair}")))
 }
 
 /// Save the record.
