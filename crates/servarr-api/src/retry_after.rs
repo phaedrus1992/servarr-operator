@@ -20,7 +20,12 @@ pub(crate) fn retry_after(response: &reqwest::Response, server: &str) -> Option<
 
 /// Read the seconds form of `Retry-After`. The date form is not supported.
 fn parse_retry_after(text: &str) -> Option<Duration> {
-    let secs: u64 = text.trim().parse().ok()?;
+    let text = text.trim();
+    // RFC 9110 delay-seconds is digits only, and `u64::from_str` also takes a `+`.
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs: u64 = text.parse().ok()?;
     (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
 }
 
@@ -29,7 +34,19 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn a_signed_value_is_not_delay_seconds() {
+        assert_eq!(parse_retry_after("+5"), None);
+        assert_eq!(parse_retry_after("-5"), None);
+        assert_eq!(parse_retry_after(" 5 "), Some(Duration::from_secs(5)));
+    }
+
     proptest! {
+        #[test]
+        fn a_sign_is_always_refused(secs: u64) {
+            prop_assert_eq!(parse_retry_after(&format!("+{secs}")), None);
+        }
+
         #[test]
         fn never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
             if let Some(d) = parse_retry_after(&text) {

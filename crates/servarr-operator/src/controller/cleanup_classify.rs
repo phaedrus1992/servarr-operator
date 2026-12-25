@@ -110,9 +110,10 @@ impl ClassifyCleanupSeverity for servarr_api::k8s::SecretError {
             // The Secret exists but is missing data/the key, or the value isn't UTF-8 — a
             // configuration problem, not proof the downstream state is absent. Keep retrying:
             // an operator fixing the Secret shouldn't need the app re-deleted to unstick cleanup.
-            Self::NoData { .. } | Self::KeyNotFound { .. } | Self::InvalidUtf8 { .. } => {
-                CleanupSeverity::Transient
-            }
+            Self::NoData { .. }
+            | Self::KeyNotFound { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::EmptyValue { .. } => CleanupSeverity::Transient,
         }
     }
 
@@ -121,9 +122,10 @@ impl ClassifyCleanupSeverity for servarr_api::k8s::SecretError {
             Self::Kube(e) => e.retry_outlook(),
             // Same reasoning as `cleanup_severity` above: this needs a human to fix the
             // Secret's contents, not a passive retry.
-            Self::NoData { .. } | Self::KeyNotFound { .. } | Self::InvalidUtf8 { .. } => {
-                RetryOutlook::NeedsManualFix
-            }
+            Self::NoData { .. }
+            | Self::KeyNotFound { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::EmptyValue { .. } => RetryOutlook::NeedsManualFix,
         }
     }
 }

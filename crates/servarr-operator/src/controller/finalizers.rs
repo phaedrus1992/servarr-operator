@@ -2,19 +2,35 @@
 
 use super::*;
 
-/// Returns the action that ends the pass when the app is being deleted.
-pub(super) async fn reconcile(pass: &Pass<'_>) -> Result<Option<Action>, Error> {
+/// What the finalizer step leaves for the rest of the pass.
+#[derive(Debug, Default)]
+pub(super) struct Finalized {
+    /// Ends the pass, because the app is being deleted.
+    pub(super) done: Option<Action>,
+    /// A failed list of the ServarrApps. The pass returns it at its end, so that it runs again
+    /// and adds the finalizer (#1118).
+    pub(super) list_failure: Option<Error>,
+}
+
+pub(super) async fn reconcile(pass: &Pass<'_>) -> Result<Finalized, Error> {
     if !matches!(
         pass.app.spec.app,
         AppType::Sonarr | AppType::Radarr | AppType::Lidarr
     ) {
-        return Ok(None);
+        return Ok(Finalized::default());
     }
     if pass.app.metadata.deletion_timestamp.is_some() {
-        return clean_up(pass).await.map(Some);
+        let done = Some(clean_up(pass).await?);
+        return Ok(Finalized {
+            done,
+            list_failure: None,
+        });
     }
-    add_missing(pass).await?;
-    Ok(None)
+    let list_failure = add_missing(pass).await?;
+    Ok(Finalized {
+        done: None,
+        list_failure,
+    })
 }
 
 fn has_finalizer(app: &ServarrApp, finalizer: &str) -> bool {
@@ -37,20 +53,29 @@ async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), 
 }
 
 /// One patch adds every missing finalizer, because a merge patch replaces the whole list.
-async fn add_missing(pass: &Pass<'_>) -> Result<(), Error> {
+///
+/// Returns the error of a failed list, after the other finalizer is added.
+async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     let mut finalizers = pass.app.finalizers().to_vec();
-    if !has_finalizer(pass.app, PROWLARR_FINALIZER)
-        && prowlarr_sync_exists(pass.client, &pass.ns).await
-    {
-        finalizers.push(PROWLARR_FINALIZER.to_string());
+    let mut list_failure = None;
+    if !has_finalizer(pass.app, PROWLARR_FINALIZER) {
+        match prowlarr_sync_exists(pass.client, &pass.ns).await {
+            Ok(true) => finalizers.push(PROWLARR_FINALIZER.to_string()),
+            Ok(false) => {}
+            Err(e) => list_failure = Some(Error::Kube(e)),
+        }
     }
-    if !has_finalizer(pass.app, SEERR_FINALIZER) && seerr_sync_exists(pass.client, &pass.ns).await {
-        finalizers.push(SEERR_FINALIZER.to_string());
+    if !has_finalizer(pass.app, SEERR_FINALIZER) {
+        match seerr_sync_exists(pass.client, &pass.ns).await {
+            Ok(true) => finalizers.push(SEERR_FINALIZER.to_string()),
+            Ok(false) => {}
+            Err(e) => list_failure = Some(Error::Kube(e)),
+        }
     }
-    if finalizers.len() == pass.app.finalizers().len() {
-        return Ok(());
+    if finalizers.len() != pass.app.finalizers().len() {
+        patch_finalizers(pass, &finalizers).await?;
     }
-    patch_finalizers(pass, &finalizers).await
+    Ok(list_failure)
 }
 
 /// The finalizers that stay after the cleanup attempts of a deleted app.
@@ -110,34 +135,35 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
 }
 
 /// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
-pub(super) async fn prowlarr_sync_exists(client: &Client, namespace: &str) -> bool {
+pub(super) async fn prowlarr_sync_exists(
+    client: &Client,
+    namespace: &str,
+) -> Result<bool, kube::Error> {
     use kube::api::ListParams;
     let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    match api.list(&ListParams::default()).await {
-        Ok(list) => list.iter().any(|a| {
-            a.spec.app == AppType::Prowlarr
-                && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
-        }),
-        Err(e) => {
-            warn!(error = %kube_err_summary(&e), %namespace, "failed to list ServarrApps for prowlarr-sync check, assuming no sync exists");
-            false
-        }
-    }
+    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
+        warn!(error = %kube_err_summary(e), %namespace,
+            "failed to list ServarrApps for prowlarr-sync check; the pass runs again");
+    })?;
+    Ok(list.iter().any(|a| {
+        a.spec.app == AppType::Prowlarr && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
+    }))
 }
 
 /// Check if any Seerr instance with seerr_sync.enabled exists in the namespace.
-pub(super) async fn seerr_sync_exists(client: &Client, namespace: &str) -> bool {
+pub(super) async fn seerr_sync_exists(
+    client: &Client,
+    namespace: &str,
+) -> Result<bool, kube::Error> {
     use kube::api::ListParams;
     let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    match api.list(&ListParams::default()).await {
-        Ok(list) => list.iter().any(|a| {
-            a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
-        }),
-        Err(e) => {
-            warn!(error = %kube_err_summary(&e), %namespace, "failed to list ServarrApps for seerr-sync check, assuming no sync exists");
-            false
-        }
-    }
+    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
+        warn!(error = %kube_err_summary(e), %namespace,
+            "failed to list ServarrApps for seerr-sync check; the pass runs again");
+    })?;
+    Ok(list.iter().any(|a| {
+        a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
+    }))
 }
 
 #[cfg(test)]
@@ -215,9 +241,9 @@ mod tests {
         let deleted = serde_json::json!({ "deletionTimestamp": "2026-01-01T00:00:00Z" });
         let (sonarr, ctx) = sonarr_app(&server, deleted).await;
 
-        let action = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
+        let finalized = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
 
-        assert_eq!(action, Some(Action::await_change()));
+        assert_eq!(finalized.done, Some(Action::await_change()));
         let requests = server.received_requests().await.expect("requests");
         assert!(
             !requests.is_empty(),
@@ -245,6 +271,21 @@ mod tests {
             .filter(|r| r.method.as_str() == "PATCH")
             .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failed_list_is_returned_for_the_end_of_the_pass() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let (sonarr, ctx) = sonarr_app(&server, serde_json::json!({})).await;
+
+        let finalized = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
+
+        assert!(finalized.done.is_none());
+        assert!(finalized.list_failure.is_some());
     }
 
     async fn assert_both_after_one_pass(present: &[&str]) {

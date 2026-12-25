@@ -137,13 +137,6 @@ pub(super) async fn read_account(client: &Client, ns: &str, secret: &str) -> Res
     let [username, password] = read_secret_keys(client, ns, secret, ["username", "password"])
         .await
         .map_err(|e| secret_stop(&e))?;
-    if username.is_empty() || password.is_empty() {
-        return Err(stop(
-            "AdminCredentialsIncomplete",
-            "the admin credentials Secret must have non-empty 'username' and 'password' keys",
-            RETRY_LATER,
-        ));
-    }
     Ok(Account { username, password })
 }
 
@@ -161,7 +154,8 @@ fn secret_stop(error: &SecretError) -> Stop {
         ),
         SecretError::NoData { .. }
         | SecretError::KeyNotFound { .. }
-        | SecretError::InvalidUtf8 { .. } => (
+        | SecretError::InvalidUtf8 { .. }
+        | SecretError::EmptyValue { .. } => (
             "AdminCredentialsIncomplete",
             "the admin credentials Secret is not usable",
             RETRY_LATER,

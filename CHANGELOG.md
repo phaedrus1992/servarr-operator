@@ -119,6 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Refuse an empty value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error (#1109).
+- Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).
+- Publish a `CredentialsRolloutSkipped` Warning Event when the admin Secret cannot be read. The pods did not roll, and only the operator log said so (#1119).
+- Refuse a signed `Retry-After` value (#1112).
 - Name a second Seerr or Tautulli in the `MaintainerrSyncReady` message. Maintainerr holds one of each, and the operator skipped the others without a report (#1086).
 - Keep the Prowlarr cleanup finalizer when one reconcile also adds the Seerr finalizer. An app that was deleted before the next reconcile could keep its Prowlarr registration (#1116).
 - Delete the NetworkPolicy of an app that turns `networkPolicy` off. The old policy stayed in the cluster and kept restricting the app. Upgrade the Helm chart too, because the delete needs new RBAC verbs (#1000).

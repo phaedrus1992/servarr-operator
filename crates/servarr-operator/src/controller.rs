@@ -292,7 +292,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     info!(name = %pass.name, ns = %pass.ns, %app_type, "reconciling");
     let start_time = std::time::Instant::now();
 
-    if let Some(action) = finalizers::reconcile(&pass).await? {
+    let finalized = finalizers::reconcile(&pass).await?;
+    if let Some(action) = finalized.done {
         return Ok(action);
     }
     let restore = restore_requested(&pass).await;
@@ -305,6 +306,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     }
     let config_storage = children::apply(&pass).await?;
     let pending = report::update(&pass, restore, config_storage).await?;
+    if let Some(error) = finalized.list_failure {
+        return Err(error);
+    }
 
     info!(name = %pass.name, "reconciliation complete");
     record_success(&pass, start_time.elapsed().as_secs_f64()).await;
@@ -2940,6 +2944,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             result,
             "should return true when Prowlarr with sync.enabled exists"
@@ -2976,6 +2981,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when no Prowlarr exists");
     }
 
@@ -3014,6 +3020,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             !result,
             "should return false when Prowlarr sync is disabled"
@@ -3043,7 +3050,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
-        assert!(!result, "should return false on API error");
+        assert!(result.is_err(), "a failed list is an error");
     }
 
     // ---- Error display format ----
@@ -7359,6 +7366,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             result,
             "should return true when Seerr with sync.enabled exists"
@@ -7397,6 +7405,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when no Seerr exists");
     }
 
@@ -7435,6 +7444,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when Seerr sync is disabled");
     }
 
@@ -7463,7 +7473,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
-        assert!(!result, "should return false on API error");
+        assert!(result.is_err(), "a failed list is an error");
     }
 
     // ---- maybe_restore_backup ----

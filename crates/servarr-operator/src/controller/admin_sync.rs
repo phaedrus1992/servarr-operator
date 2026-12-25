@@ -68,21 +68,24 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
 ///
 /// When the Secret changes, the pods roll, and the next pass writes the account over the API of
 /// the app.
+///
+/// Returns the reason when the Secret read fails, so that the pods do not roll on this pass. A
+/// missing Secret returns no reason, because the credential sync reports it.
 pub(super) async fn patch_admin_credentials_checksum(
     client: &Client,
     app: &ServarrApp,
     secret_name: &str,
-) -> Result<(), Error> {
+) -> Result<Option<TenantSafeMessage>, Error> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
     use sha2::{Digest, Sha256};
 
-    // Fetch Secret metadata to get resourceVersion (changes on every update).
-    // Hash the resourceVersion instead of credentials to avoid leaking
-    // a crackable, offline-attackable fingerprint of the secret value.
+    // The hash is of the resourceVersion, because a hash of the credentials can be attacked
+    // offline.
     let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
     let secret = match secret_api.get(secret_name).await {
         Ok(s) => s,
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(None),
         Err(e) => {
             warn!(
                 app = %app.name_any(),
@@ -90,20 +93,21 @@ pub(super) async fn patch_admin_credentials_checksum(
                 error = %kube_err_summary(&e),
                 "admin-credentials: failed to fetch secret for checksum"
             );
-            return Ok(());
+            return Ok(Some(TenantSafeMessage::new(format!(
+                "Cannot read the Secret {secret_name}, so the pods do not roll on a change of \
+                 it: {}",
+                kube_err_public_summary(&e)
+            ))));
         }
     };
 
-    let resource_version = match secret.metadata.resource_version {
-        Some(rv) => rv,
-        None => {
-            warn!(
-                app = %app.name_any(),
-                secret = %secret_name,
-                "admin-credentials: Secret missing resourceVersion"
-            );
-            return Ok(());
-        }
+    let Some(resource_version) = secret.metadata.resource_version else {
+        warn!(
+            app = %app.name_any(),
+            secret = %secret_name,
+            "admin-credentials: Secret missing resourceVersion"
+        );
+        return Ok(None);
     };
 
     let mut hasher = Sha256::new();
@@ -134,7 +138,7 @@ pub(super) async fn patch_admin_credentials_checksum(
         .await
         .map_err(Error::Kube)?;
 
-    Ok(())
+    Ok(None)
 }
 
 /// Write the admin account of `app` over the API of the app.
@@ -540,6 +544,35 @@ mod tests {
         let first = annotation(checksum_patches(Some("1")).await);
         assert_ne!(first, annotation(checksum_patches(Some("2")).await));
         assert!(checksum_patches(None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_secret_read_is_reported_and_a_missing_secret_is_not() {
+        for (status, reported) in [(403, true), (404, false)] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                        "apiVersion": "v1", "kind": "Status", "code": status, "status": "Failure"
+                    })),
+                )
+                .mount(&server)
+                .await;
+            let app: ServarrApp = serde_json::from_value(serde_json::json!({
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                "metadata": { "name": "app", "namespace": "test" },
+                "spec": { "app": "Sonarr" }
+            }))
+            .expect("app");
+            let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+            let client = Client::try_from(config).expect("client");
+
+            let reason = patch_admin_credentials_checksum(&client, &app, "admin")
+                .await
+                .expect("checksum");
+
+            assert_eq!(reason.is_some(), reported, "{status}");
+        }
     }
 
     #[tokio::test]
