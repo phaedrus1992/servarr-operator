@@ -1,6 +1,6 @@
 //! The reads that prove a sent write. A failure here does not undo the write.
 
-use crate::client::{ApiError, MODE_READ_BACK, REGISTRATION_READ_BACK};
+use crate::client::{ApiError, MODE_NOT_APPLIED, MODE_READ_BACK, REGISTRATION_READ_BACK};
 use crate::cross_app_sync::CrossAppSync;
 use crate::houndarr::{HoundarrClient, SearchModeFlags};
 
@@ -30,7 +30,7 @@ impl HoundarrClient {
                 "Houndarr accepted the form but created no instance"
             );
             Err(ApiError::Rejected(
-                "Houndarr accepted the form but did not create the instance",
+                "Houndarr accepted the form but did not create the instance".into(),
             ))
         }
     }
@@ -49,10 +49,9 @@ impl HoundarrClient {
         let instance = instances
             .into_iter()
             .find(|i| i.id == instance_id)
-            .ok_or_else(|| ApiError::OperationFailed {
-                message: format!(
-                    "Houndarr accepted the update but instance {instance_id} is gone from /api/status"
-                ),
+            .ok_or_else(|| ApiError::Transport {
+                kind: MODE_NOT_APPLIED,
+                detail: format!("instance {instance_id} is gone from /api/status"),
             })?;
         let actual = SearchModeFlags {
             missing: instance.missing_enabled,
@@ -66,10 +65,9 @@ impl HoundarrClient {
                 instance_id,
                 "Houndarr accepted the update but the search modes did not change"
             );
-            Err(ApiError::OperationFailed {
-                message: format!(
-                    "Houndarr accepted the update but instance {instance_id} still reports different search modes"
-                ),
+            Err(ApiError::Transport {
+                kind: MODE_NOT_APPLIED,
+                detail: format!("instance {instance_id} still reports different search modes"),
             })
         }
     }

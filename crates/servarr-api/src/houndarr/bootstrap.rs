@@ -127,9 +127,9 @@ impl HoundarrBootstrap {
                 return Ok(HoundarrSetupStatus::Uninitialized);
             }
             // An unknown target tells nothing about the account.
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr GET /login redirected to an unexpected location".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr GET /login redirected to an unexpected location".into(),
+            ));
         }
         if status.is_success() {
             // 200 login page — account exists
@@ -217,9 +217,9 @@ impl HoundarrBootstrap {
             if has_session && has_csrf {
                 return Ok(HoundarrLoginOutcome::Success);
             }
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login redirected but set no session or CSRF cookie".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr login redirected but set no session or CSRF cookie".into(),
+            ));
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Ok(HoundarrLoginOutcome::InvalidCredentials);

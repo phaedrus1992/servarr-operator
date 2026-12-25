@@ -223,23 +223,21 @@ fn require_controls(controls: &[(String, String)]) -> Result<(), ApiError> {
 }
 
 fn control_selector() -> Result<Selector, ApiError> {
-    Selector::parse("input, select, textarea").map_err(|error| ApiError::OperationFailed {
-        message: format!("the edit-form control selector is invalid: {error}"),
+    Selector::parse("input, select, textarea").map_err(|error| {
+        ApiError::Rejected(format!("the edit-form control selector is invalid: {error}").into())
     })
 }
 
 fn option_selector() -> Result<Selector, ApiError> {
-    Selector::parse("option").map_err(|error| ApiError::OperationFailed {
-        message: format!("the edit-form option selector is invalid: {error}"),
+    Selector::parse("option").map_err(|error| {
+        ApiError::Rejected(format!("the edit-form option selector is invalid: {error}").into())
     })
 }
 
 /// The single edit form on the page, checked against the expected instance.
 fn edit_form<'a>(document: &'a Html, expected_id: i64) -> Result<ElementRef<'a>, ApiError> {
     let selector = Selector::parse("form[data-form-mode='edit']").map_err(|error| {
-        ApiError::OperationFailed {
-            message: format!("the edit-form selector is invalid: {error}"),
-        }
+        ApiError::Rejected(format!("the edit-form selector is invalid: {error}").into())
     })?;
     let forms: Vec<ElementRef<'a>> = document.select(&selector).collect();
     let [form] = forms.as_slice() else {

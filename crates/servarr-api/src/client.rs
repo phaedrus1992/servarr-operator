@@ -30,12 +30,13 @@ pub enum ApiError {
     #[error("{0}")]
     UnexpectedPage(String),
 
-    /// The server answered and refused the request or did not do the write. This crate
-    /// writes the text, so it is safe to log.
+    /// A call that made no write: the server refused it, or the operator did not send it.
+    /// The operator writes the text, with no response content, so it is safe to log.
+    /// A Houndarr registration treats this as proof that no instance was created.
     #[error("{0}")]
-    Rejected(&'static str),
-    /// The request got no usable answer, or the read-back of a sent registration failed.
-    /// There is no HTTP status.
+    Rejected(std::borrow::Cow<'static, str>),
+    /// The request got no usable answer, or a read-back after a sent write failed or
+    /// disagreed. There is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
 }
@@ -48,7 +49,7 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
-/// The `Transport` kind of a redirect that the client did not follow.
+/// The start of each `Transport` kind for a redirect that the client did not follow.
 pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
 
 /// The `Transport` kinds of a failed read-back. Their `detail` is a
@@ -56,13 +57,15 @@ pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
 pub(crate) const REGISTRATION_READ_BACK: &str = "the registration read-back failed";
 pub(crate) const MODE_READ_BACK: &str =
     "the search-mode read-back failed after the update was sent";
+/// The `Transport` kind of a sent update that the read-back shows as not applied.
+pub(crate) const MODE_NOT_APPLIED: &str = "Houndarr did not apply the search-mode update";
 
 impl ApiError {
     /// Tell if the client refused to follow a redirect. A retry gets the same answer.
     pub fn is_redirect_refused(&self) -> bool {
         match self {
             Self::Request(e) => e.is_redirect(),
-            Self::Transport { kind, .. } => *kind == REDIRECT_REFUSED,
+            Self::Transport { kind, .. } => kind.starts_with(REDIRECT_REFUSED),
             _ => false,
         }
     }
@@ -88,7 +91,7 @@ impl ApiError {
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
                 if e.is_redirect() {
-                    REDIRECT_REFUSED
+                    crate::redirect::reason_of(e)
                 } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
@@ -104,13 +107,13 @@ impl ApiError {
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, detail }
-                if [REGISTRATION_READ_BACK, MODE_READ_BACK].contains(kind) =>
+                if [REGISTRATION_READ_BACK, MODE_READ_BACK, MODE_NOT_APPLIED].contains(kind) =>
             {
                 format!("{kind}: {detail}")
             }
             Self::Transport { kind, .. } => (*kind).to_string(),
             Self::UnexpectedPage(detail) => detail.clone(),
-            Self::Rejected(reason) => (*reason).to_string(),
+            Self::Rejected(reason) => reason.to_string(),
         }
     }
 }

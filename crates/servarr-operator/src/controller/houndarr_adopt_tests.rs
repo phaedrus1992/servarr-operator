@@ -1249,3 +1249,57 @@ async fn an_orphan_that_an_app_manages_again_leaves_the_record() {
     let saved = last_saved_map(&server).await;
     assert_eq!(saved.get("orphaned"), None, "{saved}");
 }
+
+#[tokio::test]
+async fn an_instance_with_another_name_or_url_is_not_adopted() {
+    for (name, url) in [
+        ("other", "http://sonarr-1.media.svc:8989"),
+        ("sonarr-1", "http://elsewhere.media.svc:8989"),
+    ] {
+        let server = MockServer::start().await;
+        mount_configmap_not_found(&server).await;
+        let listed = json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                              "missing_enabled": false, "cutoff_enabled": false,
+                              "upgrade_enabled": false }]);
+        mount_status(&server, listed).await;
+        let form = form_html(name, "sonarr", url, 42, false, false, false);
+        mount_edit_form(&server, 42, form).await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let houndarr = houndarr_client(&server).await;
+        let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+        let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+            .await
+            .expect("sync ok");
+
+        assert_eq!(unmanaged, ["sonarr-1"], "{name} {url}");
+        assert!(saved_maps(&server).await.is_empty(), "{name} {url}");
+    }
+}
+
+#[tokio::test]
+async fn a_connect_failure_is_a_rejection() {
+    let client = servarr_api::HttpClient::new("http://127.0.0.1:1", None).expect("a client");
+    let error = client
+        .get::<Value>("api")
+        .await
+        .expect_err("nothing listens");
+
+    assert!(super::is_rejection(&error), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_failure_after_a_sent_request_is_not_a_rejection() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not JSON"))
+        .mount(&server)
+        .await;
+    let client = servarr_api::HttpClient::new(&server.uri(), None).expect("a client");
+    let error = client
+        .get::<Value>("api")
+        .await
+        .expect_err("the body is not JSON");
+
+    assert!(!super::is_rejection(&error), "{error:?}");
+}
