@@ -26,6 +26,40 @@ pub(super) fn verified_condition(
     })
 }
 
+/// The `AdminAccountCreated` condition, while the setup of an account that the operator made
+/// is open. A later failed pass changes the `BootstrapReady` reason, so the fact needs its own
+/// condition. It ends when the bootstrap passes.
+pub(super) fn created_condition(
+    app: &ServarrApp,
+    cleanuparr: &Option<Condition>,
+    now: &str,
+) -> Option<Condition> {
+    if cleanuparr.as_ref().is_some_and(|c| c.status == "True") {
+        return None;
+    }
+    let failed_now = cleanuparr
+        .as_ref()
+        .is_some_and(|c| c.reason == "BootstrapCompleteFailed");
+    (failed_now || account_created(app)).then(|| {
+        Condition::ok(
+            condition_types::ADMIN_ACCOUNT_CREATED,
+            "SetupOpen",
+            TenantSafeMessage::new("The operator made the account, and its setup is open"),
+            now,
+        )
+    })
+}
+
+/// Whether an earlier pass recorded that the operator made the account.
+pub(super) fn account_created(app: &ServarrApp) -> bool {
+    app.status.as_ref().is_some_and(|status| {
+        status
+            .conditions
+            .iter()
+            .any(|c| c.condition_type == condition_types::ADMIN_ACCOUNT_CREATED)
+    })
+}
+
 /// The Warning Event for a pending first-run bootstrap whose routes stay open (#1000).
 /// `None` when nothing is pending or the NetworkPolicy restricts the routes.
 pub(super) fn open_first_run_warning(
@@ -56,6 +90,30 @@ pub(super) fn open_first_run_warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_made_account_is_remembered_until_the_bootstrap_passes() {
+        let failed = |reason| {
+            Some(Condition::fail(
+                condition_types::BOOTSTRAP_READY,
+                reason,
+                TenantSafeMessage::new("no"),
+                "t",
+            ))
+        };
+        let mut app = ServarrApp::new("cleanuparr", Default::default());
+        assert!(created_condition(&app, &failed("Unreachable"), "t").is_none());
+
+        let made = created_condition(&app, &failed("BootstrapCompleteFailed"), "t")
+            .expect("the account was made on this pass");
+        app.status = Some(servarr_crds::ServarrAppStatus {
+            conditions: vec![made],
+            ..Default::default()
+        });
+
+        assert!(created_condition(&app, &failed("Unreachable"), "t").is_some());
+        assert!(created_condition(&app, &bootstrap(true), "t").is_none());
+    }
 
     fn bootstrap(passed: bool) -> Option<Condition> {
         let kind = condition_types::BOOTSTRAP_READY;

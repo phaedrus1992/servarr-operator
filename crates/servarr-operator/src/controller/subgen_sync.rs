@@ -16,6 +16,14 @@ pub(super) async fn sync_subgen_jellyfin(
     let subgen_name = subgen.name_any();
     let ns = subgen.namespace().unwrap_or_else(|| "default".into());
 
+    // The pod resolves its `secretKeyRef` in its own namespace.
+    if target_ns != ns {
+        return Err(TenantSafeMessage::new(format!(
+            "subgenSync.namespaceScope is {target_ns}, but Subgen in {ns} cannot read a Secret \
+             of another namespace. Remove namespaceScope, and run Jellyfin next to Subgen"
+        )));
+    }
+
     // Find Jellyfin in target namespace
     let all_apps = Api::<ServarrApp>::namespaced(client.clone(), target_ns);
     let app_list = all_apps

@@ -23,7 +23,6 @@ pub(super) async fn reconcile(
     let api = Api::<NetworkPolicy>::namespaced(client.clone(), &namespace);
     let enabled =
         app.spec.network_policy_config.is_some() || app.spec.network_policy.unwrap_or(true);
-    let mut events = Vec::new();
     if enabled {
         let policy = servarr_resources::networkpolicy::build(app, operator_namespace)
             .map_err(Error::AppDefaults)?;
@@ -31,28 +30,58 @@ pub(super) async fn reconcile(
         api.patch(&name, params, &Patch::Apply(&policy))
             .await
             .map_err(Error::Kube)?;
-    } else if let Err(error) = delete_if_owned(&api, &name, app).await {
-        tracing::warn!(%name, %namespace, %error, "Cannot check or delete the old NetworkPolicy");
-        // A leftover policy can still restrict the routes, so the open-routes warning
-        // could be false here.
-        return Ok(vec![stale_policy_event(&name)]);
+    } else {
+        // A policy that stays can restrict the routes, so the open-routes warning could be
+        // false. A pending first run is named either way.
+        match delete_if_owned(&api, &name, app).await {
+            Ok(false) => {}
+            Ok(true) => {
+                return Ok(app
+                    .bootstrap_pending()
+                    .then(|| kept_policy_event(&name))
+                    .into_iter()
+                    .collect());
+            }
+            Err(error) => {
+                tracing::warn!(%name, %namespace, %error,
+                    "Cannot check or delete the old NetworkPolicy");
+                return Ok(vec![stale_policy_event(&name, app.bootstrap_pending())]);
+            }
+        }
     }
-    events.extend(admin_account::open_first_run_warning(
-        app,
-        enabled,
-        operator_namespace,
-    ));
-    Ok(events)
+    Ok(
+        admin_account::open_first_run_warning(app, enabled, operator_namespace)
+            .into_iter()
+            .collect(),
+    )
 }
 
-fn stale_policy_event(name: &str) -> TenantEvent {
+/// A policy of another owner has the name of the app, and the first run is pending.
+fn kept_policy_event(name: &str) -> TenantEvent {
+    TenantEvent {
+        type_: EventType::Warning,
+        reason: "FirstRunRoutesUnknown",
+        note: TenantSafeMessage::new(format!(
+            "The operator has not verified a login yet, and the NetworkPolicy {name} belongs \
+             to another owner. Check that it restricts the app, or make the account now"
+        )),
+        action: "Bootstrap",
+    }
+}
+
+fn stale_policy_event(name: &str, first_run_pending: bool) -> TenantEvent {
+    let risk = if first_run_pending {
+        " No login is verified yet, so the first-run routes can be open."
+    } else {
+        ""
+    };
     TenantEvent {
         type_: EventType::Warning,
         reason: "StaleNetworkPolicyNotDeleted",
         note: TenantSafeMessage::new(format!(
             "Cannot check or delete the NetworkPolicy {name}. If it exists, it still \
              restricts the app, so delete it by hand. If it does not exist, the app is not \
-             restricted. The operator needs get and delete on networkpolicies."
+             restricted. The operator needs get and delete on networkpolicies.{risk}"
         )),
         action: "DeleteNetworkPolicy",
     }

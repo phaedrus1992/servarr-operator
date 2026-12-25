@@ -260,3 +260,19 @@ async fn a_prowlarr_of_another_namespace_is_cleaned_and_named_with_it() {
         "infra/far: cannot read its API key"
     );
 }
+
+#[tokio::test]
+async fn subgen_refuses_a_jellyfin_of_another_namespace() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+
+    let message = sync_subgen_jellyfin(&client, &subgen, "media", None)
+        .await
+        .expect_err("the pod cannot read the Secret")
+        .to_string();
+
+    assert!(message.contains("another namespace"), "{message}");
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    assert!(requests.is_empty(), "nothing is read or written");
+}

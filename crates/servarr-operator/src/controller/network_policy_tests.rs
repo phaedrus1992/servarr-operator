@@ -79,7 +79,7 @@ async fn a_policy_of_someone_else_is_kept() {
 
     let reasons = run(&server, &app(false), Some("ops")).await;
 
-    assert_eq!(reasons, ["FirstRunRoutesOpen"]);
+    assert_eq!(reasons, ["FirstRunRoutesUnknown"]);
 }
 
 #[tokio::test]

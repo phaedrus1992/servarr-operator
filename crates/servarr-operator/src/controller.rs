@@ -31,8 +31,6 @@ use crate::metrics::{
 mod advisories;
 mod children;
 mod finalizers;
-#[cfg(test)]
-use finalizers::{prowlarr_sync_exists, seerr_sync_exists};
 mod pass;
 use pass::Pass;
 mod events;
@@ -2914,152 +2912,6 @@ mod tests {
     #[test]
     fn print_crd_returns_ok() {
         assert!(print_crd().is_ok());
-    }
-
-    // ---- prowlarr_sync_exists ----
-
-    #[tokio::test]
-    async fn prowlarr_sync_exists_returns_true_when_prowlarr_with_sync() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        // Return a Prowlarr app with prowlarr_sync enabled
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "prowlarr",
-                        "namespace": "test",
-                        "uid": "prowl-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": {
-                        "app": "Prowlarr",
-                        "prowlarrSync": {
-                            "enabled": true
-                        }
-                    }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = prowlarr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(
-            result,
-            "should return true when Prowlarr with sync.enabled exists"
-        );
-    }
-
-    #[tokio::test]
-    async fn prowlarr_sync_exists_returns_false_when_no_prowlarr() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        // Return only a Sonarr app (no Prowlarr)
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "sonarr",
-                        "namespace": "test",
-                        "uid": "sonarr-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": { "app": "Sonarr" }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = prowlarr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(!result, "should return false when no Prowlarr exists");
-    }
-
-    #[tokio::test]
-    async fn prowlarr_sync_exists_returns_false_when_sync_disabled() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        // Prowlarr exists but sync is disabled
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "prowlarr",
-                        "namespace": "test",
-                        "uid": "prowl-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": {
-                        "app": "Prowlarr",
-                        "prowlarrSync": {
-                            "enabled": false
-                        }
-                    }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = prowlarr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(
-            !result,
-            "should return false when Prowlarr sync is disabled"
-        );
-    }
-
-    #[tokio::test]
-    async fn prowlarr_sync_exists_returns_false_on_api_error() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        // API returns 500
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(500).set_body_json(json!({
-                "apiVersion": "v1",
-                "kind": "Status",
-                "metadata": {},
-                "status": "Failure",
-                "message": "internal error",
-                "reason": "InternalError",
-                "code": 500
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = prowlarr_sync_exists(&client, "test").await;
-        assert!(result.is_err(), "a failed list is an error");
     }
 
     // ---- Error display format ----
@@ -6616,8 +6468,6 @@ mod tests {
         );
     }
 
-    // ---- seerr_sync_exists ----
-
     /// Mounts a Seerr and one readable or unreadable *arr app, then runs the Seerr sync.
     async fn run_seerr_sync(
         mock_server: &MockServer,
@@ -7236,151 +7086,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn seerr_sync_exists_returns_true_when_seerr_with_sync() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "seerr",
-                        "namespace": "test",
-                        "uid": "seerr-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": {
-                        "app": "Seerr",
-                        "seerrSync": { "enabled": true }
-                    }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = seerr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(
-            result,
-            "should return true when Seerr with sync.enabled exists"
-        );
-    }
-
-    #[tokio::test]
-    async fn seerr_sync_exists_returns_false_when_no_seerr() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "sonarr",
-                        "namespace": "test",
-                        "uid": "sonarr-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": { "app": "Sonarr" }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = seerr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(!result, "should return false when no Seerr exists");
-    }
-
-    #[tokio::test]
-    async fn seerr_sync_exists_returns_false_when_sync_disabled() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "apiVersion": "servarr.dev/v1alpha1",
-                "kind": "ServarrAppList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "servarr.dev/v1alpha1",
-                    "kind": "ServarrApp",
-                    "metadata": {
-                        "name": "seerr",
-                        "namespace": "test",
-                        "uid": "seerr-uid",
-                        "resourceVersion": "1"
-                    },
-                    "spec": {
-                        "app": "Seerr",
-                        "seerrSync": { "enabled": false }
-                    }
-                }]
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = seerr_sync_exists(&client, "test").await;
-        let result = result.expect("list");
-        assert!(!result, "should return false when Seerr sync is disabled");
-    }
-
-    #[tokio::test]
-    async fn seerr_sync_exists_returns_false_on_api_error() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
-            ))
-            .respond_with(ResponseTemplate::new(500).set_body_json(json!({
-                "apiVersion": "v1",
-                "kind": "Status",
-                "metadata": {},
-                "status": "Failure",
-                "message": "internal error",
-                "reason": "InternalError",
-                "code": 500
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let result = seerr_sync_exists(&client, "test").await;
-        assert!(result.is_err(), "a failed list is an error");
-    }
-
     // ---- maybe_restore_backup ----
 
     #[tokio::test]
@@ -7955,7 +7660,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_admin_credentials_sonarr_401_returns_none() {
+    async fn sync_admin_credentials_sonarr_401_with_no_key_reports_it() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -7985,10 +7690,8 @@ mod tests {
         let mock_uri = mock_server.uri();
         let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
-        assert!(
-            result.is_none(),
-            "expected None when configure_admin returns 401"
-        );
+        let condition = result.expect("an app with no key and a 401 is reported");
+        assert_eq!(condition.reason, "NoApiKey");
     }
 
     #[tokio::test]

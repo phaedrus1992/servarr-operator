@@ -357,13 +357,28 @@ impl Account<'_> {
     /// A 401 means that authentication is on and the operator holds no valid API key, for
     /// example after a configuration outside the operator. A later pass tries again.
     async fn servarr(&self) -> Result<(), Failure> {
-        let api_key = self.api_key().await?.unwrap_or_default();
+        // A first run takes the call with no key, so the request goes out either way.
+        let key = self.api_key().await?;
+        let keyless = key.is_none();
+        let api_key = key.unwrap_or_default();
         let kind = app_type_to_kind(&self.app.spec.app).ok_or(Failure::Silent)?;
         let client =
             servarr_api::ServarrClient::new(&self.base_url, &api_key, kind).map_err(sync_failed)?;
         match client.configure_admin(&self.username, &self.password).await {
+            Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) if keyless => {
+                Err(Failure::Report(Box::new(Condition::fail(
+                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                    "NoApiKey",
+                    TenantSafeMessage::new(
+                        "The app has authentication on, so the credential sync needs \
+                         apiKeySecret",
+                    ),
+                    self.now,
+                ))))
+            }
             Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                warn!(app = %self.app.name_any(), "admin-credentials: configure_admin returned 401 — auth already active, no api key");
+                warn!(app = %self.app.name_any(),
+                    "admin-credentials: configure_admin returned 401 with the API key");
                 Err(Failure::Silent)
             }
             other => other.map_err(sync_failed),

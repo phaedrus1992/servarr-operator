@@ -45,24 +45,33 @@ fn sync_target(app: &ServarrApp) -> Option<String> {
     scope.or_else(|| app.namespace())
 }
 
-/// Each instance of `kind` that syncs the namespace of `scope`, from every namespace that
-/// the operator watches.
-pub(super) async fn syncing_instances(
+/// Every app that the operator can see from `scope`.
+pub(super) async fn visible_apps(
     client: &Client,
     scope: Scope<'_>,
-    kind: AppType,
 ) -> Result<Vec<ServarrApp>, kube::Error> {
     let api = if scope.cluster_wide {
         Api::<ServarrApp>::all(client.clone())
     } else {
         Api::namespaced(client.clone(), scope.namespace)
     };
-    let list = api.list(&ListParams::default()).await?;
-    Ok(list
-        .items
-        .into_iter()
-        .filter(|a| a.spec.app == kind && sync_target(a).as_deref() == Some(scope.namespace))
-        .collect())
+    Ok(api.list(&ListParams::default()).await?.items)
+}
+
+/// Whether `app` is an instance of `kind` that syncs `namespace`.
+pub(super) fn syncs(app: &ServarrApp, namespace: &str, kind: &AppType) -> bool {
+    app.spec.app == *kind && sync_target(app).as_deref() == Some(namespace)
+}
+
+/// Each instance of `kind` that syncs the namespace of `scope`.
+pub(super) async fn syncing_instances(
+    client: &Client,
+    scope: Scope<'_>,
+    kind: AppType,
+) -> Result<Vec<ServarrApp>, kube::Error> {
+    let mut apps = visible_apps(client, scope).await?;
+    apps.retain(|app| syncs(app, scope.namespace, &kind));
+    Ok(apps)
 }
 
 #[cfg(test)]

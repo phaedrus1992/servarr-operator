@@ -1353,6 +1353,9 @@ spec:
     enabled: true
 ```
 
+Subgen reads the Jellyfin API key from a Secret of its own namespace.
+The operator refuses a `namespaceScope` that names another namespace.
+
 ---
 
 ### `maintainerrSync`
