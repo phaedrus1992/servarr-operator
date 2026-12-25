@@ -191,6 +191,55 @@ mod tests {
     #[tokio::test]
     async fn a_present_finalizer_stays_once() {
         assert_both_after_one_pass(&[PROWLARR_FINALIZER]).await;
+        assert_both_after_one_pass(&[SEERR_FINALIZER]).await;
+    }
+
+    #[tokio::test]
+    async fn a_pass_with_both_finalizers_sends_no_patch() {
+        let server = MockServer::start().await;
+        let present = [PROWLARR_FINALIZER, SEERR_FINALIZER];
+        let (sonarr, ctx) = sonarr_app(&server, serde_json::json!({ "finalizers": present })).await;
+
+        reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
+
+        assert!(patches(&server).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_finalizer_that_was_never_present_does_not_block_a_delete() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let deleted = serde_json::json!({ "deletionTimestamp": "2026-01-01T00:00:00Z" });
+        let (sonarr, ctx) = sonarr_app(&server, deleted).await;
+
+        let action = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
+
+        assert_eq!(action, Some(Action::await_change()));
+    }
+
+    /// A Sonarr app with the given metadata fields, and a context that calls `server`.
+    async fn sonarr_app(server: &MockServer, metadata: serde_json::Value) -> (ServarrApp, Context) {
+        let mut sonarr = app("sonarr", serde_json::json!({"app": "Sonarr"}));
+        for (key, value) in metadata.as_object().expect("metadata") {
+            sonarr["metadata"][key] = value.clone();
+        }
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let ctx = Context::for_test(Client::try_from(config).expect("client"));
+        (serde_json::from_value(sonarr).expect("app"), ctx)
+    }
+
+    async fn patches(server: &MockServer) -> Vec<serde_json::Value> {
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .filter(|r| r.method.as_str() == "PATCH")
+            .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
+            .collect()
     }
 
     async fn assert_both_after_one_pass(present: &[&str]) {
@@ -212,6 +261,7 @@ mod tests {
             .await;
         let mut sonarr = app("sonarr", serde_json::json!({"app": "Sonarr"}));
         sonarr["metadata"]["finalizers"] = serde_json::json!(present);
+        sonarr["metadata"]["resourceVersion"] = "7".into();
         Mock::given(method("PATCH"))
             .and(path(format!("{base}/sonarr")))
             .respond_with(ResponseTemplate::new(200).set_body_json(&sonarr))
@@ -223,15 +273,17 @@ mod tests {
 
         reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
 
-        let requests = server.received_requests().await.expect("requests");
-        let last: serde_json::Value = requests
-            .iter()
-            .rfind(|r| r.method.as_str() == "PATCH")
-            .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
-            .expect("a finalizer patch");
-        assert_eq!(
-            last["metadata"]["finalizers"],
-            serde_json::json!([PROWLARR_FINALIZER, SEERR_FINALIZER])
-        );
+        let sent = patches(&server).await;
+        let [patch] = sent.as_slice() else {
+            panic!("expected one finalizer patch, got {sent:?}");
+        };
+        // The resourceVersion makes the API server refuse a patch of a stale list.
+        assert_eq!(patch["metadata"]["resourceVersion"], "7");
+        let finalizers = patch["metadata"]["finalizers"]
+            .as_array()
+            .expect("finalizers");
+        let mut names: Vec<_> = finalizers.iter().filter_map(|f| f.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, [SEERR_FINALIZER, PROWLARR_FINALIZER]);
     }
 }

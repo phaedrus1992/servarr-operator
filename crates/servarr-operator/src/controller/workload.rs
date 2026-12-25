@@ -85,7 +85,7 @@ fn drift(name: &str, desired: &Deployment, live: &Deployment) -> Drift {
     let value = |side: &str, template| {
         serde_json::to_value(template)
             .inspect_err(|e| {
-                warn!(%name, %side, error = %e, "drift check: failed to serialize a template");
+                warn!(%name, %side, error = %e, "drift check: failed to serialize a template, ending this pass to retry later");
             })
             .ok()
     };

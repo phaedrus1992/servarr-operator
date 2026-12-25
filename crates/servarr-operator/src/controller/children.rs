@@ -108,9 +108,9 @@ async fn apply_config_maps(pass: &Pass<'_>) -> Result<(), Error> {
 
 /// Create the API key Secret, and roll the pods when the admin Secret changes.
 ///
-/// The Servarr v3 apps take their credentials from the API after each pod start, so a checksum
-/// annotation rolls the pods. Transmission gets no annotation: its image writes `settings.json`
-/// at each start, and a rollout turns authentication off until the next pass.
+/// The checksum annotation rolls the pods of the Servarr v3 apps. Transmission gets no
+/// annotation, so a changed Secret takes effect at the next pod restart, and the credential check
+/// of each pass reports the difference.
 async fn apply_secrets(pass: &Pass<'_>) -> Result<(), Error> {
     tracing::debug!(name = %pass.name, "ensuring API key secret");
     ensure_api_key_secret(pass.client, pass.app).await?;
