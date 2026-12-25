@@ -16,7 +16,7 @@ pub struct JellyfinClient {
 /// Jellyfin user record (minimal fields needed for credential management).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub struct JellyfinUser {
+pub(crate) struct JellyfinUser {
     pub(crate) id: String,
     pub(crate) name: String,
 }
