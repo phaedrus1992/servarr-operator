@@ -103,17 +103,24 @@ patterns=0
 while IFS= read -r pattern; do
   patterns=$((patterns + 1))
   if [[ $pattern == *file-server-image* ]]; then
-    good="$base/file-server-image.yaml@refs/heads/release/2.x"
-    bad="$base/file-server-image.yaml@refs/heads/feat/x"
+    good=(file-server-image.yaml@refs/heads/main file-server-image.yaml@refs/heads/release/2.x)
+    bad=(file-server-image.yaml@refs/heads/feat/x file-server-image.yaml@refs/tags/v2.0.0)
   else
-    good="$base/_publish.yaml@refs/tags/v2.0.0"
-    bad="$base/_publish.yaml@refs/heads/main"
+    good=(_publish.yaml@refs/tags/v2.0.0 release.yaml@refs/tags/v2.0.0-rc-1)
+    bad=(_publish.yaml@refs/heads/main release.yaml@refs/tags/v2.0 release.yaml@refs/tags/v2.0.0.1)
   fi
-  [[ $good =~ $pattern ]] || fail "an identity pattern rejects $good: $pattern"
-  [[ ! $bad =~ $pattern ]] || fail "an identity pattern accepts $bad: $pattern"
+  for ref in "${good[@]}"; do
+    [[ $base/$ref =~ $pattern ]] || fail "an identity pattern rejects $ref: $pattern"
+  done
+  for ref in "${bad[@]}"; do
+    [[ ! $base/$ref =~ $pattern ]] || fail "an identity pattern accepts $ref: $pattern"
+  done
 done < <(grep -ohE "'[^']*github\\\\\.com/phaedrus1992/[^']*'" "$root/scripts/push-chart.sh" \
   "$root/.github/workflows/_publish.yaml" "$root/.github/workflows/file-server-image.yaml" \
   "$root/docs/image-verification.md" | tr -d "'")
 [[ $patterns -eq 7 ]] || fail "expected 7 identity patterns, found $patterns"
+# The file server image is signed only from the refs that its identity pattern accepts.
+grep -qF "if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')" \
+  "$root/.github/workflows/file-server-image.yaml" || fail "the publish gate of the file server changed"
 
 echo "push-chart.sh tests passed"

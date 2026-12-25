@@ -99,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Accept a cosign signature only from the refs that sign a release: a `v*` tag for the images and charts, and `main` or a release branch for the file server image (#1128).
 - A public key that you remove from a user now also leaves the `authorized-keys` Secret. Releases before 2.0.0 kept it, so the SSH bastion still accepted the key (#1060).
 - Close the holes of the SSH bastion file users. An `rsync` login could change files or skip its limit, and the `sftp` and `scp` modes gave a normal shell. Those modes are gone, and the file server limits each user with read-only mounts and `sshd` settings (#1060).
 
@@ -938,4 +939,3 @@ to stop leaking raw upstream/Kubernetes errors into tenant-visible status and Ev
 [1.0.2]: https://github.com/phaedrus1992/servarr-operator/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/phaedrus1992/servarr-operator/compare/50a4a1eb98121d552a37ba8dcf6f38043478d8d5...v1.0.0
-\n\n### Security\n\n- Accept a cosign signature only from the refs that sign a release: a `v*` tag for the images and charts, and `main` or a release branch for the file server image (#1128).\n

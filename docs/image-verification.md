@@ -36,7 +36,7 @@ repository, or issuer is rejected.
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-operator:1.5.0
 ```
@@ -67,7 +67,7 @@ Tags move. The digest does not. To verify the exact bytes you pulled:
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-operator@sha256:<digest>
 ```
@@ -148,7 +148,7 @@ Verify a chart with the chart version that you deploy:
 
 ```bash
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr/servarr-operator:<chart-version>
 ```
