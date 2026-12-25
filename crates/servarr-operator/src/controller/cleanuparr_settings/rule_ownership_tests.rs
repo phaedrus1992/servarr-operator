@@ -68,3 +68,27 @@ proptest::proptest! {
         }
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn the_record_reads_back_as_it_was_written(
+        claimed in proptest::collection::vec(("(stall|slow|seeding/a)", "\\PC{0,8}"), 0..5),
+        owned in proptest::collection::vec(("(stall|deadTorrent|unlinked)", "[0-5]"), 0..5),
+    ) {
+        let mut record = RuleOwnership::default();
+        claimed.iter().for_each(|(list, name)| record.claim_name(list, name));
+        owned.iter().for_each(|(list, id)| record.claim_id(list, id));
+
+        let text = serde_json::to_string(&record).expect("write");
+        let read: RuleOwnership = serde_json::from_str(&text).expect("read");
+
+        proptest::prop_assert_eq!(read, record);
+    }
+}
+
+#[test]
+fn the_watch_of_owned_config_maps_leaves_out_the_record() {
+    let selector = super::owned_config_map_watch().label_selector;
+
+    assert_eq!(selector.as_deref(), Some("!servarr.dev/rule-record"));
+}

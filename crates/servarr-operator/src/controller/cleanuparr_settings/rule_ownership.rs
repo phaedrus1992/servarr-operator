@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, ListParams, Patch, PatchParams};
+use kube::runtime::watcher;
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +21,8 @@ use crate::controller::FIELD_MANAGER;
 /// The suffix of the ConfigMap that stores the record.
 const RULE_MAP: &str = "rule-ids";
 const RULE_KEY: &str = "ownership";
+/// The label that takes the record out of the watch of owned ConfigMaps.
+const RECORD_LABEL: &str = "servarr.dev/rule-record";
 
 /// The rules that the operator made, for each rule list. A list key is `stall`, `slow`,
 /// `seeding/<client id>`, `deadTorrent`, or `unlinked`.
@@ -57,6 +60,13 @@ impl RuleOwnership {
     pub(super) fn claim_id(&mut self, list: &str, id: &str) {
         let owned = self.0.entry(list.to_owned()).or_default();
         owned.ids.insert(id.to_owned());
+    }
+
+    pub(super) fn forget(&mut self, list: &str, id: &str) {
+        if let Some(owned) = self.0.get_mut(list) {
+            owned.ids.remove(id);
+        }
+        self.prune();
     }
 
     /// Bring one list to what Cleanuparr holds: a pending name that exists gets its id, and
@@ -130,12 +140,18 @@ pub(super) fn seeding_list(client_id: &str) -> String {
     format!("seeding/{client_id}")
 }
 
+/// The watch of owned ConfigMaps. A reconcile writes the record, and a watch of it would start
+/// the next reconcile at once, without a limit while a rule write keeps failing.
+pub(in crate::controller) fn owned_config_map_watch() -> watcher::Config {
+    watcher::Config::default().labels(&format!("!{RECORD_LABEL}"))
+}
+
 /// Read the record. No ConfigMap means that the operator made no rule yet.
 pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwnership, Failure> {
     let ns = common::app_namespace(app);
     let name = common::child_name(app, RULE_MAP);
     let fail = |what: String| failure("ReadFailed", format!("read the rule record: {what}"));
-    // The operator has `list` on ConfigMaps, not `get`.
+    // An absent map gives an empty list, not an error.
     let maps = Api::<ConfigMap>::namespaced(client.clone(), &ns)
         .list(&ListParams::default().fields(&format!("metadata.name={name}")))
         .await
@@ -176,11 +192,13 @@ pub(super) async fn write(
     let name = common::child_name(app, RULE_MAP);
     let fail = |what: String| failure("ApplyFailed", format!("save the rule record: {what}"));
     let text = serde_json::to_string(ownership).map_err(|e| fail(e.to_string()))?;
+    let mut labels = common::labels(app);
+    labels.insert(RECORD_LABEL.to_owned(), "true".to_owned());
     let map = ConfigMap {
         metadata: ObjectMeta {
             name: Some(name.clone()),
             namespace: Some(ns.clone()),
-            labels: Some(common::labels(app)),
+            labels: Some(labels),
             owner_references: Some(vec![common::owner_reference(app)]),
             ..Default::default()
         },

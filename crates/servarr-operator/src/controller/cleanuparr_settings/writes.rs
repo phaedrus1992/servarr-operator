@@ -38,7 +38,7 @@ pub(super) async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, repor
         };
         match result {
             Ok(()) => {
-                tracing::info!(write = %write.name, "Cleanuparr accepted a settings write");
+                tracing::info!(section = %write.name, "Cleanuparr accepted a settings write");
                 report.done.push(write.name);
             }
             Err(e) => {

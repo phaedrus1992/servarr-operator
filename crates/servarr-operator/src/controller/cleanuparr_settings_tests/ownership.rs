@@ -268,3 +268,70 @@ async fn a_dead_torrent_entry_that_already_holds_is_recorded_and_turned_off_late
     let client = fake.download.lock().expect("lock")["clients"][0].clone();
     assert_eq!(client["deadTorrentConfig"]["enabled"], false);
 }
+
+#[tokio::test]
+async fn a_removed_rule_is_turned_off_while_another_ref_is_unresolved() {
+    let fake = Fake::new();
+    *fake.seeding.lock().expect("lock") =
+        json!([{"id": RULE_ID, "name": "old", "categories": ["tv"], "deleteSourceFiles": true}]);
+    fake.own(json!({format!("seeding/{CLIENT_ID}"): {"ids": [RULE_ID]}}));
+    let server = start(&fake).await;
+    let cfg = only_rules(json!({"downloadCleaner": {"seedingRules": [
+        {"transmissionRef": "gone", "name": "tv", "categories": ["tv"]}]}}));
+
+    let result = run_case(&server, &cfg).await;
+
+    assert_eq!(reason(&result), "ConfigurationRequired");
+    assert_eq!(first(&fake.seeding)["deleteSourceFiles"], false);
+}
+
+#[tokio::test]
+async fn a_blocked_rule_leaves_its_cleaner_off() {
+    let fake = Fake::new();
+    *fake.seeding.lock().expect("lock") = json!([{"id": USER_ID, "name": "tv"}]);
+    let server = start(&fake).await;
+
+    run_case(&server, &seeding_cfg(&["tv"]))
+        .await
+        .expect_err("conflict");
+
+    assert_eq!(fake.download.lock().expect("lock")["enabled"], false);
+    assert_eq!(fake.queue.lock().expect("lock")["enabled"], true);
+}
+
+#[tokio::test]
+async fn settings_that_the_user_turns_on_after_a_turn_off_stay_on() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let cfg = only_rules(json!({"downloadCleaner": {
+        "deadTorrents": [{"transmissionRef": "transmission", "categories": ["tv"]}]}}));
+    let none = only_rules(json!({}));
+    run_case(&server, &cfg).await.expect("first");
+    run_case(&server, &none).await.expect("turn off");
+    run_case(&server, &none).await.expect("release");
+    fake.download.lock().expect("lock")["clients"][0]["deadTorrentConfig"]["enabled"] = json!(true);
+
+    run_case(&server, &none).await.expect("after the user");
+
+    let client = fake.download.lock().expect("lock")["clients"][0].clone();
+    assert_eq!(client["deadTorrentConfig"]["enabled"], true);
+}
+
+#[tokio::test]
+async fn a_rule_record_with_no_key_stops_the_rule_writes() {
+    let fake = Fake::new();
+    fake.own(json!({}));
+    fake.rule_map.lock().expect("lock")["data"] = json!({});
+    let server = start(&fake).await;
+
+    let result = run_case(&server, &CleanuparrConfig::default()).await;
+
+    assert_eq!(reason(&result), "ReadFailed");
+    assert!(
+        result
+            .expect_err("failure")
+            .message
+            .contains("has no record")
+    );
+    assert!(!wrote(&server, "queue-rules").await);
+}

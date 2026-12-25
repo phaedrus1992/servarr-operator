@@ -33,6 +33,12 @@ use writes::{Report, disable_writes, orphaned_write, run_writes, section_write};
 /// The type name that Cleanuparr gives a Transmission download client.
 const TRANSMISSION: &str = "Transmission";
 
+pub(super) use rule_ownership::owned_config_map_watch;
+
+/// The names of the two cleaners that run rules. Their enable writes use these names.
+const QUEUE_CLEANER: &str = "queueCleaner";
+const DOWNLOAD_CLEANER: &str = "downloadCleaner";
+
 /// The reason and the text of a step that stopped the reconcile.
 #[derive(Debug)]
 struct Failure {
@@ -171,6 +177,8 @@ struct Batch {
     config: Vec<Write>,
     enable: Vec<Write>,
     failures: Vec<Failure>,
+    /// The download cleaner section prepared its writes without a failure.
+    download_ready: bool,
 }
 
 async fn reconcile(
@@ -196,7 +204,9 @@ async fn reconcile(
     run_writes(api, std::mem::take(&mut lists.retire), &mut report).await;
 
     let mut batch = gather(&env, &found, lists);
-    batch.failures.extend(tracked.conflicts(&mut batch.config));
+    let (held, conflicts) = tracked.conflicts(&mut batch.config);
+    batch.enable.retain(|w| !held.contains(w.name.as_str()));
+    batch.failures.extend(conflicts);
     // A scan that the spec turns off must not be skipped without a message.
     if !cfg.orphaned_files_enabled {
         let refs = cfg.orphaned_files.iter().map(|e| &e.transmission_ref);
@@ -249,8 +259,10 @@ fn gather(env: &Env<'_>, found: &Found<'_>, lists: tracked::Lists) -> Batch {
     if cfg.content_blocker_enabled {
         prepared.push(sections::content(cfg, &found.snap));
     }
+    let mut download_ready = false;
     if cfg.download_cleaner_enabled {
         let section = sections::download(cfg, &found.ids, &found.saved, &found.snap, lists.seeding);
+        download_ready = section.failures.is_empty();
         prepared.push(section);
     }
     if cfg.orphaned_files_enabled {
@@ -260,6 +272,7 @@ fn gather(env: &Env<'_>, found: &Found<'_>, lists: tracked::Lists) -> Batch {
         config: Vec::new(),
         enable: Vec::new(),
         failures: Vec::new(),
+        download_ready,
     };
     for section in prepared {
         batch.failures.extend(section.failures);
@@ -281,6 +294,7 @@ async fn apply_batch(
         mut config,
         mut enable,
         mut failures,
+        download_ready,
     } = batch;
     if !config.is_empty() || !enable.is_empty() {
         let checked =
@@ -291,16 +305,27 @@ async fn apply_batch(
         }
     }
     // A rule that is not on record would later be taken for a rule of the user.
-    if let Err(f) = tracked.claim(env, &config).await {
-        failures.push(f);
+    if let Err(f) = tracked.claim(env, &config, download_ready).await {
+        failures.push(failure(
+            f.reason,
+            format!(
+                "{}; no cleanup rule was written and no cleaner was turned on",
+                f.message
+            ),
+        ));
         config.retain(|w| !matches!(w.kind, WriteKind::Rule(_)));
-        enable.clear();
+        enable.retain(|w| w.name != QUEUE_CLEANER && w.name != DOWNLOAD_CLEANER);
     }
     // Non-destructive settings first, so a failed enable leaves the safe state.
     run_writes(env.api, config, report).await;
-    if let Err(f) = tracked.settle_after_writes(env).await {
-        failures.push(f);
-    } else if report.failed.is_empty() {
+    for (cleaner, f) in tracked.settle_after_writes(env).await {
+        enable.retain(|w| w.name != cleaner);
+        failures.push(failure(
+            f.reason,
+            format!("{}; {cleaner} was not turned on", f.message),
+        ));
+    }
+    if report.failed.is_empty() {
         run_writes(env.api, enable, report).await;
     }
     failures

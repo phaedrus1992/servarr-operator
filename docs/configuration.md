@@ -929,12 +929,14 @@ The operator creates a rule that is missing and updates a rule that differs.
 The operator changes only the fields that this spec names, and keeps the other fields of the rule.
 The operator records the id of each rule that it makes, in the ConfigMap `<app>-rule-ids`.
 When a rule that it made leaves the spec, the operator turns the rule off and does not delete it.
+If a `transmissionRef` does not name one saved client, the operator keeps each seeding rule with a name from that ref. It also keeps the dead-torrent or unlinked settings until each ref of that list resolves.
+A delete of the ConfigMap `<app>-rule-ids` removes the record. The operator then treats its earlier rules as yours.
 A turned-off seeding rule has the category `servarr-operator-disabled` and `deleteSourceFiles: false`, because Cleanuparr has no `enabled` field for it.
 A rule in the spec with the name of a rule that you made is not changed. The condition reason is then `ConfigurationRequired`.
 The name match ignores case. A rule name has no space at its start or end.
 The dead-torrent and unlinked settings have no name, so a spec entry for a client takes them over.
 A seeding rule, a dead-torrent entry, or an unlinked entry that names a Transmission app that Cleanuparr does not know gives `ConfigurationRequired`.
-The operator writes the rules after the prerequisites pass and before it turns a feature on.
+The operator creates and updates the rules after the prerequisites pass and before it turns a feature on. A turn-off of a removed rule runs before the prerequisite checks.
 
 The operator reads each section, changes only the fields that it owns, and writes it back.
 It keeps every other field, such as retention, exclusions, and seeding rules.

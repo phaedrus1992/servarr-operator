@@ -87,7 +87,6 @@ pub(super) async fn verify(
         &Inputs {
             cfg,
             ids,
-            complete: true,
             queue: Some(&queue_state),
             seeding: Some(&seeding),
             download: &snap.download,

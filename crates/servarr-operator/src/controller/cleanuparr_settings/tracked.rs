@@ -4,14 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use servarr_api::RuleKind;
 use servarr_crds::CleanuparrConfig;
 
 use super::rule_ownership::{self, RuleOwnership, seeding_list};
 use super::rule_retire::{self, Inputs};
 use super::rule_sync::{self, QueueRuleState};
 use super::rules::RuleOp;
-use super::{Env, Failure, Found, Write, WriteKind, failure};
+use super::{DOWNLOAD_CLEANER, Env, Failure, Found, QUEUE_CLEANER, Write, WriteKind, failure};
 
 /// The rule record through one reconcile.
 pub(super) struct Tracked {
@@ -45,11 +44,12 @@ pub(super) async fn prepare(env: &Env<'_>, found: &Found<'_>) -> (Tracked, Lists
     };
     // A duplicate or unknown name fails the download section, which reports it.
     let lookup = rule_sync::match_cleaner_refs(env.cfg, &found.ids, &found.saved);
-    let complete = matches!(&lookup, Ok((_, unmatched)) if unmatched.is_empty());
     tracked.matched = lookup.map(|m| m.0).unwrap_or_default();
-    match tracked.plan(env, found, complete).await {
+    match tracked.plan(env, found).await {
         Ok(lists) => (tracked, lists),
         Err(f) => {
+            // Both cleaners off drop the lists, so the log is then the only trace.
+            tracing::warn!(reason = f.reason, message = %f.message, "No cleanup rule is written");
             let lists = Lists {
                 queue: Err(failure(f.reason, f.message.clone())),
                 seeding: Err(f),
@@ -89,33 +89,19 @@ fn settle(
 }
 
 impl Tracked {
-    async fn plan(
-        &mut self,
-        env: &Env<'_>,
-        found: &Found<'_>,
-        complete: bool,
-    ) -> Result<Lists, Failure> {
+    async fn plan(&mut self, env: &Env<'_>, found: &Found<'_>) -> Result<Lists, Failure> {
         let cfg = env.cfg;
         self.record = rule_ownership::read(env.client, env.app).await?;
         self.saved_record = self.record.clone();
         let saved = found.saved.iter().map(|c| c.id.as_str()).collect();
         self.record.retain_clients(&saved);
-        let queue = rule_sync::read_queue_state(env.api, cfg).await;
-        let clients = seeding_clients(&self.matched, &self.record);
-        let seeding = rule_sync::read_seeding_state(env.api, cfg, &self.matched, &clients).await;
-        settle(
-            &mut self.record,
-            queue.as_ref().ok(),
-            seeding.as_ref().ok(),
-            cfg,
-        );
+        let (queue, seeding) = self.read_and_settle(env).await;
         // A claim of a rule that was never made must not wait for a later write to go.
         self.save(env).await?;
         self.usable = true;
         let inputs = Inputs {
             cfg,
             ids: &self.matched,
-            complete,
             queue: queue.as_ref().ok(),
             seeding: seeding.as_ref().ok(),
             download: &found.snap.download,
@@ -128,6 +114,10 @@ impl Tracked {
             })
             .collect();
         self.blocked = rule_retire::conflicts(&inputs, &self.record);
+        for (list, client) in rule_retire::released(&inputs, &self.record) {
+            self.record.forget(list, &client);
+        }
+        self.save(env).await?;
         Ok(Lists {
             queue,
             seeding,
@@ -139,10 +129,23 @@ impl Tracked {
         &self.record
     }
 
-    /// Take out the writes that a user rule forbids, and give one failure for each.
-    pub(super) fn conflicts(&self, config: &mut Vec<Write>) -> Vec<Failure> {
+    /// Take out the writes that a user rule forbids. Returns one failure for each, and the
+    /// cleaners that must stay off because a rule of the spec is missing.
+    pub(super) fn conflicts(&self, config: &mut Vec<Write>) -> (BTreeSet<&str>, Vec<Failure>) {
         config.retain(|w| !self.blocked.contains(&w.name));
-        self.blocked
+        let held = self
+            .blocked
+            .iter()
+            .map(|name| {
+                if name.starts_with("seedingRule/") {
+                    DOWNLOAD_CLEANER
+                } else {
+                    QUEUE_CLEANER
+                }
+            })
+            .collect();
+        let failures = self
+            .blocked
             .iter()
             .map(|name| {
                 failure(
@@ -153,12 +156,39 @@ impl Tracked {
                     ),
                 )
             })
-            .collect()
+            .collect();
+        (held, failures)
     }
 
-    /// Record each rule that `writes` make, and each client entry of the spec, and save before
-    /// the first write runs.
-    pub(super) async fn claim(&mut self, env: &Env<'_>, writes: &[Write]) -> Result<(), Failure> {
+    async fn read_and_settle(
+        &mut self,
+        env: &Env<'_>,
+    ) -> (
+        Result<QueueRuleState, Failure>,
+        Result<BTreeMap<String, Value>, Failure>,
+    ) {
+        let queue = rule_sync::read_queue_state(env.api, env.cfg).await;
+        let clients = seeding_clients(&self.matched, &self.record);
+        let seeding =
+            rule_sync::read_seeding_state(env.api, env.cfg, &self.matched, &clients).await;
+        // A list that was not read keeps its record and its pending names.
+        settle(
+            &mut self.record,
+            queue.as_ref().ok(),
+            seeding.as_ref().ok(),
+            env.cfg,
+        );
+        (queue, seeding)
+    }
+
+    /// Record each rule that `writes` make, and with `entries` each client entry of the spec,
+    /// and save before the first write runs.
+    pub(super) async fn claim(
+        &mut self,
+        env: &Env<'_>,
+        writes: &[Write],
+        entries: bool,
+    ) -> Result<(), Failure> {
         if !self.usable {
             return Ok(());
         }
@@ -168,13 +198,7 @@ impl Tracked {
                     kind,
                     id: None,
                     body,
-                }) => {
-                    let list = match kind {
-                        RuleKind::Stall => "stall",
-                        RuleKind::Slow => "slow",
-                    };
-                    claim_body(&mut self.record, list, body);
-                }
+                }) => claim_body(&mut self.record, kind.route(), body),
                 WriteKind::Rule(RuleOp::Seeding {
                     client_id,
                     id: None,
@@ -183,7 +207,9 @@ impl Tracked {
                 _ => {}
             }
         }
-        self.claim_client_entries(env.cfg);
+        if entries {
+            self.claim_client_entries(env.cfg);
+        }
         self.save(env).await
     }
 
@@ -204,17 +230,28 @@ impl Tracked {
         }
     }
 
-    /// Read the lists again, give each new rule its id, and save.
-    pub(super) async fn settle_after_writes(&mut self, env: &Env<'_>) -> Result<(), Failure> {
+    /// Read the lists again, give each new rule its id, and save. Returns each cleaner that
+    /// must stay off, with the reason.
+    pub(super) async fn settle_after_writes(
+        &mut self,
+        env: &Env<'_>,
+    ) -> Vec<(&'static str, Failure)> {
         if !self.usable {
-            return Ok(());
+            return Vec::new();
         }
-        let queue = rule_sync::read_queue_state(env.api, env.cfg).await?;
-        let clients = seeding_clients(&self.matched, &self.record);
-        let seeding =
-            rule_sync::read_seeding_state(env.api, env.cfg, &self.matched, &clients).await?;
-        settle(&mut self.record, Some(&queue), Some(&seeding), env.cfg);
-        self.save(env).await
+        let (queue, seeding) = self.read_and_settle(env).await;
+        let mut held = Vec::new();
+        if let Err(f) = queue {
+            held.push((QUEUE_CLEANER, f));
+        }
+        if let Err(f) = seeding {
+            held.push((DOWNLOAD_CLEANER, f));
+        }
+        if let Err(f) = self.save(env).await {
+            let copy = failure(f.reason, f.message.clone());
+            held.extend([(QUEUE_CLEANER, f), (DOWNLOAD_CLEANER, copy)]);
+        }
+        held
     }
 
     async fn save(&mut self, env: &Env<'_>) -> Result<(), Failure> {

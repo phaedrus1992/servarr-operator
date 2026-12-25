@@ -64,7 +64,8 @@ Before a create, the record holds the name of the rule, so a run that stops afte
 The next read of the list changes the name to the id.
 For a dead-torrent or unlinked entry, the record holds the download client id.
 
-A name is unique in its list, and Cleanuparr compares it without case.
+Cleanuparr keeps a stall or slow rule name unique, and compares it without case.
+It allows two seeding rules with one name on a client.
 A rule in the spec whose name belongs to a rule that the operator did not make is a conflict.
 The operator does not write that rule, and `CleanuparrConfigReady` is `False` with reason `ConfigurationRequired`.
 The dead-torrent and unlinked settings have no name, so the spec entry for a client takes them over.
@@ -75,8 +76,16 @@ Cleanuparr has no `enabled` field on a Transmission seeding rule.
 The operator sets its categories to `servarr-operator-disabled`, which matches no torrent, and sets `deleteSourceFiles: false`.
 The rule returns to its settings when it returns to the spec.
 
+A `transmissionRef` that names no one saved client can be any client.
+A seeding rule whose name such a ref holds in the spec is not turned off.
+The dead-torrent turn-offs wait until each dead-torrent ref resolves, and the unlinked turn-offs do the same.
+After a dead-torrent or unlinked entry is off, the record drops the client, so later settings of the user stay.
+
+The record ConfigMap has the label `servarr.dev/rule-record`, which the ConfigMap watch excludes.
+A delete of the ConfigMap is not detected: the operator then reports its earlier rules as yours.
+
 The `PUT` replaces the whole rule, so the operator sends the rule as Cleanuparr returned it, with its own fields changed. A field that the spec does not name keeps its value.
-A seeding rule belongs to a Transmission download client, and its name is unique for that client.
+A seeding rule belongs to a Transmission download client.
 
 ## Writes
 

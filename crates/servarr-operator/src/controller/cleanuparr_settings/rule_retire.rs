@@ -22,9 +22,6 @@ pub(super) struct Inputs<'a> {
     pub cfg: &'a CleanuparrConfig,
     /// Each resolved `transmissionRef` with its download client id.
     pub ids: &'a BTreeMap<String, String>,
-    /// Every cleaner ref of the spec is in `ids`. Without this, a client that `ids` does not
-    /// name is not known to have left the spec.
-    pub complete: bool,
     pub queue: Option<&'a QueueRuleState>,
     pub seeding: Option<&'a BTreeMap<String, Value>>,
     pub download: &'a Value,
@@ -85,7 +82,7 @@ pub(super) fn retire(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<RuleWri
         let kept = lower(slow.iter().map(|r| r.name.as_str()));
         retire_queue(RuleKind::Slow, &queue.slow, &kept, record, &mut writes);
     }
-    if cfg.download_cleaner_enabled && inputs.complete {
+    if cfg.download_cleaner_enabled {
         for (client, list) in inputs.seeding.into_iter().flatten() {
             retire_seeding(inputs, client, list, record, &mut writes);
         }
@@ -101,10 +98,7 @@ fn retire_queue(
     record: &RuleOwnership,
     writes: &mut Vec<RuleWrite>,
 ) {
-    let key = match kind {
-        RuleKind::Stall => "stall",
-        RuleKind::Slow => "slow",
-    };
+    let key = kind.route();
     for (id, name, rule) in left_the_spec(list, key, kept, record) {
         if rule.get("enabled") == Some(&Value::Bool(false)) {
             continue;
@@ -133,10 +127,21 @@ fn retire_seeding(
             .download_cleaner
             .seeding_rules
             .iter()
-            .filter(|r| inputs.ids.get(&r.transmission_ref).map(String::as_str) == Some(client))
+            // A ref with no known client can name this one, so its rules stay.
+            .filter(|r| {
+                inputs
+                    .ids
+                    .get(&r.transmission_ref)
+                    .is_none_or(|c| c == client)
+            })
             .map(|r| r.name.as_str()),
     );
     let disabled = json!([DISABLED_CATEGORY]);
+    let shown = inputs
+        .ids
+        .iter()
+        .find(|(_, id)| *id == client)
+        .map_or(client, |(name, _)| name);
     for (id, name, rule) in left_the_spec(list, &seeding_list(client), &kept, record) {
         let off = rule.get("categories") == Some(&disabled)
             && rule.get("deleteSourceFiles") == Some(&Value::Bool(false));
@@ -151,7 +156,7 @@ fn retire_seeding(
             ],
         );
         writes.push(RuleWrite {
-            name: seeding_label(client, name),
+            name: seeding_label(shown, name),
             op: RuleOp::Seeding {
                 client_id: client.to_owned(),
                 id: Some(id.to_owned()),
@@ -163,50 +168,76 @@ fn retire_seeding(
 
 /// The dead-torrent and unlinked settings of each client that the spec no longer names.
 fn retire_client_configs(inputs: &Inputs<'_>, record: &RuleOwnership, writes: &mut Vec<RuleWrite>) {
-    let cleaner = &inputs.cfg.download_cleaner;
-    let dead: Vec<&str> = cleaner
-        .dead_torrents
-        .iter()
-        .map(|r| r.transmission_ref.as_str())
-        .collect();
-    let unlinked: Vec<&str> = cleaner
-        .unlinked
-        .iter()
-        .map(|r| r.transmission_ref.as_str())
-        .collect();
-    for (list, field, refs, keys) in [
-        ("deadTorrent", "deadTorrentConfig", dead, DEAD_KEYS),
-        ("unlinked", "unlinkedConfig", unlinked, UNLINKED_KEYS),
-    ] {
-        let kept: BTreeSet<&str> = refs
+    for (list, field, client) in left_clients(inputs, record) {
+        let Some(current) = client_config(inputs.download, client, field)
+            .filter(|c| c.get("enabled") == Some(&Value::Bool(true)))
+        else {
+            continue;
+        };
+        let keys = if list == "deadTorrent" {
+            DEAD_KEYS
+        } else {
+            UNLINKED_KEYS
+        };
+        let mut body: serde_json::Map<String, Value> = keys
             .iter()
-            .filter_map(|r| inputs.ids.get(*r).map(String::as_str))
+            .filter_map(|k| Some(((*k).to_owned(), current.get(*k)?.clone())))
+            .filter(|(_, v)| !v.is_null())
             .collect();
-        for client in record.ids(list).filter(|c| !kept.contains(c)) {
-            let Some(current) = client_config(inputs.download, client, field)
-                .filter(|c| c.get("enabled") == Some(&Value::Bool(true)))
-            else {
-                continue;
-            };
-            let mut body: serde_json::Map<String, Value> = keys
-                .iter()
-                .filter_map(|k| Some(((*k).to_owned(), current.get(*k)?.clone())))
-                .filter(|(_, v)| !v.is_null())
-                .collect();
-            body.insert("enabled".into(), json!(false));
-            let client_id = client.to_owned();
-            let body = Value::Object(body);
-            let op = if list == "deadTorrent" {
-                RuleOp::DeadTorrent { client_id, body }
-            } else {
-                RuleOp::Unlinked { client_id, body }
-            };
-            writes.push(RuleWrite {
-                name: format!("{list}/{client}"),
-                op,
-            });
-        }
+        body.insert("enabled".into(), json!(false));
+        let client_id = client.to_owned();
+        let body = Value::Object(body);
+        let op = if list == "deadTorrent" {
+            RuleOp::DeadTorrent { client_id, body }
+        } else {
+            RuleOp::Unlinked { client_id, body }
+        };
+        writes.push(RuleWrite {
+            name: format!("{list}/{client}"),
+            op,
+        });
     }
+}
+
+/// The recorded clients whose settings are off after they left the spec. The record drops them,
+/// so settings that the user makes later stay.
+pub(super) fn released(inputs: &Inputs<'_>, record: &RuleOwnership) -> Vec<(&'static str, String)> {
+    if !inputs.cfg.download_cleaner_enabled {
+        return Vec::new();
+    }
+    left_clients(inputs, record)
+        .into_iter()
+        .filter(|(_, field, client)| {
+            client_config(inputs.download, client, field)
+                .is_none_or(|c| c.get("enabled") != Some(&Value::Bool(true)))
+        })
+        .map(|(list, _, client)| (list, client.to_owned()))
+        .collect()
+}
+
+/// Each recorded client that the spec no longer names, with its list and its document field. A
+/// list with a ref that has no known client names none, because that ref can be any of them.
+fn left_clients<'a>(
+    inputs: &Inputs<'_>,
+    record: &'a RuleOwnership,
+) -> Vec<(&'static str, &'static str, &'a str)> {
+    let cleaner = &inputs.cfg.download_cleaner;
+    let dead = cleaner.dead_torrents.iter().map(|r| &r.transmission_ref);
+    let unlinked = cleaner.unlinked.iter().map(|r| &r.transmission_ref);
+    let lists = [
+        ("deadTorrent", "deadTorrentConfig", dead.collect::<Vec<_>>()),
+        ("unlinked", "unlinkedConfig", unlinked.collect()),
+    ];
+    let mut left = Vec::new();
+    for (list, field, refs) in lists {
+        let kept: Option<BTreeSet<&String>> = refs.into_iter().map(|r| inputs.ids.get(r)).collect();
+        let Some(kept) = kept else { continue };
+        let gone = record
+            .ids(list)
+            .filter(|c| !kept.iter().any(|k| k.as_str() == *c));
+        left.extend(gone.map(|client| (list, field, client)));
+    }
+    left
 }
 
 const DEAD_KEYS: &[&str] = &["targetCategory", "useTag", "maxStrikes", "categories"];
