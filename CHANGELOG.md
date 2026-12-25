@@ -120,8 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Refuse a claim size that is not a quantity, on a `ServarrApp` and on a `MediaStack`. A `MediaStack` now has its own admission check of its quantities (#1084).
-- Refuse an empty, `.` or `..` part in an NFS mount path and in `ignoredRootDirs`. An object that is stored with such a path is refused at its next change (#1062).
+- Refuse a claim size that is empty, not a quantity, or not above zero, on a `ServarrApp` and on a `MediaStack`. A `MediaStack` now has its own admission check of its quantities (#1084).
+- Refuse an empty, `.` or `..` part in an NFS mount path and in `ignoredRootDirs`. An NFS mount path must be absolute. `ignoredRootDirs` must not hold the root `/`. An object that is stored with such a path is refused at its next spec change (#1062).
 - Remove only the owner reference of the removed app when a `MediaStack` detaches a claim. It removed every owner of the claim (#1120).
 - Name each app that a Maintainerr, Bazarr or Subgen sync skips, and why, in the status condition. The condition said that all apps were synced. Each sync now picks the instance with no `spec.instance` first, then by name, and Bazarr names its failed writes (#1122, #1123).
 - Refuse an empty `service.ports` list. A sync used port 80 for such an app without a report (#1124).

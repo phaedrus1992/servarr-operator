@@ -1,6 +1,6 @@
-use servarr_crds::{AppDefaults, AppType, PersistenceSpec, ServarrAppSpec};
+use servarr_crds::{AppDefaults, AppType, PersistenceSpec, ServarrAppSpec, check_directory};
 
-use super::quantity::parse_quantity;
+use super::quantity::{Amount, parse_quantity};
 
 /// Unwraps a `try_for_app` result for a validator, rejecting the CR instead of silently
 /// admitting it if the lookup ever fails (#716). Takes the already-computed `Result` (rather
@@ -75,18 +75,15 @@ pub(super) fn validate_removed_default_volumes(spec: &ServarrAppSpec, errors: &m
     }
 }
 
-#[cfg(test)]
-#[path = "storage_tests.rs"]
-mod tests;
-
-/// The path of an NFS export holds no empty, `.` or `..` part. The root `/` is a valid export.
+/// The path of an NFS export is absolute. The root `/` is a valid export.
 pub(super) fn validate_nfs_paths(persistence: Option<&PersistenceSpec>, errors: &mut Vec<String>) {
     for mount in persistence.iter().flat_map(|p| &p.nfs_mounts) {
-        let inner = mount.path.strip_prefix('/').unwrap_or(&mount.path);
-        let inner = inner.strip_suffix('/').unwrap_or(inner);
-        if !inner.is_empty() && inner.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        if mount.path == "/" {
+            continue;
+        }
+        if let Err(reason) = check_directory(&mount.path) {
             errors.push(format!(
-                "persistence.nfsMounts '{}': path '{}' must not hold an empty part, '.', or '..'",
+                "persistence.nfsMounts '{}': path '{}': {reason}",
                 mount.name, mount.path
             ));
         }
@@ -107,14 +104,19 @@ pub(super) fn validate_volume_sizes(
     }
 }
 
-/// An empty string means that the size is not set.
+/// A claim size is a quantity above zero. An omitted size gets a serde default, so an empty
+/// string is a value that the user wrote.
 pub(super) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
-    if size.is_empty() {
-        return;
-    }
-    if let Err(reason) = parse_quantity(size) {
-        errors.push(format!(
-            "{label} ({size}) {reason}; use a value such as \"10Gi\""
-        ));
-    }
+    let reason = match parse_quantity(size) {
+        Err(reason) => reason,
+        Ok(amount) if size.starts_with('-') || amount == Amount::default() => "is not above zero",
+        Ok(_) => return,
+    };
+    errors.push(format!(
+        "{label} ({size}) {reason}; use a value such as \"10Gi\""
+    ));
 }
+
+#[cfg(test)]
+#[path = "storage_tests.rs"]
+mod tests;

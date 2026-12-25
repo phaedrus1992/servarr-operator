@@ -250,3 +250,32 @@ fn an_nfs_path_with_an_empty_or_dot_part_is_refused() {
         assert_eq!(!errors.is_empty(), refused, "{path}: {errors:?}");
     }
 }
+
+#[test]
+fn a_claim_size_that_is_empty_or_not_above_zero_is_refused() {
+    for size in ["", "0", "0Gi", "-1Gi"] {
+        let mut errors = Vec::new();
+        check_size("size", size, &mut errors);
+        assert_eq!(errors.len(), 1, "{size:?}");
+    }
+}
+
+#[test]
+fn an_nfs_path_that_is_relative_is_refused() {
+    for path in ["", "tv", "volume1/tv"] {
+        let persistence = PersistenceSpec {
+            nfs_mounts: vec![NfsMount {
+                name: "tv".into(),
+                path: path.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut errors = Vec::new();
+        validate_nfs_paths(Some(&persistence), &mut errors);
+        assert!(
+            errors[0].contains("must be absolute"),
+            "{path:?}: {errors:?}"
+        );
+    }
+}

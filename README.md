@@ -118,7 +118,7 @@ spec:
 - **In-cluster NFS** -- MediaStack can deploy its own NFS server and auto-inject media mounts, or point at an external NAS
 - **GPU passthrough** -- NVIDIA, Intel, and AMD device support for hardware transcoding
 - **Admin credentials** -- declarative admin accounts via referenced Secrets, with automatic rotation
-- **Validating webhook** -- admission validation of ServarrApp specs (port ranges, resource limits, unique names, immutable fields)
+- **Validating webhook** -- admission validation of ServarrApp and MediaStack specs (port ranges, resource limits, unique names, immutable fields)
 - **Drift detection** -- continuously reconciles live Deployment drift back to the desired spec
 - **Observability** -- Prometheus metrics and structured JSON logging
 

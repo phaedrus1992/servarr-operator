@@ -170,12 +170,10 @@ impl CleanuparrDownloadCleaner {
                 ));
             }
             for dir in &unlinked.ignored_root_dirs {
-                let too_long = dir.len() > 4096 || has_control(dir);
-                let shape = check_directory(dir);
-                let reason = if too_long {
+                let reason = if dir.len() > 4096 || has_control(dir) {
                     Some("the path is too long or holds a control character")
                 } else {
-                    shape.err()
+                    check_directory(dir).err()
                 };
                 if let Some(reason) = reason {
                     errors.push(format!("{at}.ignoredRootDirs '{dir}': {reason}"));

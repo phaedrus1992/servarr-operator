@@ -26,13 +26,12 @@ mod settings;
 mod ssh;
 mod storage;
 
-/// Validate a ServarrApp spec. Returns `Ok(())` on success or `Err(message)`.
 /// Check the quantities of a `MediaStack` through the apps that it makes (#1084).
 pub(super) fn validate_media_stack(
     object: &serde_json::Value,
     old_object: Option<&serde_json::Value>,
 ) -> Result<(), String> {
-    if is_unchanged_delete(object, old_object) {
+    if is_unchanged_spec(object, old_object) {
         return Ok(());
     }
     let spec = object
@@ -45,20 +44,20 @@ pub(super) fn validate_media_stack(
     if let Some(ref nfs) = stack.nfs {
         check_size("nfs.storageSize", &nfs.storage_size, &mut errors);
     }
-    for app in &stack.apps {
+    let name = object["metadata"]["name"].as_str().unwrap_or_default();
+    let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
+    // The reconciler expands the enabled apps only.
+    for app in stack.apps.iter().filter(|app| app.enabled) {
         let children = app
-            .expand(
-                "stack",
-                "default",
-                stack.defaults.as_ref(),
-                stack.nfs.as_ref(),
-            )
+            .expand(name, namespace, stack.defaults.as_ref(), stack.nfs.as_ref())
             .map_err(|e| format!("invalid spec: {e}"))?;
         for (name, child) in children {
             let mut found = Vec::new();
             validate_resource_bounds(&child, &mut found);
             validate_volume_sizes(child.persistence.as_ref(), &mut found);
             validate_nfs_paths(child.persistence.as_ref(), &mut found);
+            validate_persistence_collisions(&child, &mut found);
+            validate_removed_default_volumes(&child, &mut found);
             errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));
         }
     }
@@ -69,15 +68,15 @@ pub(super) fn validate_media_stack(
     }
 }
 
-/// A rule that a stored object breaks must not block the removal of its finalizer. Only an
-/// unchanged spec passes, so a delete cannot smuggle in a refused one.
-fn is_unchanged_delete(object: &serde_json::Value, old_object: Option<&serde_json::Value>) -> bool {
-    object
-        .pointer("/metadata/deletionTimestamp")
-        .is_some_and(serde_json::Value::is_string)
-        && old_object.is_some_and(|old| old.get("spec") == object.get("spec"))
+/// A write of metadata only, such as a finalizer, must pass for a stored spec that a newer
+/// rule refuses. A create has no old object.
+fn is_unchanged_spec(object: &serde_json::Value, old_object: Option<&serde_json::Value>) -> bool {
+    old_object
+        .and_then(|old| old.get("spec"))
+        .is_some_and(|old| Some(old) == object.get("spec"))
 }
 
+/// Validate a ServarrApp spec. Returns `Ok(())` on success or `Err(message)`.
 pub(super) async fn validate_spec(
     object: &serde_json::Value,
     old_object: Option<&serde_json::Value>,
@@ -85,11 +84,8 @@ pub(super) async fn validate_spec(
     namespace: &str,
     client: &Client,
 ) -> Result<(), String> {
-    if is_unchanged_delete(object, old_object) {
-        debug!(
-            operation,
-            namespace, "object is being deleted; spec is unchanged"
-        );
+    if is_unchanged_spec(object, old_object) {
+        debug!(operation, namespace, "the spec is unchanged");
         return Ok(());
     }
 

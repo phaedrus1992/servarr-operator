@@ -50,6 +50,8 @@ webhooks:
           - UPDATE
         resources:
           - mediastacks
-    failurePolicy: Fail
+    # Ignore lets an older operator, which has no such route, accept a MediaStack during an
+    # upgrade. The ServarrApp webhook still checks each app that the stack makes.
+    failurePolicy: Ignore
     sideEffects: None
 {{- end }}

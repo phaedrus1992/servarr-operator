@@ -261,6 +261,10 @@ running but wrong rejects every `ServarrApp` write in the cluster while the pod 
 Ready. A pod that restarts and states the reason is easier to diagnose than one that looks
 healthy. Leave a variable unset to take its default.
 
+The `MediaStack` webhook uses `failurePolicy: Ignore`.
+An operator that does not serve it yet, during an upgrade, then does not block a `MediaStack`.
+The `ServarrApp` webhook still checks each app that a stack makes.
+
 To disable webhooks (removes the cert-manager dependency):
 
 ```bash

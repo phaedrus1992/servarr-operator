@@ -182,8 +182,11 @@ async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
 
     let null = object("-1", serde_json::Value::Null);
     let result = validate_spec(&null, Some(&null), "UPDATE", "media", &client).await;
-    let message = result.expect_err("no deletion stamp, so the spec is checked");
-    assert!(message.contains("cpu"), "{message}");
+    assert_eq!(
+        result,
+        Ok(()),
+        "a metadata write of an unchanged spec passes"
+    );
 }
 
 #[tokio::test]
@@ -230,4 +233,41 @@ fn a_media_stack_with_good_quantities_passes() {
     });
 
     assert_eq!(validate_media_stack(&object, None), Ok(()));
+}
+
+#[test]
+fn a_media_stack_skips_a_disabled_app() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Lidarr", "enabled": false, "split4k": true }] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}
+
+#[test]
+fn a_media_stack_names_the_child_that_it_makes() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "metadata": { "name": "home", "namespace": "media" },
+        "spec": { "apps": [{ "app": "Sonarr", "resources": { "limits": { "cpu": "fast" } } }] }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a bad quantity");
+
+    assert!(message.contains("home-sonarr: "), "{message}");
+}
+
+#[test]
+fn a_media_stack_app_with_a_reserved_mount_path_is_refused() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Transmission", "persistence": {
+            "volumes": [{ "name": "override", "mountPath": "/watch", "size": "1Gi" }]
+        } }] }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a reserved path");
+
+    assert!(message.contains("reserved by the operator"), "{message}");
 }

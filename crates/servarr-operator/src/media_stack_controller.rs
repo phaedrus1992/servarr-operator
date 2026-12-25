@@ -675,8 +675,6 @@ fn is_not_found(e: &kube::Error) -> bool {
     servarr_api::k8s::is_kube_not_found(e)
 }
 
-/// Detaches the ownerReference from each named PVC, returning the most severe failure
-/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 /// Whether `pvc`'s ownerReferences include `child_uid`. Used by the #719 fallback lookup to
 /// scope a namespace-wide PVC list down to only what this specific child actually owns --
 /// stricter than a label match, which a third-party PVC (e.g. from Helm) could satisfy without
@@ -691,6 +689,23 @@ fn pvc_owned_by(pvc: &PersistentVolumeClaim, child_uid: Option<&str>) -> bool {
         .is_some_and(|refs| refs.iter().any(|r| r.uid == uid))
 }
 
+fn is_invalid(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(response) if response.code == 422)
+}
+
+/// A failed read counts as owned, so that the child stays.
+async fn still_owned(pvc_api: &Api<PersistentVolumeClaim>, pvc_name: &str, uid: &str) -> bool {
+    match pvc_api.get_opt(pvc_name).await {
+        Ok(pvc) => pvc.is_some_and(|pvc| pvc_owned_by(&pvc, Some(uid))),
+        Err(e) => {
+            warn!(pvc = %pvc_name, error = %kube_err_summary(&e), "cannot read the PVC owners");
+            true
+        }
+    }
+}
+
+/// Detaches the ownerReference from each named PVC, returning the most severe failure
+/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 async fn detach_pvc_owner_refs<'a>(
     pvc_api: &Api<PersistentVolumeClaim>,
     name: &str,
@@ -698,17 +713,24 @@ async fn detach_pvc_owner_refs<'a>(
     child_uid: Option<&str>,
     pvc_names: impl Iterator<Item = &'a str>,
 ) -> Option<DetachFailureCause> {
+    // With no UID the detach matches no owner, and the child delete then takes its PVCs.
+    let Some(uid) = child_uid else {
+        warn!(%name, child = %child_name, "cannot detach PVCs: the child has no UID");
+        return Some(DetachFailureCause::Transient);
+    };
     let mut detach_failure: Option<DetachFailureCause> = None;
     for pvc_name in pvc_names {
         // `ownerReferences` merges by UID, so the other owners of the PVC stay.
         let detach = serde_json::json!({ "metadata": { "ownerReferences": [
-            { "$patch": "delete", "uid": child_uid.unwrap_or_default() }
+            { "$patch": "delete", "uid": uid }
         ] } });
         match pvc_api
             .patch(pvc_name, &PatchParams::default(), &Patch::Strategic(detach))
             .await
         {
             Ok(_) => {}
+            // The API server answers 422 when the PVC has no owner reference to delete.
+            Err(e) if is_invalid(&e) && !still_owned(pvc_api, pvc_name, uid).await => {}
             Err(e) if is_not_found(&e) => {
                 // #670: a 404 here is ambiguous by construction -- it could mean the PVC was
                 // already detached (a prior reconcile's patch already succeeded, or the PVC was
@@ -915,7 +937,7 @@ async fn cleanup_orphaned_children(
                             pvc_api,
                             name,
                             &child_name,
-                            child.metadata.uid.as_deref(),
+                            child_uid,
                             pvc_names.into_iter(),
                         )
                         .await
@@ -1881,3 +1903,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "media_stack_detach_tests.rs"]
+mod detach_tests;
