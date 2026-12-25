@@ -1,0 +1,549 @@
+//! API key Secret and admin credential sync.
+
+use super::*;
+
+/// Create the API key Secret the first time `apiKeySecret` is reconciled.
+///
+/// A random 32-character alphanumeric key is generated and stored as `api-key` in the Secret.
+/// For Sonarr, Radarr, Lidarr and Prowlarr the deployment builder sets it as the
+/// `<APP>__AUTH__APIKEY` variable, so the app uses the operator-managed key from its first start.
+///
+/// The Secret is owned by the ServarrApp so it is garbage-collected when the
+/// ServarrApp is deleted.  An existing Secret is never touched.
+pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
+    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let ns = ns.as_str();
+    // Cleanuparr generates its own key, so a random key made here never works. With
+    // adminCredentials, the bootstrap writes the key Secret after Cleanuparr returns its key (#785).
+    if matches!(app.spec.app, AppType::Cleanuparr) && app.spec.admin_credentials.is_some() {
+        return Ok(());
+    }
+    // For Bazarr, the operator always manages the API key secret using a
+    // deterministic name (<app-name>-api-key), regardless of apiKeySecret spec.
+    let (secret_name, is_bazarr) = if matches!(app.spec.app, AppType::Bazarr) {
+        (servarr_resources::common::child_name(app, "api-key"), true)
+    } else {
+        match app.spec.api_key_secret.as_deref() {
+            Some(s) => (s.to_string(), false),
+            None => return Ok(()),
+        }
+    };
+
+    let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
+
+    // Only create if the Secret does not already exist.
+    match secret_api.get(&secret_name).await {
+        Ok(_) => return Ok(()),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {}
+        Err(e) => return Err(Error::Kube(e)),
+    }
+
+    use rand::distr::SampleString as _;
+    let key = rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 32);
+
+    let secret = if is_bazarr {
+        // Build the secret directly — child_name-based, not tied to api_key_secret field.
+        Secret {
+            metadata: servarr_resources::common::metadata(app, "api-key"),
+            string_data: Some(std::collections::BTreeMap::from([("api-key".into(), key)])),
+            type_: Some("Opaque".into()),
+            ..Default::default()
+        }
+    } else if let Some(s) = servarr_resources::secret::build_api_key(app, &key) {
+        s
+    } else {
+        return Ok(());
+    };
+
+    info!(name = %app.name_any(), secret = %secret_name, "creating api-key secret");
+    secret_api
+        .create(&PostParams::default(), &secret)
+        .await
+        .map_err(Error::Kube)?;
+
+    Ok(())
+}
+
+/// Patch a hash of the admin Secret's `resourceVersion` onto the pod template.
+///
+/// When the Secret changes, the pods roll, and the next pass writes the account over the API of
+/// the app.
+pub(super) async fn patch_admin_credentials_checksum(
+    client: &Client,
+    app: &ServarrApp,
+    secret_name: &str,
+) -> Result<(), Error> {
+    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let ns = ns.as_str();
+    use sha2::{Digest, Sha256};
+
+    // Fetch Secret metadata to get resourceVersion (changes on every update).
+    // Hash the resourceVersion instead of credentials to avoid leaking
+    // a crackable, offline-attackable fingerprint of the secret value.
+    let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
+    let secret = match secret_api.get(secret_name).await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(
+                app = %app.name_any(),
+                secret = %secret_name,
+                error = %kube_err_summary(&e),
+                "admin-credentials: failed to fetch secret for checksum"
+            );
+            return Ok(());
+        }
+    };
+
+    let resource_version = match secret.metadata.resource_version {
+        Some(rv) => rv,
+        None => {
+            warn!(
+                app = %app.name_any(),
+                secret = %secret_name,
+                "admin-credentials: Secret missing resourceVersion"
+            );
+            return Ok(());
+        }
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(resource_version.as_bytes());
+    let checksum = hex::encode(hasher.finalize());
+
+    let name = app.name_any();
+    let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
+    // Use a separate field manager so this annotation does not conflict with
+    // the main SSA apply (FIELD_MANAGER), which would strip it on the next cycle.
+    let pp = PatchParams::apply("servarr-operator/admin-credentials").force();
+    let patch = serde_json::json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": { "name": name },
+        "spec": {
+            "template": {
+                "metadata": {
+                    "annotations": {
+                        "servarr.dev/admin-credentials-checksum": checksum
+                    }
+                }
+            }
+        }
+    });
+    deploy_api
+        .patch(&name, &pp, &Patch::Apply(patch))
+        .await
+        .map_err(Error::Kube)?;
+
+    Ok(())
+}
+
+/// Write the admin account of `app` over the API of the app.
+///
+/// The Servarr v3 apps and Prowlarr also get it here, and their checksum annotation only rolls
+/// the pods. For Transmission this checks the account that the pod wrote at its start. An app
+/// with no account API gets no condition.
+///
+/// This is idempotent and safe to call on every reconcile cycle. It does not limit how often the
+/// Transmission check runs, because a limit hides a pod restart without authentication (#517).
+pub(super) async fn sync_admin_credentials(
+    client: &Client,
+    app: &ServarrApp,
+    base_url_override: Option<&str>,
+    transmission_access: Option<&Result<TransmissionAccess, String>>,
+    servarr_access: Option<&ServarrAccess>,
+) -> Option<Condition> {
+    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let secret_name = &app.spec.admin_credentials.as_ref()?.secret_name;
+    let now = chrono_now();
+
+    // One request, so a rotation between two reads cannot mix an old and a new value.
+    let keys = ["username", "password"];
+    let read = servarr_api::read_secret_keys(client, &ns, secret_name, keys).await;
+    let [username, password] = match read {
+        Ok(values) => values,
+        Err(e) => {
+            warn!(
+                app = %app.name_any(), secret = %secret_name, error = %e.log_summary(),
+                "admin-credentials: failed to read the account"
+            );
+            return Some(unknown("SecretReadError", e.public_summary(), &now));
+        }
+    };
+    let base_url = match admin_base_url(app, &ns, base_url_override) {
+        Ok(url) => url,
+        Err(condition) => return Some(unknown("DefaultsLoadError", condition, &now)),
+    };
+    let account = Account {
+        client,
+        app,
+        ns: &ns,
+        base_url,
+        username,
+        password,
+        now: &now,
+        servarr_access,
+    };
+    match account.apply(transmission_access).await {
+        Ok(()) => Some(Condition::ok(
+            condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+            "Configured",
+            TenantSafeMessage::new("Admin credentials applied successfully"),
+            &now,
+        )),
+        Err(Failure::Sync(msg)) => {
+            warn!(app = %app.name_any(), error = %msg, "admin-credentials: sync failed");
+            Some(Condition::fail(
+                condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                "SyncFailed",
+                // msg is already sanitizer output (.log_summary() / .public_summary()), so it
+                // is category (c) of TenantSafeMessage::new's contract.
+                TenantSafeMessage::new(msg),
+                &now,
+            ))
+        }
+        Err(Failure::Report(condition)) => Some(*condition),
+        Err(Failure::Silent) => None,
+    }
+}
+
+fn unknown(reason: &str, message: String, now: &str) -> Condition {
+    Condition {
+        condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+        status: "Unknown".to_string(),
+        reason: reason.to_string(),
+        message,
+        last_transition_time: now.to_string(),
+    }
+}
+
+fn admin_base_url(app: &ServarrApp, ns: &str, over: Option<&str>) -> Result<String, String> {
+    if let Some(url) = over {
+        return Ok(url.to_owned());
+    }
+    let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app).map_err(|e| {
+        warn!(app = %app.name_any(), error = %e, "sync_admin_credentials: failed to load app defaults");
+        e.to_string()
+    })?;
+    let service = app.spec.service.as_ref().unwrap_or(&defaults.service);
+    let port = service.ports.first().map(|p| p.port).unwrap_or(80);
+    let app_name = servarr_resources::common::service_name(app);
+    Ok(format!("http://{app_name}.{ns}.svc:{port}"))
+}
+
+/// Why the account did not reach the app.
+enum Failure {
+    /// The app refused the write, or the client did not start. The text is safe for a tenant.
+    Sync(String),
+    /// A step before the write failed, and it names its own condition.
+    Report(Box<Condition>),
+    /// The condition stays as it is.
+    Silent,
+}
+
+fn sync_failed(e: servarr_api::ApiError) -> Failure {
+    Failure::Sync(e.log_summary())
+}
+
+struct Account<'a> {
+    client: &'a Client,
+    app: &'a ServarrApp,
+    ns: &'a str,
+    base_url: String,
+    username: String,
+    password: String,
+    now: &'a str,
+    servarr_access: Option<&'a ServarrAccess>,
+}
+
+impl Account<'_> {
+    async fn apply(
+        &self,
+        transmission_access: Option<&Result<TransmissionAccess, String>>,
+    ) -> Result<(), Failure> {
+        match self.app.spec.app {
+            AppType::Sabnzbd => self.sabnzbd().await,
+            AppType::Transmission => rpc_auth::verify_credentials(
+                transmission_access,
+                &self.base_url,
+                &self.username,
+                &self.password,
+            )
+            .await
+            .map_err(Failure::Sync),
+            AppType::Jellyfin => self.jellyfin().await,
+            AppType::Tautulli => self.tautulli().await,
+            AppType::Seerr => self.seerr().await,
+            AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
+                self.servarr().await
+            }
+            AppType::Bazarr => self.bazarr().await,
+            // Plex uses a plex.tv account. Maintainerr, Cleanuparr and Houndarr have no
+            // admin-credential API here, and Unpackerr has no live API.
+            _ => Err(Failure::Silent),
+        }
+    }
+
+    async fn api_key(&self) -> Result<Option<String>, Failure> {
+        sync_api_key(
+            self.client,
+            self.ns,
+            self.app,
+            self.servarr_access,
+            self.now,
+        )
+        .await
+        .map_err(|condition| Failure::Report(Box::new(condition)))
+    }
+
+    async fn required_api_key(&self, kind: &str) -> Result<String, Failure> {
+        self.api_key().await?.ok_or_else(|| {
+            Failure::Report(Box::new(Condition::fail(
+                condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                "NoApiKey",
+                TenantSafeMessage::new(format!(
+                    "{kind} credential sync requires apiKeySecret to be set"
+                )),
+                self.now,
+            )))
+        })
+    }
+
+    async fn sabnzbd(&self) -> Result<(), Failure> {
+        let api_key = self.required_api_key("SABnzbd").await?;
+        let client =
+            servarr_api::SabnzbdClient::new(&self.base_url, &api_key).map_err(sync_failed)?;
+        client
+            .set_credentials(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn jellyfin(&self) -> Result<(), Failure> {
+        let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
+        client
+            .configure_admin(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn tautulli(&self) -> Result<(), Failure> {
+        let client = servarr_api::TautulliClient::new(&self.base_url).map_err(sync_failed)?;
+        client
+            .set_credentials(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    async fn seerr(&self) -> Result<(), Failure> {
+        let api_key = self.required_api_key("Seerr").await?;
+        servarr_api::SeerrClient::new(&self.base_url, &api_key)
+            .setup_local_auth(&self.username, &self.password)
+            .await
+            .map_err(sync_failed)
+    }
+
+    /// A 401 means that authentication is on and the operator holds no valid API key, for
+    /// example after a configuration outside the operator. A later pass tries again.
+    async fn servarr(&self) -> Result<(), Failure> {
+        let api_key = self.api_key().await?.unwrap_or_default();
+        let kind = app_type_to_kind(&self.app.spec.app).ok_or(Failure::Silent)?;
+        let client =
+            servarr_api::ServarrClient::new(&self.base_url, &api_key, kind).map_err(sync_failed)?;
+        match client.configure_admin(&self.username, &self.password).await {
+            Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
+                warn!(app = %self.app.name_any(), "admin-credentials: configure_admin returned 401 — auth already active, no api key");
+                Err(Failure::Silent)
+            }
+            other => other.map_err(sync_failed),
+        }
+    }
+
+    /// Bazarr takes the operator-managed API key and the MD5 of the password.
+    async fn bazarr(&self) -> Result<(), Failure> {
+        let secret = servarr_resources::common::child_name(self.app, "api-key");
+        let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
+            .await
+            .map_err(|e| {
+                let condition = unknown("ApiKeyReadError", e.public_summary(), self.now);
+                Failure::Report(Box::new(condition))
+            })?;
+        let client =
+            servarr_api::BazarrClient::new(&self.base_url, &api_key).map_err(sync_failed)?;
+        let password_md5 = format!("{:x}", md5::compute(self.password.as_bytes()));
+        client
+            .set_credentials(&self.username, &password_md5)
+            .await
+            .map_err(sync_failed)
+    }
+}
+
+/// Resolve the API key for a `sync_admin_credentials` arm that authenticates with one
+/// (Sabnzbd, Seerr, the *arr family). Prefers the per-reconcile shared resolution (#525);
+/// falls back to a direct Secret read when none was passed, so a caller that did not resolve
+/// it still gets the pre-#525 behavior. Returns `Ok(Some(key))` on success, `Ok(None)` when
+/// `apiKeySecret` is unset — the caller applies its own unset policy (an empty key for the *arr
+/// family, a `NoApiKey` failure for SABnzbd/Seerr) — or `Err(cond)` with the shared
+/// `ApiKeyReadError` Condition when the Secret read failed.
+pub(super) async fn sync_api_key(
+    client: &Client,
+    ns: &str,
+    app: &ServarrApp,
+    servarr_access: Option<&ServarrAccess>,
+    now: &str,
+) -> Result<Option<String>, Condition> {
+    if let Some(access) = servarr_access {
+        if let Some((public, _log)) = access.secret_read_error() {
+            return Err(Condition {
+                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+                status: "Unknown".to_string(),
+                reason: "ApiKeyReadError".to_string(),
+                message: public.to_string(),
+                last_transition_time: now.to_string(),
+            });
+        }
+        return Ok(access.api_key().map(str::to_string));
+    }
+    // No shared resolution: fall back to a direct read (pre-#525 behavior).
+    let Some(secret_name) = app.spec.api_key_secret.as_deref() else {
+        return Ok(None);
+    };
+    match servarr_api::read_secret_key(client, ns, secret_name, "api-key").await {
+        Ok(k) => Ok(Some(k)),
+        Err(e) => Err(Condition {
+            condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
+            status: "Unknown".to_string(),
+            reason: "ApiKeyReadError".to_string(),
+            message: e.public_summary(),
+            last_transition_time: now.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::ByteString;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const SECRETS: &str = "/api/v1/namespaces/test/secrets";
+
+    async fn mount_secret(server: &MockServer, name: &str, data: &[(&str, &str)]) {
+        let secret = Secret {
+            data: Some(
+                data.iter()
+                    .map(|(k, v)| (k.to_string(), ByteString(v.as_bytes().to_vec())))
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(secret))
+            .mount(server)
+            .await;
+    }
+
+    /// Run the sync of one app against a server that answers every other request with `status`.
+    async fn sync(app_type: &str, account: bool, status: u16) -> Option<Condition> {
+        let server = MockServer::start().await;
+        if account {
+            mount_secret(&server, "admin", &[("username", "u"), ("password", "p")]).await;
+        }
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(status))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": app_type, "adminCredentials": { "secretName": "admin" } }
+        }))
+        .expect("app");
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        sync_admin_credentials(&client, &app, Some(&server.uri()), None, None).await
+    }
+
+    fn reason(condition: Option<Condition>) -> (String, String) {
+        let condition = condition.expect("a condition");
+        (condition.status, condition.reason)
+    }
+
+    #[tokio::test]
+    async fn each_failed_step_names_its_reason() {
+        for (app_type, account, expected) in [
+            ("Jellyfin", false, ("Unknown", "SecretReadError")),
+            ("Sabnzbd", true, ("False", "NoApiKey")),
+            ("Seerr", true, ("False", "NoApiKey")),
+            ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
+            ("Jellyfin", true, ("False", "SyncFailed")),
+            ("Tautulli", true, ("False", "SyncFailed")),
+            ("Sonarr", true, ("False", "SyncFailed")),
+            ("Transmission", true, ("False", "SyncFailed")),
+        ] {
+            let (status, why) = reason(sync(app_type, account, 500).await);
+            assert_eq!((status.as_str(), why.as_str()), expected, "{app_type}");
+        }
+    }
+
+    /// The annotation patches that one checksum call makes.
+    async fn checksum_patches(resource_version: Option<&str>) -> Vec<serde_json::Value> {
+        let server = MockServer::start().await;
+        let mut secret = serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "admin", "namespace": "test" }
+        });
+        if let Some(version) = resource_version {
+            secret["metadata"]["resourceVersion"] = version.into();
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/admin")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(secret))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "Deployment", "metadata": { "name": "app" }
+            })))
+            .mount(&server)
+            .await;
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": "Sonarr" }
+        }))
+        .expect("app");
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        patch_admin_credentials_checksum(&client, &app, "admin")
+            .await
+            .expect("checksum");
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .filter(|r| r.method.as_str() == "PATCH")
+            .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_checksum_follows_the_resource_version_of_the_secret() {
+        let annotation = |patches: Vec<serde_json::Value>| {
+            patches[0]["spec"]["template"]["metadata"]["annotations"]
+                ["servarr.dev/admin-credentials-checksum"]
+                .clone()
+        };
+        let first = annotation(checksum_patches(Some("1")).await);
+        assert_ne!(first, annotation(checksum_patches(Some("2")).await));
+        assert!(checksum_patches(None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_app_without_an_admin_api_gets_no_condition() {
+        assert!(sync("Plex", true, 500).await.is_none());
+    }
+}

@@ -119,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Keep the Prowlarr cleanup finalizer when one reconcile also adds the Seerr finalizer. An app that was deleted before the next reconcile could keep its Prowlarr registration (#1116).
 - Delete the NetworkPolicy of an app that turns `networkPolicy` off. The old policy stayed in the cluster and kept restricting the app. Upgrade the Helm chart too, because the delete needs new RBAC verbs (#1000).
 - Read a user name and a password from one Secret with one request, so a rotation during a reconcile cannot mix an old value with a new one (#1027).
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
