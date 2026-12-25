@@ -1061,6 +1061,7 @@ If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event while the account is not made.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1524,6 +1525,7 @@ If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event while the account is not made.
 
 The reasons of `BootstrapReady` when it is `False`:
 
