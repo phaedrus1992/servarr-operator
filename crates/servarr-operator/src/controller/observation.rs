@@ -55,7 +55,7 @@ pub(super) struct Observation {
 
 impl Observation {
     /// The values from the last poll, for a reconcile that does not poll.
-    pub(super) fn previous(app: &ServarrApp) -> Self {
+    fn previous(app: &ServarrApp) -> Self {
         let status = app.status.as_ref();
         Self {
             health: None,

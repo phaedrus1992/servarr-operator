@@ -4,9 +4,7 @@ use k8s_openapi::api::core::v1::VolumeMount;
 use servarr_crds::{AppConfig, AppType, ServarrApp};
 
 /// The `appConfig.transmission.settings` that the user wrote, when there are any.
-pub(crate) fn user_settings(
-    app: &ServarrApp,
-) -> Option<&serde_json::Map<String, serde_json::Value>> {
+fn user_settings(app: &ServarrApp) -> Option<&serde_json::Map<String, serde_json::Value>> {
     match app.spec.app_config {
         Some(AppConfig::Transmission(ref tc)) => tc.settings.as_object().filter(|m| !m.is_empty()),
         _ => None,

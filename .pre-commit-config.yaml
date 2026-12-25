@@ -98,7 +98,7 @@ repos:
 
       - id: cargo-hawk
         name: cargo hawk (dead/unnecessary-pub surface)
-        entry: bash scripts/hawk-hook.sh
+        entry: bash scripts/hawk.sh check
         language: system
         pass_filenames: false
         stages: [pre-push]

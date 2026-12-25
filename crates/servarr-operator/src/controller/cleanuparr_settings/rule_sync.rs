@@ -113,7 +113,7 @@ pub(super) fn match_cleaner_refs(
 }
 
 /// Every `transmissionRef` that the download cleaner rules use: seeding, dead-torrent, unlinked.
-pub(super) fn cleaner_refs(cfg: &CleanuparrConfig) -> BTreeSet<&str> {
+fn cleaner_refs(cfg: &CleanuparrConfig) -> BTreeSet<&str> {
     let cleaner = &cfg.download_cleaner;
     cleaner
         .seeding_rules

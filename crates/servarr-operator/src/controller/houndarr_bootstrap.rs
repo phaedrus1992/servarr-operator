@@ -39,7 +39,7 @@ impl Outcome {
     }
 
     /// `true` when the app asks for bootstrap and login is not ready yet.
-    pub(super) fn blocks_sync(&self) -> bool {
+    fn blocks_sync(&self) -> bool {
         self.condition.is_some() && !self.login_ready
     }
 }
@@ -94,7 +94,7 @@ pub(super) fn holds_route(app: &ServarrApp) -> bool {
 }
 
 /// The root URL of the Houndarr Service, or the test override.
-pub(super) fn service_url(
+fn service_url(
     app: &ServarrApp,
     base_url_override: Option<&str>,
 ) -> Result<String, TenantSafeMessage> {

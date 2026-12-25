@@ -44,11 +44,11 @@ static READ_APPS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::defau
 /// What one reconcile adds to the status, and the note for items that started to loop.
 #[derive(Debug, Default)]
 pub(super) struct LoopStatus {
-    pub(super) conditions: Vec<Condition>,
+    conditions: Vec<Condition>,
     /// One note for all the new items, because Kubernetes merges Events of one reason.
-    pub(super) announcement: Option<String>,
+    announcement: Option<String>,
     /// The error from a tag write, when tagging is on and a write failed (#933).
-    pub(super) tagging_error: Option<String>,
+    tagging_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -97,7 +97,7 @@ pub(super) async fn check_and_announce(
 }
 
 /// Check one app. The arr client is made only when a read is due.
-pub(super) async fn check_download_loops(
+async fn check_download_loops(
     client: &Client,
     app: &ServarrApp,
     base_url: Result<String, String>,

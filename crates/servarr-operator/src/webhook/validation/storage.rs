@@ -6,7 +6,7 @@ use servarr_crds::{AppDefaults, AppType, ServarrAppSpec};
 /// is a closed enum with an `image-defaults.toml` entry for every variant
 /// (`AppDefaults::validate_all_passes_for_every_app_type`), so this branch can't be driven from
 /// a real spec, only from a synthetic `Err` in a test.
-pub(super) fn require_defaults(
+fn require_defaults(
     result: Result<AppDefaults, String>,
     app: &AppType,
     context: &str,

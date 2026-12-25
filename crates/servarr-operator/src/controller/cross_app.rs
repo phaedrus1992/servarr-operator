@@ -28,7 +28,7 @@ pub(super) struct SyncCounts {
     pub(super) registered: std::collections::HashMap<&'static str, u32>,
     pub(super) failures: u32,
     /// One entry per failure, with the kind, the instance, and a cause that a tenant may see.
-    pub(super) failed: Vec<String>,
+    failed: Vec<String>,
 }
 
 /// Log a failed registration change and keep it for the condition message.

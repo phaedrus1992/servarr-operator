@@ -81,7 +81,7 @@ jobs:
           python3 -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))"
 
       - name: Check the fork workflow matches this one
-        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
+        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check && bash scripts/hawk_test.sh
 
   helm-lint:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'helm-lint' || 'helm-lint (not a fork)' }}
@@ -254,39 +254,18 @@ jobs:
     if: github.event.pull_request.head.repo.full_name != github.repository
     needs: [fmt, actionlint, zizmor, pre-commit-config-lint]
     runs-on: ubuntu-latest
-    env:
-      # cargo-hawk 0.1.18 does not compile with Rust 1.101.0 (#1076).
-      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install rustc-dev components
-        # cargo-hawk hooks compiler internals (rustc_interface, rustc_lexer, ...),
-        # which the default toolchain profile doesn't ship.
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools-preview
-
       - name: Install cargo-hawk
-        # cargo-hawk hooks unstable rustc internals, so its version and RUSTUP_TOOLCHAIN
-        # move as a pair. Remove both pins together (#1076).
-        run: RUSTC_BOOTSTRAP=1 cargo install --locked cargo-hawk --version 0.1.18
+        # scripts/hawk.sh owns the cargo-hawk version and its toolchain (#1076).
+        run: scripts/hawk.sh install
 
       - name: Run cargo-hawk
-        # servarr_api and servarr_crds are excluded: their pub surface is a genuine
-        # cross-crate boundary consumed by sibling workspace crates, not dead code.
-        #
-        # --target-dir keeps the instrumented build in a reusable directory. cargo-hawk
-        # otherwise builds into a temporary directory that is discarded when the run ends,
-        # so a cache would have nothing to save. (#728)
-        #
-        # unnecessary_public is -D: the backlog is clear, so any new finding is a real
-        # regression and must block. unnecessary_restricted_visibility stays -W because one
-        # finding is permanent by design -- SeerrServerSettings must keep the same visibility
-        # as the SeerrAppKind::Server associated type it bounds, or rustc's private_bounds
-        # warning fires instead. See the comment on that trait in controller/cleanup.rs.
-        run: cargo hawk check --manifest-path Cargo.toml --target-dir target/hawk --exclude-crate servarr_api --exclude-crate servarr_crds -D hawk::unnecessary_public -W hawk::unnecessary_restricted_visibility
+        run: scripts/hawk.sh check
 
   deny:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'deny' || 'deny (not a fork)' }}
