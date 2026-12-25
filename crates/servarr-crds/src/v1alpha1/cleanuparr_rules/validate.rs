@@ -257,7 +257,7 @@ fn rule_common(
     if name.trim().is_empty() || name.len() > MAX_TEXT || has_control(name) {
         errors.push(format!("{at}.name must hold 1 to {MAX_TEXT} characters"));
     } else if name.trim() != name {
-        // Cleanuparr trims a name, so a padded name never matches the rule that it made.
+        // Cleanuparr trims a name, so the saved name would differ from the spec.
         errors.push(format!(
             "{at}.name '{name}' has a space at its start or end"
         ));

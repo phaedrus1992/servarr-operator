@@ -12,6 +12,7 @@ use servarr_crds::CleanuparrConfig;
 use super::rule_ownership::{RuleOwnership, fold, queue_label, seeding_label, seeding_list};
 use super::rule_sync::QueueRuleState;
 use super::rules::{RuleOp, RuleWrite};
+use super::{DOWNLOAD_CLEANER, QUEUE_CLEANER};
 
 /// Cleanuparr has no `enabled` field on a Transmission seeding rule. A rule with only this
 /// category matches no torrent.
@@ -28,15 +29,23 @@ pub(super) struct Inputs<'a> {
 }
 
 /// The names of the spec rules that a rule of someone else already holds.
-pub(super) fn conflicts(inputs: &Inputs<'_>, record: &RuleOwnership) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
+pub(super) fn conflicts(
+    inputs: &Inputs<'_>,
+    record: &RuleOwnership,
+) -> BTreeMap<String, &'static str> {
+    let mut found = BTreeMap::new();
     let mut check = |list: &str, rules: Option<&Value>, name: &str, label: String| {
         // Cleanuparr allows two seeding rules with one name, and the write goes to the first.
         let theirs = entries(rules)
             .filter(|r| name_of(r).is_some_and(|n| fold(n) == fold(name)))
             .any(|r| !id_of(r).is_some_and(|id| record.owns(list, id)));
         if theirs {
-            found.insert(label);
+            let cleaner = if list.starts_with("seeding/") {
+                DOWNLOAD_CLEANER
+            } else {
+                QUEUE_CLEANER
+            };
+            found.insert(label, cleaner);
         }
     };
     if let Some(queue) = inputs.queue.filter(|_| inputs.cfg.queue_cleaner_enabled) {

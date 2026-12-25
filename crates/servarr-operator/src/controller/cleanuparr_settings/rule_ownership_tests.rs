@@ -92,3 +92,13 @@ fn the_watch_of_owned_config_maps_leaves_out_the_record() {
 
     assert_eq!(selector.as_deref(), Some("!servarr.dev/rule-record"));
 }
+
+proptest::proptest! {
+    #[test]
+    fn a_folded_name_ignores_case_and_outer_spaces(name in "[a-zA-Z0-9 _-]{0,12}", pad in "[ ]{0,3}") {
+        let folded = super::fold(&name);
+
+        proptest::prop_assert_eq!(&super::fold(&folded), &folded);
+        proptest::prop_assert_eq!(super::fold(&format!("{pad}{}{pad}", name.to_uppercase())), folded);
+    }
+}

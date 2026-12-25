@@ -309,7 +309,7 @@ async fn apply_batch(
         failures.push(failure(
             f.reason,
             format!(
-                "{}; no cleanup rule was written and no cleaner was turned on",
+                "{}; no cleanup rule was created or updated, and no cleaner was turned on",
                 f.message
             ),
         ));

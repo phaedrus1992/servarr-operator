@@ -21,7 +21,7 @@ pub(super) struct Tracked {
     /// Each `transmissionRef` of the spec that names one saved client.
     pub matched: BTreeMap<String, String>,
     /// The writes that a user rule of the same name forbids.
-    blocked: BTreeSet<String>,
+    blocked: BTreeMap<String, &'static str>,
 }
 
 /// The rule lists for the sections, and the turn-off writes.
@@ -40,7 +40,7 @@ pub(super) async fn prepare(env: &Env<'_>, found: &Found<'_>) -> (Tracked, Lists
         saved_record: RuleOwnership::default(),
         usable: false,
         matched: BTreeMap::new(),
-        blocked: BTreeSet::new(),
+        blocked: BTreeMap::new(),
     };
     // A duplicate or unknown name fails the download section, which reports it.
     let lookup = rule_sync::match_cleaner_refs(env.cfg, &found.ids, &found.saved);
@@ -131,22 +131,15 @@ impl Tracked {
 
     /// Take out the writes that a user rule forbids. Returns one failure for each, and the
     /// cleaners that must stay off because a rule of the spec is missing.
-    pub(super) fn conflicts(&self, config: &mut Vec<Write>) -> (BTreeSet<&str>, Vec<Failure>) {
-        config.retain(|w| !self.blocked.contains(&w.name));
-        let held = self
-            .blocked
-            .iter()
-            .map(|name| {
-                if name.starts_with("seedingRule/") {
-                    DOWNLOAD_CLEANER
-                } else {
-                    QUEUE_CLEANER
-                }
-            })
-            .collect();
+    pub(super) fn conflicts(
+        &self,
+        config: &mut Vec<Write>,
+    ) -> (BTreeSet<&'static str>, Vec<Failure>) {
+        config.retain(|w| !self.blocked.contains_key(&w.name));
+        let held = self.blocked.values().copied().collect();
         let failures = self
             .blocked
-            .iter()
+            .keys()
             .map(|name| {
                 failure(
                     "ConfigurationRequired",

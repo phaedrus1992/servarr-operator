@@ -13,8 +13,8 @@ use super::plan::OrphanedError;
 use super::queue_doc;
 use super::rule_sync::{self, QueueRuleState};
 use super::{
-    Failure, Snapshot, Target, Write, WriteKind, failure, orphaned_write, plan, rules,
-    section_write,
+    DOWNLOAD_CLEANER, Failure, QUEUE_CLEANER, Snapshot, Target, Write, WriteKind, failure,
+    orphaned_write, plan, rules, section_write,
 };
 
 /// The writes of one feature section, and the failures that stopped its preparation (#981).
@@ -119,7 +119,7 @@ pub(super) fn queue(
     let mut enable = Vec::new();
     if let Some(on) = plan::with_enabled(&doc, true) {
         enable.push(section_write(
-            "queueCleaner",
+            QUEUE_CLEANER,
             ConfigSection::QueueCleaner,
             on,
         ));
@@ -184,7 +184,7 @@ pub(super) fn download(
     let mut enable = Vec::new();
     if let Some(on) = plan::with_enabled(&snap.download, true) {
         enable.push(section_write(
-            "downloadCleaner",
+            DOWNLOAD_CLEANER,
             ConfigSection::DownloadCleaner,
             on,
         ));

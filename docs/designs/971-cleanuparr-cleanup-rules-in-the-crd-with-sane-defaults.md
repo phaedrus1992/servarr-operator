@@ -79,6 +79,7 @@ The rule returns to its settings when it returns to the spec.
 A `transmissionRef` that names no one saved client can be any client.
 A seeding rule whose name such a ref holds in the spec is not turned off.
 The dead-torrent turn-offs wait until each dead-torrent ref resolves, and the unlinked turn-offs do the same.
+When two saved clients have the name of one cleaner ref, no cleaner ref counts as resolved.
 After a dead-torrent or unlinked entry is off, the record drops the client, so later settings of the user stay.
 
 The record ConfigMap has the label `servarr.dev/rule-record`, which the ConfigMap watch excludes.
