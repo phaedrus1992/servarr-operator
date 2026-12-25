@@ -9437,9 +9437,7 @@ mod tests {
         mount_servarrapp_finalizer_patch_mock(&mock_server, "my-sonarr").await;
 
         let app = make_deleting_app_with_finalizers("my-sonarr", "test");
-        let ctx = Arc::new(
-            Context::new(client.clone()).expect("test env has a readable WATCH_NAMESPACE"),
-        );
+        let ctx = Arc::new(Context::for_test(client.clone()));
         let result = reconcile(Arc::new(app), ctx).await;
 
         assert!(
@@ -9489,9 +9487,7 @@ mod tests {
         mount_servarrapp_finalizer_patch_mock(&mock_server, "my-sonarr").await;
 
         let app = make_deleting_app_with_finalizers("my-sonarr", "test");
-        let ctx = Arc::new(
-            Context::new(client.clone()).expect("test env has a readable WATCH_NAMESPACE"),
-        );
+        let ctx = Arc::new(Context::for_test(client.clone()));
 
         let result = reconcile(Arc::new(app), ctx).await;
 

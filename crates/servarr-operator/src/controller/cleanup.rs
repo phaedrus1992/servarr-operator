@@ -13,7 +13,7 @@ use super::cleanup_events::publish_cleanup_normal;
 use super::cleanup_instances::{Deleted, keep_first};
 #[cfg(test)]
 pub(super) use super::cleanup_seerr_kinds::{SeerrKind, seerr_remove_server};
-use super::sync_instances::syncing_instances;
+use super::sync_instances::{Scope, syncing_instances};
 
 /// Remove this app's registration from Prowlarr when the CR is deleted.
 ///
@@ -22,7 +22,7 @@ use super::sync_instances::syncing_instances;
 pub(crate) async fn cleanup_prowlarr_registration(
     client: &Client,
     app: &ServarrApp,
-    namespace: &str,
+    scope: impl Into<Scope<'_>>,
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
@@ -30,7 +30,7 @@ pub(crate) async fn cleanup_prowlarr_registration(
     let outcome = cleanup_prowlarr_registration_body(
         client,
         app,
-        namespace,
+        scope,
         recorder,
         obj_ref,
         base_url_override,
@@ -48,11 +48,13 @@ pub(crate) async fn cleanup_prowlarr_registration(
 pub(super) async fn cleanup_prowlarr_registration_body(
     client: &Client,
     app: &ServarrApp,
-    namespace: &str,
+    scope: impl Into<Scope<'_>>,
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
 ) -> Result<(), CleanupFailure> {
+    let scope = scope.into();
+    let namespace = scope.namespace;
     let app_name_str = servarr_resources::common::service_name(app);
     let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app)
         .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))?;
@@ -61,7 +63,7 @@ pub(super) async fn cleanup_prowlarr_registration_body(
     let app_url = format!("http://{app_name_str}.{namespace}.svc:{port}");
 
     // Find the Prowlarr instance
-    let instances = syncing_instances(client, namespace, AppType::Prowlarr)
+    let instances = syncing_instances(client, scope, AppType::Prowlarr)
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
     let target = Deleted {
@@ -89,20 +91,14 @@ pub(super) async fn cleanup_prowlarr_registration_body(
 pub(crate) async fn cleanup_seerr_registration(
     client: &Client,
     app: &ServarrApp,
-    namespace: &str,
+    scope: impl Into<Scope<'_>>,
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
 ) -> Result<(), anyhow::Error> {
-    let outcome = cleanup_seerr_registration_body(
-        client,
-        app,
-        namespace,
-        recorder,
-        obj_ref,
-        base_url_override,
-    )
-    .await;
+    let outcome =
+        cleanup_seerr_registration_body(client, app, scope, recorder, obj_ref, base_url_override)
+            .await;
     finish_cleanup(outcome, "Seerr", app, recorder, obj_ref).await
 }
 
@@ -176,11 +172,13 @@ async fn finish_cleanup(
 pub(super) async fn cleanup_seerr_registration_body(
     client: &Client,
     app: &ServarrApp,
-    namespace: &str,
+    scope: impl Into<Scope<'_>>,
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
 ) -> Result<(), CleanupFailure> {
+    let scope = scope.into();
+    let namespace = scope.namespace;
     let app_name_str = servarr_resources::common::service_name(app);
     let defaults_for_app = servarr_crds::AppDefaults::try_for_app(&app.spec.app)
         .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))?;
@@ -193,7 +191,7 @@ pub(super) async fn cleanup_seerr_registration_body(
     let app_hostname = format!("{app_name_str}.{namespace}.svc");
 
     // Find the Seerr instance
-    let instances = syncing_instances(client, namespace, AppType::Seerr)
+    let instances = syncing_instances(client, scope, AppType::Seerr)
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
     let target = Deleted {

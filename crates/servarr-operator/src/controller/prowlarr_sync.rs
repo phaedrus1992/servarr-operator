@@ -13,7 +13,7 @@ pub(super) async fn sync_prowlarr_apps(
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
 ) -> Result<(), TenantSafeMessage> {
-    let sync = Sync {
+    let sync = Registrar {
         api: prowlarr_client(client, prowlarr, base_url_override).await?,
         name: prowlarr.name_any(),
     };
@@ -157,12 +157,12 @@ fn registration(app: &DiscoveredApp) -> Option<ProwlarrApp> {
     })
 }
 
-struct Sync {
+struct Registrar {
     api: servarr_api::ProwlarrClient,
     name: String,
 }
 
-impl Sync {
+impl Registrar {
     async fn add_or_update(
         &self,
         app: &DiscoveredApp,
@@ -172,10 +172,10 @@ impl Sync {
         let Some(mut wanted) = registration(app) else {
             return;
         };
-        let outcome = match held {
+        let (verb, outcome) = match held {
             None => {
                 info!(prowlarr = %self.name, app = %app.name, "adding application to Prowlarr");
-                self.api.add_application(&wanted).await.map(|_| ())
+                ("add", self.api.add_application(&wanted).await.map(|_| ()))
             }
             // The operator manages the key, so a rotated Secret must reach Prowlarr.
             Some(held) if held.name == app.name && field(held, "apiKey") == Some(&app.api_key) => {
@@ -194,13 +194,16 @@ impl Sync {
                 };
                 info!(prowlarr = %self.name, app = %app.name, "updating Prowlarr application");
                 wanted.id = Some(id);
-                self.api.update_application(id, &wanted).await.map(|_| ())
+                (
+                    "update",
+                    self.api.update_application(id, &wanted).await.map(|_| ()),
+                )
             }
         };
         if let Err(e) = outcome {
             let summary = e.log_summary();
             warn!(app = %app.name, error = %summary,
-                "failed to write the Prowlarr application");
+                "failed to {verb} the Prowlarr application");
             failed.push(format!("{} {}: {summary}", app.app_type, app.name));
         }
     }

@@ -3,47 +3,64 @@
 use kube::api::{Api, ListParams};
 use kube::{Client, ResourceExt};
 use servarr_crds::{AppType, ServarrApp};
-use tracing::debug;
+
+/// The namespace of a deleted or new app, and how far the operator can look for instances.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Scope<'a> {
+    pub(super) namespace: &'a str,
+    /// The operator watches every namespace.
+    pub(super) cluster_wide: bool,
+}
+
+/// One namespace only.
+impl<'a> From<&'a str> for Scope<'a> {
+    fn from(namespace: &'a str) -> Self {
+        Self {
+            namespace,
+            cluster_wide: false,
+        }
+    }
+}
 
 /// The namespace that this instance syncs, or `None` when its sync is off.
 fn sync_target(app: &ServarrApp) -> Option<String> {
     let scope = match app.spec.app {
-        AppType::Prowlarr => {
-            let sync = app.spec.prowlarr_sync.as_ref().filter(|s| s.enabled)?;
-            sync.namespace_scope.clone()
-        }
-        AppType::Seerr => {
-            let sync = app.spec.seerr_sync.as_ref().filter(|s| s.enabled)?;
-            sync.namespace_scope.clone()
-        }
+        AppType::Prowlarr => app
+            .spec
+            .prowlarr_sync
+            .as_ref()
+            .filter(|s| s.enabled)?
+            .namespace_scope
+            .clone(),
+        AppType::Seerr => app
+            .spec
+            .seerr_sync
+            .as_ref()
+            .filter(|s| s.enabled)?
+            .namespace_scope
+            .clone(),
         _ => return None,
     };
     scope.or_else(|| app.namespace())
 }
 
-/// Each instance of `kind` that syncs `namespace`, from every namespace that the operator
-/// can list.
+/// Each instance of `kind` that syncs the namespace of `scope`, from every namespace that
+/// the operator watches.
 pub(super) async fn syncing_instances(
     client: &Client,
-    namespace: &str,
+    scope: Scope<'_>,
     kind: AppType,
 ) -> Result<Vec<ServarrApp>, kube::Error> {
-    let params = ListParams::default();
-    let list = match Api::<ServarrApp>::all(client.clone()).list(&params).await {
-        // A namespaced operator cannot list the cluster, and it syncs its own namespace only.
-        // A real fault, such as a missing CRD, shows again in the namespaced list.
-        Err(kube::Error::Api(status)) if matches!(status.code, 403 | 404) => {
-            debug!(%namespace, "no cluster-wide list; reading the instances of one namespace");
-            Api::<ServarrApp>::namespaced(client.clone(), namespace)
-                .list(&params)
-                .await?
-        }
-        other => other?,
+    let api = if scope.cluster_wide {
+        Api::<ServarrApp>::all(client.clone())
+    } else {
+        Api::namespaced(client.clone(), scope.namespace)
     };
+    let list = api.list(&ListParams::default()).await?;
     Ok(list
         .items
         .into_iter()
-        .filter(|a| a.spec.app == kind && sync_target(a).as_deref() == Some(namespace))
+        .filter(|a| a.spec.app == kind && sync_target(a).as_deref() == Some(scope.namespace))
         .collect())
 }
 
@@ -54,6 +71,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const CLUSTER: &str = "/apis/servarr.dev/v1alpha1/servarrapps";
+    const NAMESPACE: &str = "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps";
 
     fn prowlarr(name: &str, namespace: &str, sync: serde_json::Value) -> serde_json::Value {
         serde_json::json!({
@@ -63,22 +81,26 @@ mod tests {
         })
     }
 
-    fn list(items: serde_json::Value) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
-            "metadata": {}, "items": items
-        }))
+    async fn mount(server: &MockServer, at: &str, items: serde_json::Value) {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
+                "metadata": {}, "items": items
+            })))
+            .mount(server)
+            .await;
     }
 
-    async fn names(server: &MockServer) -> Vec<String> {
+    async fn names(server: &MockServer, cluster_wide: bool) -> Result<Vec<String>, kube::Error> {
         let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
         let client = Client::try_from(config).expect("client");
-        syncing_instances(&client, "media", AppType::Prowlarr)
-            .await
-            .expect("list")
-            .iter()
-            .map(ResourceExt::name_any)
-            .collect()
+        let scope = Scope {
+            namespace: "media",
+            cluster_wide,
+        };
+        let found = syncing_instances(&client, scope, AppType::Prowlarr).await?;
+        Ok(found.iter().map(ResourceExt::name_any).collect())
     }
 
     #[tokio::test]
@@ -86,43 +108,42 @@ mod tests {
         let server = MockServer::start().await;
         let scoped = serde_json::json!({ "enabled": true, "namespaceScope": "media" });
         let own = serde_json::json!({ "enabled": true });
-        Mock::given(method("GET"))
-            .and(path(CLUSTER))
-            .respond_with(list(serde_json::json!([
-                prowlarr("scoped", "infra", scoped),
-                prowlarr("local", "media", own.clone()),
-                prowlarr("elsewhere", "infra", own),
-                prowlarr("off", "media", serde_json::json!({ "enabled": false })),
-            ])))
-            .mount(&server)
-            .await;
+        let items = serde_json::json!([
+            prowlarr("scoped", "infra", scoped),
+            prowlarr("local", "media", own.clone()),
+            prowlarr("elsewhere", "infra", own),
+            prowlarr("off", "media", serde_json::json!({ "enabled": false })),
+        ]);
+        mount(&server, CLUSTER, items).await;
 
-        assert_eq!(names(&server).await, ["scoped", "local"]);
+        assert_eq!(
+            names(&server, true).await.expect("list"),
+            ["scoped", "local"]
+        );
     }
 
     #[tokio::test]
-    async fn a_refused_cluster_list_reads_the_namespace() {
+    async fn a_namespaced_operator_reads_its_namespace_only() {
+        let server = MockServer::start().await;
+        let own = serde_json::json!({ "enabled": true });
+        mount(
+            &server,
+            NAMESPACE,
+            serde_json::json!([prowlarr("local", "media", own)]),
+        )
+        .await;
+
+        assert_eq!(names(&server, false).await.expect("list"), ["local"]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_cluster_list_is_an_error() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path(CLUSTER))
-            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
-                "kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure",
-                "message": "forbidden", "reason": "Forbidden", "code": 403
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps",
-            ))
-            .respond_with(list(serde_json::json!([prowlarr(
-                "local",
-                "media",
-                serde_json::json!({ "enabled": true })
-            )])))
+            .respond_with(ResponseTemplate::new(403))
             .mount(&server)
             .await;
 
-        assert_eq!(names(&server).await, ["local"]);
+        assert!(names(&server, true).await.is_err());
     }
 }

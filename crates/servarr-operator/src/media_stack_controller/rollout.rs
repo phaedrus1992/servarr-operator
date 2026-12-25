@@ -48,7 +48,7 @@ pub(super) async fn roll_out(
     };
     for (&tier, apps) in tiers {
         if tier > 0 && !done.all_previous_ready {
-            if !timed_out(blocked_since) {
+            if !timed_out(blocked_since, chrono::Utc::now()) {
                 done.app_statuses.extend(waiting(tier, apps));
                 continue;
             }
@@ -89,11 +89,11 @@ pub(super) async fn roll_out(
 }
 
 /// Whether a tier that was blocked since `since` waited long enough.
-fn timed_out(since: Option<&str>) -> bool {
+fn timed_out(since: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
     since
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .is_some_and(|since| {
-            let waited = chrono::Utc::now() - since.with_timezone(&chrono::Utc);
+            let waited = now - since.with_timezone(&chrono::Utc);
             waited.num_seconds() >= TIER_TIMEOUT_SECS
         })
 }
@@ -171,10 +171,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_old_timestamp_times_out() {
-        assert!(!timed_out(None));
-        assert!(!timed_out(Some("not a time")));
-        assert!(!timed_out(Some(&chrono_now())));
-        assert!(timed_out(Some("2020-01-01T00:00:00Z")));
+    fn a_missing_or_bad_timestamp_never_times_out() {
+        let now = chrono::Utc::now();
+
+        assert!(!timed_out(None, now));
+        assert!(!timed_out(Some("not a time"), now));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_tier_times_out_from_the_limit_on(waited in 0..=2 * TIER_TIMEOUT_SECS) {
+            let since = "2026-01-01T00:00:00Z";
+            let start: chrono::DateTime<chrono::Utc> = since.parse().expect("time");
+            let now = start + chrono::Duration::seconds(waited);
+
+            proptest::prop_assert_eq!(
+                timed_out(Some(since), now),
+                waited >= TIER_TIMEOUT_SECS
+            );
+        }
     }
 }

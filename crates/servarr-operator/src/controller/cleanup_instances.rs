@@ -23,6 +23,16 @@ pub(super) struct Deleted<'a> {
     pub(super) base_url_override: Option<&'a str>,
 }
 
+/// The name of an instance, with its namespace when that is not the namespace of the app.
+fn label(app: &ServarrApp, instance: &ServarrApp) -> String {
+    match instance.namespace() {
+        Some(ns) if Some(&ns) != app.namespace().as_ref() => {
+            format!("{ns}/{}", instance.name_any())
+        }
+        _ => instance.name_any(),
+    }
+}
+
 /// Log a failed instance. The kept failure names each instance that must hold the finalizer.
 pub(super) fn keep_first(
     kept: &mut Option<CleanupFailure>,
@@ -33,7 +43,7 @@ pub(super) fn keep_first(
     let Err(mut failure) = outcome else {
         return;
     };
-    let name = instance.name_any();
+    let name = label(app, instance);
     warn!(app = %app.name_any(), instance = %name, error = %failure.error,
         "cleanup of one instance failed");
     failure.tenant_msg = TenantSafeMessage::new(format!("{name}: {}", failure.tenant_msg));
@@ -70,7 +80,7 @@ impl Deleted<'_> {
         kind: &str,
         instance: &ServarrApp,
     ) -> Result<Option<(String, String)>, CleanupFailure> {
-        let name = instance.name_any();
+        let name = label(self.app, instance);
         let Some(secret) = instance.spec.api_key_secret.as_deref() else {
             warn!(app = %self.app.name_any(), instance = %name,
                 "the instance has no apiKeySecret; remove the registration by hand");
@@ -114,7 +124,7 @@ impl Deleted<'_> {
         let Some((url, key)) = self.connect("Prowlarr", prowlarr).await? else {
             return Ok(());
         };
-        let name = prowlarr.name_any();
+        let name = label(self.app, prowlarr);
         let client = servarr_api::ProwlarrClient::new(&url, &key)
             .cleanup_map_err("failed to create Prowlarr client", |e| e.log_summary())?;
         let existing = client.list_applications().await.cleanup_map_err_transient(
@@ -168,8 +178,8 @@ impl Deleted<'_> {
         };
         let client = servarr_api::SeerrClient::new(&url, &key);
         let removed = seerr_remove_server(&client, self.app, hostname, port, kind).await;
-        if tolerate_absent(removed, &seerr.name_any())? == Some(true) {
-            let from = format!("Seerr {}", seerr.name_any());
+        if tolerate_absent(removed, &label(self.app, seerr))? == Some(true) {
+            let from = format!("Seerr {}", label(self.app, seerr));
             self.publish("SeerrCleanup", &from).await;
         }
         Ok(())
