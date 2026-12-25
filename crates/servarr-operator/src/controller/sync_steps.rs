@@ -166,19 +166,30 @@ pub(super) async fn maybe_sync_maintainerr(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_maintainerr_servers(client, app, target_ns, base_url_override).await;
+    let ok_message = maintainerr_synced(result.as_deref().unwrap_or_default());
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::MAINTAINERR_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new(
-                "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr",
-            ),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Maintainerr sync failed",
         },
         &app.name_any(),
         &now,
+    ))
+}
+
+/// The message of a successful sync, which names each instance that Maintainerr cannot hold.
+fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
+    let synced = "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr";
+    if skipped.is_empty() {
+        return TenantSafeMessage::new(synced);
+    }
+    TenantSafeMessage::new(format!(
+        "{synced}. Maintainerr holds one Seerr and one Tautulli, so these are skipped: {}",
+        skipped.join(", ")
     ))
 }
 

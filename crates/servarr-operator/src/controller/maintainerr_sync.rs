@@ -1,0 +1,337 @@
+//! Sync the *arr apps, Seerr, Tautulli and Plex into Maintainerr.
+
+use super::*;
+use std::collections::HashSet;
+
+use servarr_api::{ApiError, MaintainerrClient, SecretError};
+
+/// Sync Sonarr, Radarr, Seerr, Tautulli, and Plex into Maintainerr.
+///
+/// Called on every reconcile when `maintainerr_sync.enabled` is true. Maintainerr holds any number
+/// of Sonarr and Radarr servers, and one Seerr and one Tautulli. Plex has no `apiKeySecret`, so it
+/// is looked up apart from the other apps and uses the token of `plexTokenSecret`.
+///
+/// The Sonarr and Radarr servers that Maintainerr already holds are skipped, so repeated
+/// reconciles add no duplicates.
+///
+/// Returns the names of the instances that Maintainerr cannot hold.
+///
+/// # Errors
+///
+/// Returns a message that names each failed step. A failure of one app does not stop the others,
+/// but a failed list of the registered servers stops the sync, to prevent duplicates (#199).
+pub(super) async fn sync_maintainerr_servers(
+    client: &Client,
+    maintainerr: &ServarrApp,
+    target_ns: &str,
+    base_url_override: Option<&str>,
+) -> Result<Vec<String>, TenantSafeMessage> {
+    let name = maintainerr.name_any();
+    let target = Target {
+        api: maintainerr_client(client, maintainerr, base_url_override).await?,
+        name: &name,
+    };
+    // One entry per failure, so the condition names each of them.
+    let mut failed: Vec<String> = Vec::new();
+    let token = plex_token(client, maintainerr, &mut failed).await;
+    let found = discover_apps(client, target_ns).await?;
+    failed.extend(
+        found
+            .unreadable
+            .iter()
+            .filter(|(kind, ..)| !matches!(kind, AppType::Lidarr))
+            .map(|(kind, app, cause)| {
+                format!("{kind} {app}: cannot read the API key Secret: {cause}")
+            }),
+    );
+    let plex = match token {
+        Some(token) => find_plex(client, target_ns, &name, &mut failed)
+            .await
+            .map(|plex| (plex, token)),
+        None => None,
+    };
+
+    let registered = target.registered().await?;
+    let skipped = target.register(&found.apps, &registered, &mut failed).await;
+    if let Some((plex, token)) = plex {
+        target.set_plex(&plex, &token, &mut failed).await;
+    }
+
+    let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+    info!(maintainerr = %name, failures, skipped = skipped.len(), "Maintainerr sync complete");
+    if failures > 0 {
+        let message = cross_app::failure_message(failures, "Maintainerr", &failed);
+        return Err(TenantSafeMessage::new(message));
+    }
+    Ok(skipped)
+}
+
+/// A client with the operator-managed API key of Maintainerr.
+async fn maintainerr_client(
+    client: &Client,
+    maintainerr: &ServarrApp,
+    base_url_override: Option<&str>,
+) -> Result<MaintainerrClient, TenantSafeMessage> {
+    let ns = maintainerr.namespace().unwrap_or_else(|| "default".into());
+    let secret = servarr_resources::common::child_name(maintainerr, "api-key");
+    let key = servarr_api::read_secret_key(client, &ns, &secret, "api-key")
+        .await
+        .map_err(|e| {
+            TenantSafeMessage::new(format!(
+                "failed to read Maintainerr API key: {}",
+                e.public_summary()
+            ))
+        })?;
+    let defaults = servarr_crds::AppDefaults::try_for_app(&maintainerr.spec.app)
+        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
+    let service = maintainerr
+        .spec
+        .service
+        .as_ref()
+        .unwrap_or(&defaults.service);
+    // A service with no port must not give a URL with the wrong port.
+    let port = service.ports.first().map(|p| p.port).ok_or_else(|| {
+        TenantSafeMessage::new(
+            "Maintainerr service spec has no ports; check spec.service or app defaults",
+        )
+    })?;
+    let url = base_url_override.map(str::to_owned).unwrap_or_else(|| {
+        let name = servarr_resources::common::service_name(maintainerr);
+        format!("http://{name}.{ns}.svc:{port}")
+    });
+    MaintainerrClient::new(&url, &key).map_err(|e| {
+        TenantSafeMessage::new(format!(
+            "failed to create Maintainerr client: {}",
+            e.log_summary()
+        ))
+    })
+}
+
+/// The token of `plexTokenSecret`. A missing Secret means that the user does not use Plex.
+///
+/// A Kubernetes error fails the sync. A Secret without a usable key only logs, because a retry
+/// does not add the key.
+async fn plex_token(
+    client: &Client,
+    maintainerr: &ServarrApp,
+    failed: &mut Vec<String>,
+) -> Option<String> {
+    let secret = maintainerr
+        .spec
+        .maintainerr_sync
+        .as_ref()?
+        .plex_token_secret
+        .as_ref()?;
+    let ns = maintainerr.namespace().unwrap_or_else(|| "default".into());
+    let name = maintainerr.name_any();
+    match servarr_api::read_secret_key(client, &ns, secret, "plex-token").await {
+        Ok(token) => return Some(token),
+        Err(SecretError::Kube(e)) if servarr_api::k8s::is_kube_not_found(&e) => {
+            debug!(maintainerr = %name, %secret, namespace = %ns,
+                "Plex token secret not found; Plex will not be configured");
+        }
+        Err(SecretError::Kube(e)) => {
+            warn!(maintainerr = %name, %secret, namespace = %ns, error = %kube_err_summary(&e),
+                "failed to read Plex token secret due to Kubernetes API error");
+            failed.push("plex token: cannot read the Secret".to_string());
+        }
+        Err(e) => {
+            warn!(maintainerr = %name, %secret, namespace = %ns, error = %e,
+                "failed to read Plex token secret; Plex will not be configured");
+        }
+    }
+    None
+}
+
+async fn find_plex(
+    client: &Client,
+    target_ns: &str,
+    maintainerr_name: &str,
+    failed: &mut Vec<String>,
+) -> Option<ServarrApp> {
+    let apps = Api::<ServarrApp>::namespaced(client.clone(), target_ns);
+    match apps.list(&kube::api::ListParams::default()).await {
+        Ok(list) => list.items.into_iter().find(|a| a.spec.app == AppType::Plex),
+        Err(e) => {
+            warn!(maintainerr = %maintainerr_name, error = %kube_err_summary(&e),
+                "failed to list apps in target namespace; Plex will not be configured");
+            failed.push("plex: cannot list the apps of the target namespace".to_string());
+            None
+        }
+    }
+}
+
+/// The names of the servers that Maintainerr already holds.
+struct Registered {
+    sonarr: HashSet<String>,
+    radarr: HashSet<String>,
+}
+
+fn list_failed(step: &str, maintainerr: &str, e: &ApiError) -> TenantSafeMessage {
+    let summary = e.log_summary();
+    error!(%maintainerr, step, error = %summary,
+        "failed to list existing servers from Maintainerr; aborting sync to prevent duplicates");
+    TenantSafeMessage::new(format!("{step} failed: {summary}"))
+}
+
+struct Target<'a> {
+    api: MaintainerrClient,
+    name: &'a str,
+}
+
+impl Target<'_> {
+    async fn registered(&self) -> Result<Registered, TenantSafeMessage> {
+        let sonarr = self
+            .api
+            .list_sonarr()
+            .await
+            .map_err(|e| list_failed("list_sonarr", self.name, &e))?;
+        let radarr = self
+            .api
+            .list_radarr()
+            .await
+            .map_err(|e| list_failed("list_radarr", self.name, &e))?;
+        Ok(Registered {
+            sonarr: sonarr.into_iter().map(|s| s.name).collect(),
+            radarr: radarr.into_iter().map(|s| s.name).collect(),
+        })
+    }
+
+    /// Register the discovered apps, and return the ones that Maintainerr cannot hold.
+    async fn register(
+        &self,
+        apps: &[DiscoveredApp],
+        registered: &Registered,
+        failed: &mut Vec<String>,
+    ) -> Vec<String> {
+        let mut single: Vec<AppType> = Vec::new();
+        let mut skipped = Vec::new();
+        for app in apps {
+            let result = match app.app_type {
+                AppType::Sonarr if !registered.sonarr.contains(&app.name) => self
+                    .api
+                    .add_sonarr(&app.name, &app.base_url(), &app.api_key)
+                    .await
+                    .map(|_| ()),
+                AppType::Radarr if !registered.radarr.contains(&app.name) => self
+                    .api
+                    .add_radarr(&app.name, &app.base_url(), &app.api_key)
+                    .await
+                    .map(|_| ()),
+                AppType::Seerr | AppType::Tautulli if single.contains(&app.app_type) => {
+                    skipped.push(format!("{} {}", app.app_type, app.name));
+                    continue;
+                }
+                AppType::Seerr => self.api.set_seerr(&app.base_url(), &app.api_key).await,
+                AppType::Tautulli => self.api.set_tautulli(&app.base_url(), &app.api_key).await,
+                _ => continue,
+            };
+            match result {
+                Ok(()) => {
+                    info!(maintainerr = %self.name, app = %app.name, app_type = %app.app_type,
+                        "synced an app into Maintainerr");
+                    single.push(app.app_type.clone());
+                }
+                Err(e) => {
+                    let summary = e.log_summary();
+                    warn!(maintainerr = %self.name, app = %app.name, error = %summary,
+                        "failed to sync an app to Maintainerr");
+                    failed.push(format!("{} {}: {summary}", app.app_type, app.name));
+                }
+            }
+        }
+        skipped
+    }
+
+    /// Set the Plex server. Maintainerr refuses the server settings until it holds a token (#156).
+    async fn set_plex(&self, plex: &ServarrApp, token: &str, failed: &mut Vec<String>) {
+        let name = plex.name_any();
+        let service = match plex_service(plex) {
+            Ok(service) => service,
+            Err(e) => {
+                warn!(maintainerr = %self.name, plex = %name, error = %e,
+                    "failed to load app defaults for Plex");
+                failed.push(format!("plex {name}: cannot load the app defaults"));
+                return;
+            }
+        };
+        let Some(port) = service.ports.first().map(|p| p.port as u16) else {
+            warn!(maintainerr = %self.name, plex = %name,
+                "Plex service spec has no ports; cannot sync to Maintainerr");
+            failed.push(format!("plex {name}: the Service has no ports"));
+            return;
+        };
+        let ns = plex.namespace().unwrap_or_else(|| "default".into());
+        let host = format!("{}.{ns}.svc", servarr_resources::common::service_name(plex));
+        info!(maintainerr = %self.name, plex = %name, "syncing Plex into Maintainerr");
+        if let Err(e) = self.api.set_plex_token(token).await {
+            let summary = e.log_summary();
+            warn!(maintainerr = %self.name, plex = %name, error = %summary,
+                "failed to set Plex token in Maintainerr");
+            failed.push(format!("plex {name} token: {summary}"));
+        } else if let Err(e) = self.api.set_plex(&host, port).await {
+            let summary = e.log_summary();
+            warn!(maintainerr = %self.name, plex = %name, error = %summary,
+                "failed to set Plex hostname/port in Maintainerr");
+            failed.push(format!("plex {name} address: {summary}"));
+        }
+    }
+}
+
+fn plex_service(plex: &ServarrApp) -> Result<servarr_crds::ServiceSpec, String> {
+    if let Some(service) = plex.spec.service.as_ref() {
+        return Ok(service.clone());
+    }
+    servarr_crds::AppDefaults::try_for_app(&plex.spec.app)
+        .map(|defaults| defaults.service)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn found(name: &str, app_type: AppType) -> DiscoveredApp {
+        DiscoveredApp {
+            name: name.to_string(),
+            uid: name.to_string(),
+            app_type,
+            host: format!("{name}.test.svc"),
+            port: 80,
+            api_key: "k".to_string(),
+            instance: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_seerr_and_tautulli_are_reported_as_skipped() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "OK", "code": 1, "message": ""
+            })))
+            .mount(&server)
+            .await;
+        let target = Target {
+            api: MaintainerrClient::new(&server.uri(), "key").expect("client"),
+            name: "maintainerr",
+        };
+        let apps = [
+            found("seerr-a", AppType::Seerr),
+            found("seerr-b", AppType::Seerr),
+            found("tautulli-a", AppType::Tautulli),
+            found("tautulli-b", AppType::Tautulli),
+        ];
+        let registered = Registered {
+            sonarr: HashSet::new(),
+            radarr: HashSet::new(),
+        };
+        let mut failed = Vec::new();
+
+        let skipped = target.register(&apps, &registered, &mut failed).await;
+
+        assert_eq!(failed, Vec::<String>::new());
+        assert_eq!(skipped, ["seerr seerr-b", "tautulli tautulli-b"]);
+    }
+}
