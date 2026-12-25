@@ -40,7 +40,7 @@ const QUEUE_CLEANER: &str = "queueCleaner";
 const DOWNLOAD_CLEANER: &str = "downloadCleaner";
 
 /// The reason and the text of a step that stopped the reconcile.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Failure {
     reason: &'static str,
     message: String,
