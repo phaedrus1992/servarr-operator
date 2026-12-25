@@ -21,12 +21,8 @@ pub(super) async fn sync_bazarr_apps(
     let mut errors = FirstError::default();
 
     // An app that Bazarr needs and the operator cannot read is not a successful sync.
-    let unreadable = found
-        .unreadable
-        .iter()
-        .find(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr));
-    if let Some((_, name, _)) = unreadable {
-        errors.keep(format!("cannot read the API key Secret of {name}"));
+    if let Some(message) = unreadable_arr(&found) {
+        errors.keep(message);
     }
     for app in &found.apps {
         configure(&bazarr_client, &bazarr.name_any(), app, &mut errors).await;
@@ -40,6 +36,14 @@ pub(super) async fn sync_bazarr_apps(
         disable_vanished(&bazarr_client, &bazarr.name_any(), &found, &mut errors).await;
     }
     errors.into_result()
+}
+
+fn unreadable_arr(found: &Discovery) -> Option<String> {
+    found
+        .unreadable
+        .iter()
+        .find(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .map(|(_, name, _)| format!("cannot read the API key Secret of {name}"))
 }
 
 #[derive(Default)]
@@ -97,20 +101,20 @@ async fn configure(
     app: &DiscoveredApp,
     errors: &mut FirstError,
 ) {
-    let (step, result): (&str, Result<(), ApiError>) = match app.app_type {
-        AppType::Sonarr => (
-            "configure_sonarr",
-            bazarr
-                .configure_sonarr(&app.host, app.port, &app.api_key)
-                .await,
-        ),
-        AppType::Radarr => (
-            "configure_radarr",
-            bazarr
-                .configure_radarr(&app.host, app.port, &app.api_key)
-                .await,
-        ),
+    let step = match app.app_type {
+        AppType::Sonarr => "configure_sonarr",
+        AppType::Radarr => "configure_radarr",
         _ => return,
+    };
+    info!(bazarr = %bazarr_name, app = %app.name, step, "syncing an app into Bazarr");
+    let result = if app.app_type == AppType::Sonarr {
+        bazarr
+            .configure_sonarr(&app.host, app.port, &app.api_key)
+            .await
+    } else {
+        bazarr
+            .configure_radarr(&app.host, app.port, &app.api_key)
+            .await
     };
     if let Err(e) = result {
         let summary = e.log_summary();
@@ -118,6 +122,13 @@ async fn configure(
             "failed to configure an app in Bazarr");
         errors.keep(format!("{step}({}) failed: {summary}", app.name));
     }
+}
+
+/// Whether the namespace has an app of this kind, with or without a readable API key.
+fn exists(found: &Discovery, kind: AppType) -> bool {
+    found.apps.iter().any(|a| a.app_type == kind)
+        || found.unreadable.iter().any(|(t, ..)| *t == kind)
+        || found.keyless.iter().any(|(t, ..)| *t == kind)
 }
 
 /// Turn off the integration of a kind that no app in the namespace has.
@@ -129,12 +140,7 @@ async fn disable_vanished(
     found: &Discovery,
     errors: &mut FirstError,
 ) {
-    let exists = |kind: AppType| {
-        found.apps.iter().any(|a| a.app_type == kind)
-            || found.unreadable.iter().any(|(t, ..)| *t == kind)
-            || found.keyless.iter().any(|(t, ..)| *t == kind)
-    };
-    if !exists(AppType::Sonarr) {
+    if !exists(found, AppType::Sonarr) {
         keep_failure(
             bazarr.disable_sonarr().await,
             "disable_sonarr",
@@ -142,7 +148,7 @@ async fn disable_vanished(
             errors,
         );
     }
-    if !exists(AppType::Radarr) {
+    if !exists(found, AppType::Radarr) {
         keep_failure(
             bazarr.disable_radarr().await,
             "disable_radarr",
@@ -162,5 +168,46 @@ fn keep_failure(
         let summary = e.log_summary();
         warn!(bazarr = %bazarr_name, step, error = %summary, "failed to turn off an app in Bazarr");
         errors.keep(format!("{step} failed: {summary}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nothing() -> Discovery {
+        Discovery {
+            apps: Vec::new(),
+            unreadable: Vec::new(),
+            keyless: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_app_without_a_usable_key_keeps_its_integration() {
+        let mut found = nothing();
+        assert!(!exists(&found, AppType::Sonarr));
+        found.keyless.push((AppType::Sonarr, "a".to_string()));
+        assert!(exists(&found, AppType::Sonarr));
+        found
+            .unreadable
+            .push((AppType::Radarr, "b".to_string(), "denied".to_string()));
+        assert!(exists(&found, AppType::Radarr));
+    }
+
+    #[test]
+    fn an_unreadable_arr_secret_is_an_error() {
+        let mut found = nothing();
+        found
+            .unreadable
+            .push((AppType::Seerr, "s".to_string(), "denied".to_string()));
+        assert_eq!(unreadable_arr(&found), None);
+        found
+            .unreadable
+            .push((AppType::Radarr, "movies".to_string(), "denied".to_string()));
+        assert_eq!(
+            unreadable_arr(&found).as_deref(),
+            Some("cannot read the API key Secret of movies")
+        );
     }
 }

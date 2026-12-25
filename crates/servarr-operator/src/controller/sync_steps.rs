@@ -183,7 +183,7 @@ pub(super) async fn maybe_sync_maintainerr(
 
 /// The message of a successful sync, which names each instance that Maintainerr cannot hold.
 fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
-    let synced = "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr";
+    let synced = "The apps of the namespace are synced into Maintainerr";
     if skipped.is_empty() {
         return TenantSafeMessage::new(synced);
     }

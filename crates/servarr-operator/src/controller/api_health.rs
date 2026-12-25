@@ -130,13 +130,13 @@ fn throttled(
 }
 
 fn unknown(reason: &str, message: String, now: &str) -> Condition {
-    Condition {
-        condition_type: condition_types::APP_HEALTHY.to_string(),
-        status: "Unknown".to_string(),
-        reason: reason.to_string(),
-        message,
-        last_transition_time: now.to_string(),
-    }
+    // Each caller passes sanitizer output (`log_summary` or `public_summary`).
+    Condition::unknown(
+        condition_types::APP_HEALTHY,
+        reason,
+        TenantSafeMessage::new(message),
+        now,
+    )
 }
 
 fn health_condition(
@@ -194,7 +194,11 @@ impl Target<'_> {
             AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
                 return self.servarr().await;
             }
-            AppType::Sabnzbd => self.sabnzbd().await?,
+            AppType::Sabnzbd => {
+                let api_key = self.api_key().await?;
+                self.answer(servarr_api::SabnzbdClient::new(&self.base_url, &api_key))
+                    .await
+            }
             AppType::Transmission => self.transmission(transmission_access).await,
             AppType::Jellyfin => {
                 self.answer(servarr_api::JellyfinClient::new(&self.base_url))
@@ -232,12 +236,6 @@ impl Target<'_> {
             }
             Err(e) => Ok((Err(self.no_client(&e)), None)),
         }
-    }
-
-    async fn sabnzbd(&self) -> Result<Result<bool, String>, Skip> {
-        let api_key = self.api_key().await?;
-        let client = servarr_api::SabnzbdClient::new(&self.base_url, &api_key);
-        Ok(self.answer(client).await)
     }
 
     async fn transmission(
@@ -385,4 +383,30 @@ pub(super) async fn check_update_available(
             now,
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_probe_result_has_its_status() {
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": "Sonarr" }
+        }))
+        .expect("app");
+        for (healthy, status, reason) in [
+            (Ok(true), "True", "Healthy"),
+            (Ok(false), "False", "Unhealthy"),
+            (Err("refused".to_string()), "Unknown", "ApiError"),
+        ] {
+            let condition = health_condition(&app, healthy, None, "2026-01-01T00:00:00Z");
+            assert_eq!(
+                (condition.status.as_str(), condition.reason.as_str()),
+                (status, reason)
+            );
+        }
+    }
 }
