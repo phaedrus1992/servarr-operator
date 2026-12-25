@@ -64,7 +64,7 @@ nfd:
   # The alias renames the subchart, and this keeps the resource names of the chart name.
   nameOverride: node-feature-discovery
   # gpuRules: when true (and nfd.enabled=true), installs NodeFeatureRule CRs that
-  # translate raw PCI/module NFD labels into semantic GPU labels:
+  # translate raw PCI and module features into semantic GPU labels:
   #   gpu.intel.com/i915=true, gpu.nvidia.com/present=true, gpu.amd.com/present=true
   gpuRules:
     # -- Install the GPU NodeFeatureRules. Requires `nfd.enabled`.

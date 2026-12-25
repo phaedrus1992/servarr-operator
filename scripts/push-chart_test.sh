@@ -22,7 +22,10 @@ case "$1" in
     ;;
   pull)
     if [[ -z "${PUBLISHED:-}" ]]; then
-      echo "Error: ${PULL_ERROR:-servarr-crds:1.0.0: not found}" >&2
+      # The text of Helm 4 for a version that GHCR does not have.
+      missing='failed to perform "FetchReference" on source:'
+      missing="$missing ghcr.io/owner/servarr/servarr-crds:1.0.0: not found"
+      echo "Error: ${PULL_ERROR:-$missing}" >&2
       exit 1
     fi
     cp "$PUBLISHED" "${@: -1}/servarr-crds-1.0.0.tgz"
@@ -76,11 +79,13 @@ fi
 said "already published with other content"
 [[ ! -s "$work/log" ]] || fail "nothing may be pushed or signed over other content"
 
-if run PULL_ERROR="unauthorized"; then
-  fail "an unknown registry fault must stop the push"
-fi
-said "cannot tell whether"
-[[ ! -s "$work/log" ]] || fail "nothing may be pushed after a registry fault"
+for fault in "unauthorized" 'exec: "docker-credential-x": executable file not found in PATH'; do
+  if run PULL_ERROR="$fault"; then
+    fail "an unknown registry fault must stop the push: $fault"
+  fi
+  said "cannot tell whether"
+  [[ ! -s "$work/log" ]] || fail "nothing may be pushed after a registry fault"
+done
 
 for step in sign verify; do
   if run COSIGN_FAILS="$step"; then

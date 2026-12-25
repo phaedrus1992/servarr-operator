@@ -38,13 +38,17 @@ mkdir "$work/published" "$work/local" "$work/remote"
 if pulled="$(helm pull "$registry/$name" --version "$version" -d "$work/published" 2>&1)"; then
   tar xzf "$package" -C "$work/local"
   tar xzf "$work/published/$name-$version.tgz" -C "$work/remote"
-  diff -r "$work/local" "$work/remote" >&2 ||
+  different=0
+  diff -r "$work/local" "$work/remote" >&2 || different=$?
+  [[ "$different" -le 1 ]] || die "cannot compare $name $version with the published chart"
+  [[ "$different" -eq 0 ]] ||
     die "$name $version is already published with other content. Bump the chart version."
   read_digest "$pulled" || die "helm pull printed no digest for $name $version"
   echo "$name $version is already published with the same content"
 else
-  # Only a missing version may be pushed. Another fault could hide a published one.
-  grep -qiE 'not found|name unknown' <<<"$pulled" ||
+  # Only a missing version may be pushed. Another fault could hide a published one, and its
+  # message can also say "not found", so match the reference of the version.
+  grep -qF "${registry#oci://}/$name:$version: not found" <<<"$pulled" ||
     die "cannot tell whether $name $version is published: $pulled"
   output="$(helm push "$package" "$registry" 2>&1)" ||
     die "helm push of $package to $registry failed: $output"

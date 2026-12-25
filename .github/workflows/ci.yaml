@@ -172,7 +172,13 @@ jobs:
             echo "::error::helm-docs did not generate every chart README"
             exit 1
           fi
-          git diff --exit-code -- 'charts/*/README.md'
+          # `git status` also lists a new README that no commit holds.
+          changed="$(git status --porcelain -- 'charts/*/README.md')"
+          if [[ -n "$changed" ]]; then
+            git diff -- 'charts/*/README.md'
+            echo "::error::The chart READMEs do not match the values: $changed"
+            exit 1
+          fi
 
       - name: Test the chart push script
         run: bash scripts/push-chart_test.sh
