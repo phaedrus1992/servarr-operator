@@ -7,6 +7,9 @@ use servarr_crds::{AppType, ServarrApp};
 
 use super::owned_delete::delete_if_owned;
 
+const DELETE_BY_HAND: &str = "Cannot check or delete the old rsync wrapper ConfigMap. \
+    Delete it by hand, or grant the operator get and delete on configmaps.";
+
 /// A ConfigMap that stays behind does no harm, so a failure is only logged. It must not
 /// stop the reconcile, which also removes keys and accounts.
 pub(super) async fn delete_wrapper_config(client: &Client, app: &ServarrApp, namespace: &str) {
@@ -16,13 +19,7 @@ pub(super) async fn delete_wrapper_config(client: &Client, app: &ServarrApp, nam
     let name = servarr_resources::common::child_name(app, "restricted-rsync");
     let api = Api::<ConfigMap>::namespaced(client.clone(), namespace);
     if let Err(error) = delete_if_owned(&api, &name, app).await {
-        tracing::warn!(
-            %name,
-            %namespace,
-            %error,
-            "Cannot check or delete the old rsync wrapper ConfigMap. Delete it by hand, or grant the \
-             operator get and delete on configmaps."
-        );
+        tracing::warn!(%name, %namespace, %error, "{DELETE_BY_HAND}");
     }
 }
 

@@ -3310,15 +3310,25 @@ async fn test_ssh_bastion_reconcile() {
         "name": "test-bastion",
         "uid": "test-uid-bastion",
     }]);
-    for verb in ["GET", "DELETE"] {
-        Mock::given(method(verb))
-            .and(path(old_config))
-            .respond_with(ResponseTemplate::new(200).set_body_json(owned.clone()))
-            .named("remove-restricted-rsync-cm")
-            .expect(1..)
-            .mount(&mock_server)
-            .await;
-    }
+    Mock::given(method("GET"))
+        .and(path(old_config))
+        .respond_with(ResponseTemplate::new(200).set_body_json(owned))
+        .mount(&mock_server)
+        .await;
+    // A refused delete must not stop the reconcile.
+    Mock::given(method("DELETE"))
+        .and(path(old_config))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "Forbidden", "code": 403,
+        })))
+        .named("remove-restricted-rsync-cm")
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
+    // With a subscriber the warning is built, so a bad field in it shows up here.
+    let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
 
     let result = servarr_operator::controller::reconcile(app, ctx).await;
     assert!(
