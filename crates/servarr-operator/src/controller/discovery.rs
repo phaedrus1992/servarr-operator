@@ -38,7 +38,7 @@ pub(super) fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> V
 }
 
 /// Result of a namespace discovery pass.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Discovery {
     pub(super) apps: Vec<DiscoveredApp>,
     /// Apps that have an `apiKeySecret` which the operator could not read.

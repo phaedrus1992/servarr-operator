@@ -334,6 +334,16 @@ mod tests {
 
     // ---- Prowlarr sync (#977) ----
 
+    #[test]
+    fn the_maintainerr_message_names_each_skipped_instance() {
+        let skipped = ["seerr b".to_string(), "tautulli c".to_string()];
+
+        let message = maintainerr_synced(&skipped);
+
+        assert!(message.as_ref().ends_with("skipped: seerr b, tautulli c"));
+        assert!(!maintainerr_synced(&[]).as_ref().contains("skipped"));
+    }
+
     #[tokio::test]
     async fn prowlarr_sync_returns_none_for_wrong_app_type() {
         let client = build_mock_client("http://localhost:1").await;
