@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sign both published Helm charts with cosign keyless signing. See `docs/image-verification.md` to verify a chart (#1114).
 - Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
 - Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator records the rules that it makes, and turns a rule off when it leaves the spec. It reports a rule of yours with the same name and does not change it, and it never deletes a rule (#971, #979).
@@ -119,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Install the operator chart with `nfd.enabled=true`. The values schema refused it, and the `nfd` settings never reached the subchart. NFD now applies the documented GPU detection settings, and its resource names do not change (#1114).
 - Refuse an empty or blank value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
 - Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).
 - Publish a `CredentialsRolloutSkipped` Warning Event when the admin Secret cannot be read. The pods did not roll, and only the operator log said so (#1119).
