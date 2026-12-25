@@ -218,6 +218,11 @@ mod tests {
         let action = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
 
         assert_eq!(action, Some(Action::await_change()));
+        let requests = server.received_requests().await.expect("requests");
+        assert!(
+            !requests.is_empty(),
+            "the cleanup must have called the API and failed"
+        );
     }
 
     /// A Sonarr app with the given metadata fields, and a context that calls `server`.

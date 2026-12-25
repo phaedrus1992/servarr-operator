@@ -139,7 +139,9 @@ pub(super) async fn patch_admin_credentials_checksum(
 
 /// Write the admin account of `app` over the API of the app.
 ///
-/// The Servarr v3 apps also get it here. Their checksum annotation only rolls the pods.
+/// The Servarr v3 apps and Prowlarr also get it here, and their checksum annotation only rolls
+/// the pods. For Transmission this checks the account that the pod wrote at its start. An app
+/// with no account API gets no condition.
 ///
 /// This is idempotent and safe to call on every reconcile cycle. It does not limit how often the
 /// Transmission check runs, because a limit hides a pod restart without authentication (#517).
