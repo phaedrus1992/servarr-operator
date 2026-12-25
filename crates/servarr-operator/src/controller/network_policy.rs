@@ -33,7 +33,9 @@ pub(super) async fn reconcile(
             .map_err(Error::Kube)?;
     } else if let Err(error) = delete_if_owned(&api, &name, app).await {
         tracing::warn!(%name, %namespace, %error, "Cannot check or delete the old NetworkPolicy");
-        events.push(stale_policy_event(&name));
+        // A leftover policy can still restrict the routes, so the open-routes warning
+        // could be false here.
+        return Ok(vec![stale_policy_event(&name)]);
     }
     events.extend(admin_account::open_first_run_warning(
         app,
@@ -48,9 +50,9 @@ fn stale_policy_event(name: &str) -> TenantEvent {
         type_: EventType::Warning,
         reason: "StaleNetworkPolicyNotDeleted",
         note: TenantSafeMessage::new(format!(
-            "Cannot check or delete the NetworkPolicy {name}, so it can still restrict the app. \
-             If the policy exists, delete it by hand. The operator needs get and delete on \
-             networkpolicies."
+            "Cannot check or delete the NetworkPolicy {name}. If it exists, it still \
+             restricts the app, so delete it by hand. If it does not exist, the app is not \
+             restricted. The operator needs get and delete on networkpolicies."
         )),
         action: "DeleteNetworkPolicy",
     }

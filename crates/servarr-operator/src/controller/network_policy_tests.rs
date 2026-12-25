@@ -77,7 +77,9 @@ async fn a_policy_of_someone_else_is_kept() {
     answer(&server, "GET", 200, policy("another"), 1).await;
     answer(&server, "DELETE", 200, policy("another"), 0).await;
 
-    run(&server, &app(false), Some("ops")).await;
+    let reasons = run(&server, &app(false), Some("ops")).await;
+
+    assert_eq!(reasons, ["FirstRunRoutesOpen"]);
 }
 
 #[tokio::test]
@@ -94,10 +96,7 @@ async fn a_failed_delete_is_reported_and_does_not_fail_the_reconcile() {
 
     let reasons = run(&server, &app(false), Some("ops")).await;
 
-    assert_eq!(
-        reasons,
-        ["StaleNetworkPolicyNotDeleted", "FirstRunRoutesOpen"]
-    );
+    assert_eq!(reasons, ["StaleNetworkPolicyNotDeleted"]);
 }
 
 /// The warning and the policy builder decide the same question in two crates.

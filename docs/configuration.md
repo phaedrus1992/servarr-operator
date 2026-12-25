@@ -536,6 +536,8 @@ Simple toggle to create a NetworkPolicy for the app. When `true`, the operator g
 
 For fine-grained control, use `networkPolicyConfig` instead (it takes precedence over this field).
 
+When an app turns its NetworkPolicy off, the operator deletes the policy that it made.
+
 ```yaml
 spec:
   networkPolicy: true
@@ -546,8 +548,6 @@ spec:
 ### `networkPolicyConfig`
 
 **Type:** `NetworkPolicyConfig` -- **Optional**
-
-When an app turns its NetworkPolicy off, the operator deletes the policy that it made.
 
 Fine-grained NetworkPolicy configuration. When set, takes precedence over the boolean `networkPolicy` field.
 

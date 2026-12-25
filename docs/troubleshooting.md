@@ -54,6 +54,9 @@ kubectl describe pod -l app.kubernetes.io/name=servarr-operator | grep -A5 Event
 
 Verify the ClusterRoleBinding references the correct ServiceAccount name and namespace.
 
+**`StaleNetworkPolicyNotDeleted` Warning Event:** an app turned `networkPolicy` off, and the operator cannot delete the old policy.
+Upgrade the Helm chart, which grants `get` and `delete` on NetworkPolicies, or delete the policy by hand.
+
 **CRD not installed:** The operator does not install or register the CRD itself -- it only reads the installed CRD at startup to warn if it looks stale relative to the operator build. Install (or upgrade) the CRD manually:
 
 ```bash
