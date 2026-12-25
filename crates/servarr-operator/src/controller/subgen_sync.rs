@@ -5,12 +5,14 @@ use super::*;
 /// Patch Jellyfin env vars onto the Subgen Deployment.
 ///
 /// Called on every reconcile when `subgen_sync.enabled` is true.
+///
+/// Returns one note for each Jellyfin app that Subgen does not use.
 pub(super) async fn sync_subgen_jellyfin(
     client: &Client,
     subgen: &ServarrApp,
     target_ns: &str,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let subgen_name = subgen.name_any();
     let ns = subgen.namespace().unwrap_or_else(|| "default".into());
 
@@ -26,11 +28,8 @@ pub(super) async fn sync_subgen_jellyfin(
             ))
         })?;
 
-    let jellyfin = match app_list
-        .items
-        .iter()
-        .find(|a| a.spec.app == AppType::Jellyfin)
-    {
+    let (primary, others) = pick_primary(app_list.items, AppType::Jellyfin);
+    let jellyfin = match &primary {
         Some(j) => j,
         None => {
             warn!(subgen = %subgen_name,
@@ -47,9 +46,11 @@ pub(super) async fn sync_subgen_jellyfin(
         None => {
             warn!(subgen = %subgen_name,
                 "subgen-sync: Jellyfin CR has no apiKeySecret, skipping");
-            return Err(TenantSafeMessage::new(
-                "Jellyfin CR has no apiKeySecret configured",
-            ));
+            return Err(TenantSafeMessage::new(format!(
+                "Jellyfin {} has no apiKeySecret. The primary is the app with no \
+                     spec.instance, or else the first by name",
+                jellyfin.name_any()
+            )));
         }
     };
     // Verify the secret is readable; the Deployment will reference it via secretKeyRef.
@@ -70,7 +71,8 @@ pub(super) async fn sync_subgen_jellyfin(
         .service
         .as_ref()
         .unwrap_or(&jf_defaults.service);
-    let jf_port = jf_svc_spec.ports.first().map(|p| p.port).unwrap_or(8096);
+    // Jellyfin listens on 8096, so `url_port` is not the fallback here.
+    let jf_port = jf_svc_spec.ports.first().map_or(8096, |p| p.port);
     let jf_url = base_url_override
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{jf_app_name}.{target_ns}.svc:{jf_port}"));
@@ -117,5 +119,8 @@ pub(super) async fn sync_subgen_jellyfin(
         })?;
 
     info!(subgen = %subgen_name, jellyfin = %jf_app_name, "subgen-sync: injected Jellyfin env vars");
-    Ok(())
+    Ok(others
+        .iter()
+        .map(|app| format!("jellyfin {app} (Subgen holds one)"))
+        .collect())
 }

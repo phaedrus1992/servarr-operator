@@ -237,7 +237,7 @@ fn admin_base_url(app: &ServarrApp, ns: &str, over: Option<&str>) -> Result<Stri
         e.to_string()
     })?;
     let service = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = service.ports.first().map(|p| p.port).unwrap_or(80);
+    let port = service.url_port();
     let app_name = servarr_resources::common::service_name(app);
     Ok(format!("http://{app_name}.{ns}.svc:{port}"))
 }

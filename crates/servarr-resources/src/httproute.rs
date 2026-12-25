@@ -23,7 +23,7 @@ pub fn build(app: &ServarrApp) -> Result<Option<DynamicObject>, String> {
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let first_port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+    let first_port = svc_spec.url_port();
 
     let name = common::app_name(app);
     let ns = common::app_namespace(app);

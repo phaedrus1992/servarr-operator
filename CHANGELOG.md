@@ -120,6 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Name each app that a Maintainerr, Bazarr or Subgen sync skips, and why, in the status condition. The condition said that all apps were synced. Each sync now picks the instance with no `spec.instance` first, then by name, and Bazarr names its failed writes (#1122, #1123).
+- Refuse an empty `service.ports` list. A sync used port 80 for such an app without a report (#1124).
 - Install the operator chart with `nfd.enabled=true`. The values schema refused it, and the `nfd` settings never reached the subchart. NFD now applies the documented GPU detection settings, and its resource names do not change (#1114).
 - Refuse an empty or blank value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
 - Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).

@@ -14,7 +14,7 @@ use servarr_api::{ApiError, MaintainerrClient, SecretError};
 /// The Sonarr and Radarr servers that Maintainerr already holds are skipped, so repeated
 /// reconciles add no duplicates.
 ///
-/// Returns the names of the instances that Maintainerr cannot hold.
+/// Returns one note for each app that the sync skipped, with the cause.
 ///
 /// # Errors
 ///
@@ -34,8 +34,16 @@ pub(super) async fn sync_maintainerr_servers(
     };
     // One entry per failure, so the condition names each of them.
     let mut failed: Vec<String> = Vec::new();
-    let token = plex_token(client, maintainerr, &mut failed).await;
+    let mut skipped: Vec<String> = Vec::new();
+    let token = plex_token(client, maintainerr, &mut failed, &mut skipped).await;
     let found = discover_apps(client, target_ns).await?;
+    skipped.extend(
+        found
+            .keyless
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, AppType::Lidarr))
+            .map(|(kind, app)| format!("{kind} {app} (no apiKeySecret)")),
+    );
     failed.extend(
         found
             .unreadable
@@ -46,7 +54,7 @@ pub(super) async fn sync_maintainerr_servers(
             }),
     );
     let plex = match token {
-        Some(token) => find_plex(client, target_ns, &name, &mut failed)
+        Some(token) => find_plex(client, target_ns, &name, &mut failed, &mut skipped)
             .await
             .map(|plex| (plex, token)),
         None => None,
@@ -54,6 +62,7 @@ pub(super) async fn sync_maintainerr_servers(
 
     let registered = target.registered().await?;
     let counts = target.register(&found.apps, &registered, &mut failed).await;
+    skipped.extend(counts.skipped);
     let plex_configured = match plex {
         Some((plex, token)) => target.set_plex(&plex, &token, &mut failed).await,
         None => false,
@@ -61,24 +70,22 @@ pub(super) async fn sync_maintainerr_servers(
 
     let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
     info!(maintainerr = %name, failures, sonarr = counts.sonarr, radarr = counts.radarr,
-        plex_configured, skipped = ?counts.skipped, "Maintainerr sync complete");
+        plex_configured, ?skipped, "Maintainerr sync complete");
     if failures > 0 {
-        return Err(TenantSafeMessage::new(failure_text(
-            failures,
-            &failed,
-            &counts.skipped,
-        )));
+        let message = failure_text(failures, &failed, &skipped, &counts.in_use);
+        return Err(TenantSafeMessage::new(message));
     }
-    Ok(counts.skipped)
+    Ok(skipped)
 }
 
-/// The failed steps, then the instances that Maintainerr cannot hold.
-fn failure_text(failures: u32, failed: &[String], skipped: &[String]) -> String {
+/// The failed steps, the apps that were skipped, then the Seerr and Tautulli in use.
+fn failure_text(failures: u32, failed: &[String], skipped: &[String], in_use: &[String]) -> String {
     let message = cross_app::failure_message(failures, "Maintainerr", failed);
-    if skipped.is_empty() {
+    let message = with_skipped_suffix(message, skipped);
+    if in_use.is_empty() {
         return message;
     }
-    format!("{message}. Skipped: {}", skipped.join(", "))
+    format!("{message}. In use: {}", in_use.join(", "))
 }
 
 /// A client with the operator-managed API key of Maintainerr.
@@ -124,12 +131,13 @@ async fn maintainerr_client(
 
 /// The token of `plexTokenSecret`. A missing Secret means that the user does not use Plex.
 ///
-/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A Secret
-/// without the key only logs, because a retry does not add the key.
+/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A missing
+/// Secret or key only adds a note to `skipped`, because a retry does not add it.
 async fn plex_token(
     client: &Client,
     maintainerr: &ServarrApp,
     failed: &mut Vec<String>,
+    skipped: &mut Vec<String>,
 ) -> Option<String> {
     let secret = maintainerr
         .spec
@@ -144,6 +152,7 @@ async fn plex_token(
         Err(SecretError::Kube(e)) if servarr_api::k8s::is_kube_not_found(&e) => {
             debug!(maintainerr = %name, %secret, namespace = %ns,
                 "Plex token secret not found; Plex will not be configured");
+            skipped.push(format!("Plex (the Secret {secret} is not found)"));
         }
         Err(e) => {
             warn!(maintainerr = %name, %secret, namespace = %ns, error = %e.log_summary(),
@@ -156,7 +165,9 @@ async fn plex_token(
                 SecretError::EmptyValue { .. } | SecretError::InvalidUtf8 { .. } => {
                     failed.push(format!("plex token: {}", e.public_summary()));
                 }
-                SecretError::NoData { .. } | SecretError::KeyNotFound { .. } => {}
+                SecretError::NoData { .. } | SecretError::KeyNotFound { .. } => {
+                    skipped.push(format!("Plex (the Secret {secret} has no plex-token key)"));
+                }
             }
         }
     }
@@ -168,15 +179,22 @@ async fn find_plex(
     target_ns: &str,
     maintainerr_name: &str,
     failed: &mut Vec<String>,
+    skipped: &mut Vec<String>,
 ) -> Option<ServarrApp> {
     let apps = Api::<ServarrApp>::namespaced(client.clone(), target_ns);
     match apps.list(&kube::api::ListParams::default()).await {
         Ok(list) => {
-            let plex = list.items.into_iter().find(|a| a.spec.app == AppType::Plex);
+            let (plex, others) = pick_primary(list.items, AppType::Plex);
             if plex.is_none() {
                 info!(maintainerr = %maintainerr_name, namespace = %target_ns,
                     "a Plex token is set, but the namespace has no Plex app");
+                skipped.push("Plex (the namespace has no Plex app)".to_string());
             }
+            skipped.extend(
+                others
+                    .iter()
+                    .map(|app| format!("plex {app} (Maintainerr holds one)")),
+            );
             plex
         }
         Err(e) => {
@@ -195,6 +213,8 @@ struct Registration {
     radarr: u32,
     /// The instances that Maintainerr cannot hold.
     skipped: Vec<String>,
+    /// The Seerr and Tautulli that Maintainerr accepted.
+    in_use: Vec<String>,
 }
 
 /// The names of the servers that Maintainerr already holds.
@@ -257,7 +277,10 @@ impl Target<'_> {
                 AppType::Seerr | AppType::Tautulli if single.contains(&app.app_type) => {
                     info!(maintainerr = %self.name, app = %app.name, app_type = %app.app_type,
                         "Maintainerr holds one instance of this type; skipping the app");
-                    done.skipped.push(format!("{} {}", app.app_type, app.name));
+                    done.skipped.push(format!(
+                        "{} {} (Maintainerr holds one)",
+                        app.app_type, app.name
+                    ));
                     continue;
                 }
                 AppType::Seerr => self.api.set_seerr(&app.base_url(), &app.api_key).await,
@@ -271,7 +294,10 @@ impl Target<'_> {
                     match app.app_type {
                         AppType::Sonarr => done.sonarr += 1,
                         AppType::Radarr => done.radarr += 1,
-                        _ => single.push(app.app_type.clone()),
+                        _ => {
+                            single.push(app.app_type.clone());
+                            done.in_use.push(format!("{} {}", app.app_type, app.name));
+                        }
                     }
                 }
                 Err(e) => {
@@ -353,10 +379,15 @@ mod tests {
     #[test]
     fn a_failure_still_names_the_skipped_instances() {
         let failed = ["radarr movies: refused".to_string()];
-        let skipped = ["seerr seerr-b".to_string()];
+        let skipped = ["seerr seerr-b (Maintainerr holds one)".to_string()];
 
-        assert!(failure_text(1, &failed, &skipped).ends_with(". Skipped: seerr seerr-b"));
-        assert!(!failure_text(1, &failed, &[]).contains("Skipped"));
+        assert!(
+            failure_text(1, &failed, &skipped, &[])
+                .ends_with(". Skipped: seerr seerr-b (Maintainerr holds one)")
+        );
+        let in_use = failure_text(1, &failed, &[], &["seerr main".to_string()]);
+        assert!(in_use.ends_with(". In use: seerr main"), "{in_use}");
+        assert!(!in_use.contains("Skipped"), "{in_use}");
     }
 
     #[tokio::test]
@@ -420,6 +451,12 @@ mod tests {
             .skipped;
 
         assert_eq!(failed, Vec::<String>::new());
-        assert_eq!(skipped, ["seerr seerr-b", "tautulli tautulli-b"]);
+        assert_eq!(
+            skipped,
+            [
+                "seerr seerr-b (Maintainerr holds one)",
+                "tautulli tautulli-b (Maintainerr holds one)"
+            ]
+        );
     }
 }

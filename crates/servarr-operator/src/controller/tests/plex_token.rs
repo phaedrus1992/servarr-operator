@@ -34,9 +34,13 @@ async fn sync_maintainerr_missing_plex_token_key_skips_plex_without_failure() {
 
     // A missing key is logged and treated as "Plex not configured", not a
     // sync failure — matches the read_secret_key contract used everywhere else.
-    let result =
-        sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-    assert!(result.is_ok(), "expected Ok, got {result:?}");
+    let skipped = sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri()))
+        .await
+        .expect("a missing key is not a failure");
+    assert_eq!(
+        skipped,
+        ["Plex (the Secret plex-token-secret has no plex-token key)"]
+    );
 }
 
 #[tokio::test]

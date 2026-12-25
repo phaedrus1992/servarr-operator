@@ -161,7 +161,7 @@ fn secret_stop(error: &SecretError) -> Stop {
         ),
         SecretError::EmptyValue { .. } => (
             "AdminCredentialsIncomplete",
-            "the admin credentials Secret has an empty value; set a non-empty username and password",
+            "the admin credentials Secret needs a non-empty value",
             RETRY_LATER,
         ),
     };
@@ -188,6 +188,20 @@ mod tests {
 
     fn retry() -> impl Strategy<Value = Option<Duration>> {
         proptest::option::of(any::<u64>().prop_map(Duration::from_secs))
+    }
+
+    #[test]
+    fn an_empty_admin_credential_names_the_secret_and_the_key() {
+        let error = SecretError::EmptyValue {
+            name: "admin".to_string(),
+            key: "password".to_string(),
+        };
+
+        let text = format!("{:?}", secret_stop(&error).message);
+        assert!(
+            text.contains("secret admin") && text.contains("key password"),
+            "{text}"
+        );
     }
 
     proptest! {

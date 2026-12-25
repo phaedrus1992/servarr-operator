@@ -37,6 +37,33 @@ pub(super) fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> V
         .collect()
 }
 
+/// The order in which a sync picks from the instances of a kind, when its target holds one.
+///
+/// An app with no `spec.instance` is first, and the rest are in the order of their names.
+pub(super) fn primary_first(a: &ServarrApp) -> (bool, String) {
+    (a.spec.instance.is_some(), a.name_any())
+}
+
+/// The primary app of a kind, and the names of the others.
+pub(super) fn pick_primary(
+    apps: Vec<ServarrApp>,
+    kind: AppType,
+) -> (Option<ServarrApp>, Vec<String>) {
+    let mut found: Vec<ServarrApp> = apps.into_iter().filter(|a| a.spec.app == kind).collect();
+    found.sort_by_key(primary_first);
+    let mut found = found.into_iter();
+    let primary = found.next();
+    (primary, found.map(|a| a.name_any()).collect())
+}
+
+/// Add the skipped apps to the message of a failed sync.
+pub(super) fn with_skipped_suffix(message: String, skipped: &[String]) -> String {
+    if skipped.is_empty() {
+        return message;
+    }
+    format!("{message}. Skipped: {}", skipped.join(", "))
+}
+
 /// Result of a namespace discovery pass.
 #[derive(Debug, Default)]
 pub(super) struct Discovery {
@@ -47,6 +74,8 @@ pub(super) struct Discovery {
     /// A keyless app cannot be synced, so a sync that auto-removes stale
     /// registrations must not treat it as a vanished app.
     pub(super) keyless: Vec<(AppType, String)>,
+    /// The primary app of each kind, by `primary_first`, with or without a readable key.
+    pub(super) primaries: Vec<(AppType, String)>,
 }
 
 pub(super) async fn discover_apps(
@@ -66,7 +95,13 @@ pub(super) async fn discover_apps(
     let mut discovered = Vec::new();
     let mut unreadable = Vec::new();
     let mut keyless = Vec::new();
+    let mut primaries: Vec<(AppType, String)> = Vec::new();
+    let mut apps = apps.items;
+    apps.sort_by_key(primary_first);
     for app in &apps {
+        if !primaries.iter().any(|(kind, _)| *kind == app.spec.app) {
+            primaries.push((app.spec.app.clone(), app.name_any()));
+        }
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
         // auth, so it has no api_key_secret and would always be skipped below.
@@ -104,7 +139,7 @@ pub(super) async fn discover_apps(
         let defaults = servarr_crds::AppDefaults::try_for_app(&app.spec.app)
             .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
         let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-        let port = svc_spec.ports.first().map(|p| p.port).unwrap_or(80);
+        let port = svc_spec.url_port();
         let host = format!("{app_name}.{namespace}.svc");
 
         discovered.push(DiscoveredApp {
@@ -122,5 +157,58 @@ pub(super) async fn discover_apps(
         apps: discovered,
         unreadable,
         keyless,
+        primaries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str, kind: &str, instance: Option<&str>) -> ServarrApp {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": name },
+            "spec": { "app": kind, "instance": instance }
+        }))
+        .expect("app")
+    }
+
+    #[test]
+    fn the_primary_app_has_no_instance_then_the_first_name() {
+        let apps = vec![
+            app("a-4k", "Jellyfin", Some("4k")),
+            app("c", "Jellyfin", None),
+            app("b", "Jellyfin", None),
+            app("a", "Plex", None),
+        ];
+
+        let (primary, others) = pick_primary(apps, AppType::Jellyfin);
+
+        assert_eq!(primary.map(|a| a.name_any()).as_deref(), Some("b"));
+        assert_eq!(others, ["c", "a-4k"]);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_primary_is_the_smallest_and_no_app_is_lost(
+            instances in proptest::collection::vec(proptest::bool::ANY, 0..6)
+        ) {
+            let apps: Vec<ServarrApp> = instances
+                .iter()
+                .enumerate()
+                .map(|(i, named)| app(&format!("a{i}"), "Jellyfin", named.then_some("x")))
+                .collect();
+
+            let (primary, others) = pick_primary(apps.clone(), AppType::Jellyfin);
+
+            proptest::prop_assert_eq!(primary.is_none(), apps.is_empty());
+            if let Some(primary) = primary {
+                let smallest = apps.iter().map(primary_first).min();
+                proptest::prop_assert_eq!(Some(primary_first(&primary)), smallest);
+                proptest::prop_assert_eq!(others.len() + 1, apps.len());
+                proptest::prop_assert!(!others.contains(&primary.name_any()));
+            }
+        }
+    }
 }
