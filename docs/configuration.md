@@ -1533,6 +1533,7 @@ The mapping also holds the last URL of the app that each instance had.
 A renamed instance that still has that URL stays mapped after the URL of the app changes, unless another instance has the app name.
 `ExistingRegistrationUnmanaged` then says that the instance has an old URL. Set the new URL in the Houndarr UI.
 The same report covers an instance that keeps its name and has the old URL.
+The operator does not record a URL that you type in Houndarr, so this proof does not cover it.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 #### Houndarr first-run setup
