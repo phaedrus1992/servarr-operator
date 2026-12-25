@@ -11,6 +11,7 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 use super::cleanuparr_bootstrap;
 use super::cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
+use super::discovery::with_skipped_suffix;
 use super::houndarr_bootstrap;
 use super::prowlarr_sync::sync_prowlarr_apps;
 use super::seerr_sync::sync_seerr_servers;
@@ -199,10 +200,7 @@ fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
 
 /// The message of a sync that worked, with each app that it skipped.
 fn with_skipped(synced: &str, skipped: &[String]) -> TenantSafeMessage {
-    if skipped.is_empty() {
-        return TenantSafeMessage::new(synced);
-    }
-    TenantSafeMessage::new(format!("{synced}. Skipped: {}", skipped.join(", ")))
+    TenantSafeMessage::new(with_skipped_suffix(synced.to_string(), skipped))
 }
 
 /// Run the Cleanuparr cross-app sync when the app is a Cleanuparr with sync enabled.
@@ -353,7 +351,7 @@ mod tests {
         let message = maintainerr_synced(&skipped);
 
         assert!(message.as_ref().ends_with("Skipped: seerr b, tautulli c"));
-        assert!(!maintainerr_synced(&[]).as_ref().contains("skipped"));
+        assert!(!maintainerr_synced(&[]).as_ref().contains("Skipped"));
     }
 
     #[tokio::test]

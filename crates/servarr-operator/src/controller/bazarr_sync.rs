@@ -58,15 +58,20 @@ fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
         .filter(|(kind, _)| matches!(kind, AppType::Sonarr | AppType::Radarr))
         .map(|(kind, app)| format!("{kind} {app} (no apiKeySecret)"))
         .collect();
+    skipped.extend(
+        found
+            .unreadable
+            .iter()
+            .filter(|(kind, name, _)| {
+                matches!(kind, AppType::Sonarr | AppType::Radarr) && !is_primary(found, kind, name)
+            })
+            .map(|(kind, app, _)| format!("{kind} {app} (not the primary)")),
+    );
     for app in &found.apps {
         if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
             continue;
         }
-        let primary = found
-            .primaries
-            .iter()
-            .any(|(kind, name)| *kind == app.app_type && *name == app.name);
-        if primary {
+        if is_primary(found, &app.app_type, &app.name) {
             primaries.push(app);
         } else {
             skipped.push(format!("{} {} (not the primary)", app.app_type, app.name));
@@ -75,10 +80,17 @@ fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
     (primaries, skipped)
 }
 
+/// The primary Sonarr and Radarr that the operator cannot read. Bazarr uses no other one.
 fn unreadable_arr(found: &Discovery) -> Vec<String> {
     let mut unreadable = found.unreadable.clone();
-    unreadable.retain(|(kind, ..)| matches!(kind, AppType::Sonarr | AppType::Radarr));
+    unreadable.retain(|(kind, name, _)| {
+        matches!(kind, AppType::Sonarr | AppType::Radarr) && is_primary(found, kind, name)
+    });
     unreadable_arr_apps(&unreadable)
+}
+
+fn is_primary(found: &Discovery, kind: &AppType, name: &str) -> bool {
+    found.primaries.iter().any(|(k, n)| k == kind && n == name)
 }
 
 /// A client with the operator-managed API key of Bazarr.
@@ -267,6 +279,10 @@ mod tests {
         found
             .unreadable
             .push((AppType::Radarr, "movies".to_string(), "denied".to_string()));
+        assert!(unreadable_arr(&found).is_empty(), "not the primary");
+        found
+            .primaries
+            .push((AppType::Radarr, "movies".to_string()));
         assert_eq!(
             unreadable_arr(&found),
             [format!(
@@ -274,6 +290,40 @@ mod tests {
                 AppType::Radarr
             )]
         );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn each_readable_arr_is_written_or_named(
+            kinds in proptest::collection::vec(proptest::bool::ANY, 0..6)
+        ) {
+            let apps: Vec<DiscoveredApp> = kinds
+                .iter()
+                .enumerate()
+                .map(|(i, sonarr)| DiscoveredApp {
+                    name: format!("a{i}"),
+                    uid: format!("a{i}"),
+                    app_type: if *sonarr { AppType::Sonarr } else { AppType::Radarr },
+                    host: "h".to_string(),
+                    port: 80,
+                    api_key: "k".to_string(),
+                    instance: None,
+                })
+                .collect();
+            let mut found = Discovery::default();
+            for app in &apps {
+                if !found.primaries.iter().any(|(kind, _)| *kind == app.app_type) {
+                    found.primaries.push((app.app_type.clone(), app.name.clone()));
+                }
+            }
+            let total = apps.len();
+            found.apps = apps;
+
+            let (primaries, skipped) = split_primaries(&found);
+
+            proptest::prop_assert_eq!(primaries.len(), found.primaries.len());
+            proptest::prop_assert_eq!(primaries.len() + skipped.len(), total);
+        }
     }
 
     #[test]

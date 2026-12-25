@@ -72,18 +72,20 @@ pub(super) async fn sync_maintainerr_servers(
     info!(maintainerr = %name, failures, sonarr = counts.sonarr, radarr = counts.radarr,
         plex_configured, ?skipped, "Maintainerr sync complete");
     if failures > 0 {
-        skipped.extend(counts.in_use.iter().map(|app| format!("(in use: {app})")));
-        return Err(TenantSafeMessage::new(failure_text(
-            failures, &failed, &skipped,
-        )));
+        let message = failure_text(failures, &failed, &skipped, &counts.in_use);
+        return Err(TenantSafeMessage::new(message));
     }
     Ok(skipped)
 }
 
-/// The failed steps, then the apps that were skipped.
-fn failure_text(failures: u32, failed: &[String], skipped: &[String]) -> String {
+/// The failed steps, the apps that were skipped, then the Seerr and Tautulli in use.
+fn failure_text(failures: u32, failed: &[String], skipped: &[String], in_use: &[String]) -> String {
     let message = cross_app::failure_message(failures, "Maintainerr", failed);
-    with_skipped_suffix(message, skipped)
+    let message = with_skipped_suffix(message, skipped);
+    if in_use.is_empty() {
+        return message;
+    }
+    format!("{message}. In use: {}", in_use.join(", "))
 }
 
 /// A client with the operator-managed API key of Maintainerr.
@@ -129,8 +131,8 @@ async fn maintainerr_client(
 
 /// The token of `plexTokenSecret`. A missing Secret means that the user does not use Plex.
 ///
-/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A Secret
-/// without the key only logs, because a retry does not add the key.
+/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A missing
+/// Secret or key only adds a note to `skipped`, because a retry does not add it.
 async fn plex_token(
     client: &Client,
     maintainerr: &ServarrApp,
@@ -380,10 +382,12 @@ mod tests {
         let skipped = ["seerr seerr-b (Maintainerr holds one)".to_string()];
 
         assert!(
-            failure_text(1, &failed, &skipped)
+            failure_text(1, &failed, &skipped, &[])
                 .ends_with(". Skipped: seerr seerr-b (Maintainerr holds one)")
         );
-        assert!(!failure_text(1, &failed, &[]).contains("Skipped"));
+        let in_use = failure_text(1, &failed, &[], &["seerr main".to_string()]);
+        assert!(in_use.ends_with(". In use: seerr main"), "{in_use}");
+        assert!(!in_use.contains("Skipped"), "{in_use}");
     }
 
     #[tokio::test]

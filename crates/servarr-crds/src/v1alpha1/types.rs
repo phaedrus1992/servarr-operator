@@ -160,8 +160,8 @@ pub struct ServiceSpec {
 impl ServiceSpec {
     /// The port of each URL to the app: the first one of the Service.
     ///
-    /// Admission refuses an empty list, and Kubernetes refuses a Service with no port, so the
-    /// fallback serves no running app.
+    /// The webhook refuses an empty list, and Kubernetes refuses a Service with no port. The
+    /// fallback is for an app that neither of them checks.
     #[must_use]
     pub fn url_port(&self) -> i32 {
         self.ports.first().map_or(80, |p| p.port)

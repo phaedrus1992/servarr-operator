@@ -47,8 +47,8 @@ pub(super) async fn sync_subgen_jellyfin(
             warn!(subgen = %subgen_name,
                 "subgen-sync: Jellyfin CR has no apiKeySecret, skipping");
             return Err(TenantSafeMessage::new(format!(
-                "Jellyfin {} has no apiKeySecret. It is the primary: no spec.instance, \
-                     then the first name",
+                "Jellyfin {} has no apiKeySecret. The primary is the app with no \
+                     spec.instance, or else the first by name",
                 jellyfin.name_any()
             )));
         }
