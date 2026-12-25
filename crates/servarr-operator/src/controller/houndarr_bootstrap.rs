@@ -2,80 +2,28 @@
 //!
 //! Design: docs/designs/786-automate-houndarr-first-run-admin-account-setup.md
 
-use std::time::Duration;
-
 use kube::{Client, ResourceExt};
-use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{
     ApiError, HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
-    SecretError, TenantSafeMessage, read_secret_keys, validate_houndarr_account,
+    TenantSafeMessage, validate_houndarr_account,
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
+pub(super) use super::bootstrap_common::Outcome;
+use super::bootstrap_common::{
+    Account, RETRY_LATER, RETRY_SOON, Stop, read_account, stop, unreachable_stop, wait_condition,
+};
 use super::chrono_now;
-
-/// How long to wait before a retry of a step that failed for a reason that may pass.
-const RETRY_SOON: Duration = Duration::from_secs(15);
-/// How long to wait when the user must act first.
-const RETRY_LATER: Duration = Duration::from_secs(300);
-
-/// What the bootstrap step tells the reconcile loop.
-pub(super) struct Outcome {
-    /// `None` when the app does not ask for bootstrap.
-    pub condition: Option<Condition>,
-    /// `true` when the admin account exists and login works.
-    pub login_ready: bool,
-    /// The wait before the next try, when the step did not finish.
-    pub retry: Option<Duration>,
-}
-
-impl Outcome {
-    fn not_requested() -> Self {
-        Self {
-            condition: None,
-            login_ready: false,
-            retry: None,
-        }
-    }
-
-    /// `true` when the app asks for bootstrap and login is not ready yet.
-    fn blocks_sync(&self) -> bool {
-        self.condition.is_some() && !self.login_ready
-    }
-}
 
 /// The sync condition while the bootstrap is not finished. `None` when the sync may run.
 pub(super) fn sync_wait_condition(app: &ServarrApp, outcome: &Outcome) -> Option<Condition> {
     let sync_on = app.spec.houndarr_sync.as_ref().is_some_and(|s| s.enabled);
-    if app.spec.app != AppType::Houndarr || !sync_on || !outcome.blocks_sync() {
-        return None;
-    }
-    Some(Condition::fail(
+    wait_condition(
+        app.spec.app == AppType::Houndarr && sync_on,
+        outcome,
         condition_types::HOUNDARR_SYNC_READY,
-        "WaitingForBootstrap",
-        TenantSafeMessage::new("The Houndarr admin bootstrap is not finished"),
-        &chrono_now(),
-    ))
-}
-
-/// A step that stopped the bootstrap, with the reason that the user sees.
-struct Stop {
-    reason: &'static str,
-    message: TenantSafeMessage,
-    retry: Duration,
-}
-
-fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop {
-    Stop {
-        reason,
-        message: TenantSafeMessage::new(message),
-        retry,
-    }
-}
-
-struct Account {
-    username: String,
-    password: String,
+        "The Houndarr admin bootstrap is not finished",
+    )
 }
 
 /// `true` when the app asks for bootstrap and the previous reconcile did not finish it.
@@ -140,7 +88,7 @@ pub(super) async fn run(
                 TenantSafeMessage::new("The Houndarr admin account exists and login works"),
                 &now,
             )),
-            login_ready: true,
+            ready: true,
             retry: None,
         },
         Err(mut stopped) => {
@@ -164,7 +112,7 @@ pub(super) async fn run(
                     stopped.message,
                     &now,
                 )),
-                login_ready: false,
+                ready: false,
                 retry: Some(stopped.retry),
             }
         }
@@ -172,7 +120,19 @@ pub(super) async fn run(
 }
 
 async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), Stop> {
-    let account = read_account(client, app).await?;
+    let account = match app.spec.houndarr_admin_secret() {
+        Some(secret) => {
+            let ns = servarr_resources::common::app_namespace(app);
+            read_account(client, &ns, secret).await?
+        }
+        None => {
+            return Err(stop(
+                "AdminCredentialsMissing",
+                "spec.adminCredentials.secretName is required when houndarrSync is enabled",
+                RETRY_LATER,
+            ));
+        }
+    };
     let boot = HoundarrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
 
     // Check whether setup is needed
@@ -192,7 +152,7 @@ fn api_stop(error: &ApiError) -> Stop {
         | ApiError::Transport { .. }
         | ApiError::ApiResponse {
             status: 500..=599, ..
-        } => unreachable_stop(error),
+        } => unreachable(error),
         _ => Stop {
             reason: "HoundarrUnexpectedResponse",
             message: TenantSafeMessage::new(format!(
@@ -204,72 +164,8 @@ fn api_stop(error: &ApiError) -> Stop {
     }
 }
 
-fn unreachable_stop(error: &ApiError) -> Stop {
-    Stop {
-        reason: "HoundarrUnreachable",
-        message: TenantSafeMessage::new(format!("Cannot reach Houndarr: {}", error.log_summary())),
-        retry: RETRY_SOON,
-    }
-}
-
-/// Read the admin account from the Secret named by `spec.adminCredentials.secretName`.
-async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop> {
-    let secret_name = app.spec.houndarr_admin_secret().ok_or_else(|| {
-        stop(
-            "AdminCredentialsMissing",
-            "spec.adminCredentials.secretName is required when houndarrSync is enabled",
-            RETRY_LATER,
-        )
-    })?;
-    let ns = servarr_resources::common::app_namespace(app);
-
-    let [username, password] = read_account_fields(client, &ns, secret_name).await?;
-
-    if username.is_empty() || password.is_empty() {
-        return Err(stop(
-            "AdminCredentialsIncomplete",
-            "the admin credentials Secret must have non-empty 'username' and 'password' keys",
-            RETRY_LATER,
-        ));
-    }
-    Ok(Account { username, password })
-}
-
-/// Read the two keys of the admin credentials Secret with one request.
-///
-/// A missing Secret is `AdminCredentialsSecretMissing`. A Secret that exists but has no usable
-/// key is `AdminCredentialsIncomplete`. A transient API error is
-/// `AdminCredentialsSecretUnreadable`, with a short retry, so a 403 or a timeout does not read
-/// as a missing Secret (#999).
-async fn read_account_fields(client: &Client, ns: &str, secret: &str) -> Result<[String; 2], Stop> {
-    read_secret_keys(client, ns, secret, ["username", "password"])
-        .await
-        .map_err(|e| match &e {
-            SecretError::Kube(inner) if !is_kube_not_found(inner) => stop(
-                "AdminCredentialsSecretUnreadable",
-                &format!(
-                    "cannot read the admin credentials Secret: {}",
-                    e.public_summary()
-                ),
-                RETRY_SOON,
-            ),
-            SecretError::Kube(_) => stop(
-                "AdminCredentialsSecretMissing",
-                &format!(
-                    "the admin credentials Secret is not found: {}",
-                    e.public_summary()
-                ),
-                RETRY_LATER,
-            ),
-            other => stop(
-                "AdminCredentialsIncomplete",
-                &format!(
-                    "the admin credentials Secret is not usable: {}",
-                    other.public_summary()
-                ),
-                RETRY_LATER,
-            ),
-        })
+fn unreachable(error: &ApiError) -> Stop {
+    unreachable_stop("HoundarrUnreachable", "Houndarr", error)
 }
 
 /// Create the admin account. A later call to this function is safe: it ends in

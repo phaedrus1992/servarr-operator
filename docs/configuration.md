@@ -1069,7 +1069,9 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapInProgress` | The operator is making the account. |
 | `ApiKeySecretMissing` | `apiKeySecret` is not set. |
 | `ApiKeyMismatch` | A Secret that the operator does not own holds a rejected key. |
-| `AdminCredentialsUnreadable` | The `username` or `password` of `adminCredentials` cannot be read. |
+| `AdminCredentialsSecretMissing` | The Secret of `adminCredentials` is not found. |
+| `AdminCredentialsSecretUnreadable` | The API server did not give the Secret. The operator tries again soon. |
+| `AdminCredentialsIncomplete` | The Secret has no usable `username` or `password`. |
 | `BootstrapCredentialsInvalid` | The user name or password is outside the Cleanuparr limits. |
 | `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
 | `BootstrapMfaRequired` | The account has a second factor. |

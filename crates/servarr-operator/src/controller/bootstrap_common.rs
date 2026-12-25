@@ -1,0 +1,190 @@
+//! The code that the account bootstraps share (Houndarr and Cleanuparr).
+
+use std::time::Duration;
+
+use kube::Client;
+use servarr_api::k8s::is_kube_not_found;
+use servarr_api::{ApiError, SecretError, TenantSafeMessage, read_secret_keys};
+use servarr_crds::Condition;
+
+use super::chrono_now;
+
+/// How long to wait before a retry of a step that failed for a reason that may pass.
+pub(super) const RETRY_SOON: Duration = Duration::from_secs(15);
+/// How long to wait when the user must act first.
+pub(super) const RETRY_LATER: Duration = Duration::from_secs(300);
+/// The longest wait that a bootstrap can put on the reconcile of an app. A
+/// server can ask for a day, and the rest of the app must not stall that long.
+const MAX_BOOTSTRAP_WAIT: Duration = Duration::from_secs(3600);
+
+/// What a bootstrap step tells the reconcile loop.
+pub(super) struct Outcome {
+    /// `None` when the app does not ask for bootstrap.
+    pub condition: Option<Condition>,
+    /// `true` when the account exists and the operator can use it.
+    pub ready: bool,
+    /// The wait before the next try, when the step did not finish.
+    pub retry: Option<Duration>,
+}
+
+impl Outcome {
+    pub(super) fn not_requested() -> Self {
+        Self {
+            condition: None,
+            ready: false,
+            retry: None,
+        }
+    }
+
+    /// `true` when the app asks for bootstrap and the account is not usable yet.
+    pub(super) fn blocks_sync(&self) -> bool {
+        self.condition.is_some() && !self.ready
+    }
+}
+
+/// The sync condition of `condition_type` while the bootstrap is not finished. `None` when
+/// the sync may run.
+pub(super) fn wait_condition(
+    sync_on: bool,
+    outcome: &Outcome,
+    condition_type: &str,
+    message: &str,
+) -> Option<Condition> {
+    (sync_on && outcome.blocks_sync()).then(|| {
+        Condition::fail(
+            condition_type,
+            "WaitingForBootstrap",
+            TenantSafeMessage::new(message),
+            &chrono_now(),
+        )
+    })
+}
+
+/// A step that stopped a bootstrap, with the reason that the user sees.
+pub(super) struct Stop {
+    pub reason: &'static str,
+    pub message: TenantSafeMessage,
+    pub retry: Duration,
+}
+
+pub(super) fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop {
+    Stop {
+        reason,
+        message: TenantSafeMessage::new(message),
+        retry,
+    }
+}
+
+/// The stop for a `server` that gives no answer.
+pub(super) fn unreachable_stop(reason: &'static str, server: &str, error: &ApiError) -> Stop {
+    stop(
+        reason,
+        &format!("Cannot reach {server}: {}", error.log_summary()),
+        RETRY_SOON,
+    )
+}
+
+/// The admin account of a bootstrap.
+pub(super) struct Account {
+    pub username: String,
+    pub password: String,
+}
+
+/// Read the admin account from the `username` and `password` keys of a Secret, with one request.
+///
+/// A missing Secret is `AdminCredentialsSecretMissing`. A Secret that exists but has no usable
+/// key is `AdminCredentialsIncomplete`. A transient API error is
+/// `AdminCredentialsSecretUnreadable`, with a short retry, so a 403 or a timeout does not read
+/// as a missing Secret (#999).
+pub(super) async fn read_account(client: &Client, ns: &str, secret: &str) -> Result<Account, Stop> {
+    let [username, password] = read_secret_keys(client, ns, secret, ["username", "password"])
+        .await
+        .map_err(|e| secret_stop(&e))?;
+    if username.is_empty() || password.is_empty() {
+        return Err(stop(
+            "AdminCredentialsIncomplete",
+            "the admin credentials Secret must have non-empty 'username' and 'password' keys",
+            RETRY_LATER,
+        ));
+    }
+    Ok(Account { username, password })
+}
+
+fn secret_stop(error: &SecretError) -> Stop {
+    let (reason, what, retry) = match error {
+        SecretError::Kube(inner) if !is_kube_not_found(inner) => (
+            "AdminCredentialsSecretUnreadable",
+            "cannot read the admin credentials Secret",
+            RETRY_SOON,
+        ),
+        SecretError::Kube(_) => (
+            "AdminCredentialsSecretMissing",
+            "the admin credentials Secret is not found",
+            RETRY_LATER,
+        ),
+        _ => (
+            "AdminCredentialsIncomplete",
+            "the admin credentials Secret is not usable",
+            RETRY_LATER,
+        ),
+    };
+    stop(
+        reason,
+        &format!("{what}: {}", error.public_summary()),
+        retry,
+    )
+}
+
+/// The requeue wait: the shortest bootstrap retry, or `default` without one.
+pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -> Duration {
+    retries
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(default, |wait| wait.min(MAX_BOOTSTRAP_WAIT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn retry() -> impl Strategy<Value = Option<Duration>> {
+        proptest::option::of(any::<u64>().prop_map(Duration::from_secs))
+    }
+
+    proptest! {
+        #[test]
+        fn requeue_after_is_the_default_or_a_capped_retry(
+            default in any::<u64>().prop_map(Duration::from_secs),
+            first in retry(),
+            second in retry(),
+        ) {
+            let wait = requeue_after(default, [first, second]);
+            let shortest = [first, second].into_iter().flatten().min();
+
+            match shortest {
+                None => prop_assert_eq!(wait, default),
+                Some(retry) => {
+                    prop_assert!(wait <= retry && wait <= MAX_BOOTSTRAP_WAIT);
+                    prop_assert!(wait == retry || wait == MAX_BOOTSTRAP_WAIT);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn requeue_after_takes_the_shortest_retry_up_to_the_cap() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(requeue_after(secs(300), [None, None]), secs(300));
+        assert_eq!(
+            requeue_after(secs(300), [Some(secs(15)), Some(secs(900))]),
+            secs(15)
+        );
+        assert_eq!(requeue_after(secs(300), [None, Some(secs(900))]), secs(900));
+        assert_eq!(
+            requeue_after(secs(300), [Some(secs(86400)), None]),
+            secs(3600)
+        );
+    }
+}

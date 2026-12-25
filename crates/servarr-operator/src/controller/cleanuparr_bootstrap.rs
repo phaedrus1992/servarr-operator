@@ -2,8 +2,6 @@
 //!
 //! Design: docs/designs/785-automate-cleanuparr-first-run-account-api-key-setup.md
 
-use std::time::Duration;
-
 use kube::api::{Api, Patch, PatchParams};
 use kube::{Client, ResourceExt};
 use servarr_api::{
@@ -12,78 +10,30 @@ use servarr_api::{
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
+pub(super) use super::bootstrap_common::Outcome;
+use super::bootstrap_common::{
+    Account, RETRY_LATER, RETRY_SOON, Stop, read_account, stop, unreachable_stop, wait_condition,
+};
 use super::{FIELD_MANAGER, chrono_now, kube_err_public_summary};
 
 mod secret;
 
 use secret::{read_stored, store_key};
 
-/// How long to wait before a retry of a step that failed for a reason that may pass.
-const RETRY_SOON: Duration = Duration::from_secs(15);
-/// How long to wait when the user must act first.
-const RETRY_LATER: Duration = Duration::from_secs(300);
 /// Cleanuparr closes the setup with one call. A short loop covers a dropped answer.
 const COMPLETE_ATTEMPTS: usize = 3;
 /// Any authenticated read works as a check of the API key.
 const KEY_CHECK_KIND: &str = "sonarr";
 
-/// What the bootstrap step tells the reconcile loop.
-pub(super) struct Outcome {
-    /// `None` when the app does not ask for bootstrap.
-    pub condition: Option<Condition>,
-    /// `true` when the stored API key opens the Cleanuparr API.
-    pub key_ready: bool,
-    /// The wait before the next try, when the step did not finish.
-    pub retry: Option<Duration>,
-}
-
-impl Outcome {
-    fn not_requested() -> Self {
-        Self {
-            condition: None,
-            key_ready: false,
-            retry: None,
-        }
-    }
-
-    /// `true` when the app asks for bootstrap and the key is not usable yet.
-    pub(super) fn blocks_sync(&self) -> bool {
-        self.condition.is_some() && !self.key_ready
-    }
-}
-
 /// The sync condition while the bootstrap is not finished. `None` when the sync may run.
 pub(super) fn sync_wait_condition(app: &ServarrApp, outcome: &Outcome) -> Option<Condition> {
     let sync_on = app.spec.cleanuparr_sync.as_ref().is_some_and(|s| s.enabled);
-    if app.spec.app != AppType::Cleanuparr || !sync_on || !outcome.blocks_sync() {
-        return None;
-    }
-    Some(Condition::fail(
+    wait_condition(
+        app.spec.app == AppType::Cleanuparr && sync_on,
+        outcome,
         condition_types::CLEANUPARR_SYNC_READY,
-        "WaitingForBootstrap",
-        TenantSafeMessage::new("The Cleanuparr account bootstrap is not finished"),
-        &chrono_now(),
-    ))
-}
-
-/// A step that stopped the bootstrap, with the reason that the user sees.
-struct Stop {
-    reason: &'static str,
-    message: TenantSafeMessage,
-    retry: Duration,
-}
-
-fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop {
-    Stop {
-        reason,
-        message: TenantSafeMessage::new(message),
-        retry,
-    }
-}
-
-struct Account {
-    username: String,
-    password: String,
+        "The Cleanuparr account bootstrap is not finished",
+    )
 }
 
 /// `true` when the app asks for bootstrap and the previous reconcile did not finish it.
@@ -148,7 +98,7 @@ pub(super) async fn run(
                 TenantSafeMessage::new("The Cleanuparr API key in the Secret works"),
                 &now,
             )),
-            key_ready: true,
+            ready: true,
             retry: None,
         },
         Err(mut stopped) => {
@@ -172,7 +122,7 @@ pub(super) async fn run(
                     stopped.message,
                     &now,
                 )),
-                key_ready: false,
+                ready: false,
                 retry: Some(stopped.retry),
             }
         }
@@ -201,7 +151,16 @@ async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), 
             RETRY_LATER,
         ));
     }
-    let account = read_account(client, app).await?;
+    let account = read_account(
+        client,
+        &servarr_resources::common::app_namespace(app),
+        app.spec
+            .admin_credentials
+            .as_ref()
+            .map(|ac| ac.secret_name.as_str())
+            .unwrap_or_default(),
+    )
+    .await?;
     let boot = CleanuparrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
     let key = obtain_key(client, app, &boot, &account).await?;
     store_key(client, app, key_secret, &stored, &key).await?;
@@ -223,7 +182,7 @@ fn api_stop(error: &ApiError) -> Stop {
         | ApiError::Transport { .. }
         | ApiError::ApiResponse {
             status: 500..=599, ..
-        } => unreachable_stop(error),
+        } => unreachable(error),
         _ => Stop {
             reason: "CleanuparrUnexpectedResponse",
             message: TenantSafeMessage::new(format!(
@@ -235,15 +194,8 @@ fn api_stop(error: &ApiError) -> Stop {
     }
 }
 
-fn unreachable_stop(error: &ApiError) -> Stop {
-    Stop {
-        reason: "CleanuparrUnreachable",
-        message: TenantSafeMessage::new(format!(
-            "Cannot reach Cleanuparr: {}",
-            error.log_summary()
-        )),
-        retry: RETRY_SOON,
-    }
+fn unreachable(error: &ApiError) -> Stop {
+    unreachable_stop("CleanuparrUnreachable", "Cleanuparr", error)
 }
 
 /// `Ok(false)` when Cleanuparr rejects the key, and an error when it gives no answer.
@@ -304,7 +256,7 @@ async fn create_account(
             "Cleanuparr refused to make the account; check the adminCredentials values",
             RETRY_LATER,
         )),
-        CreateAnswer::NotSent(error) => Err(unreachable_stop(&error)),
+        CreateAnswer::NotSent(error) => Err(unreachable(&error)),
         CreateAnswer::Unknown(error) => {
             tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
             resolve_unknown_account(app, boot).await
@@ -411,27 +363,6 @@ async fn login_for_key(boot: &CleanuparrBootstrap, account: &Account) -> Result<
             retry: retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON),
         }),
     }
-}
-
-async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop> {
-    let ns = servarr_resources::common::app_namespace(app);
-    let secret = app
-        .spec
-        .admin_credentials
-        .as_ref()
-        .map(|ac| ac.secret_name.as_str())
-        .unwrap_or_default();
-    let [username, password] =
-        servarr_api::read_secret_keys(client, &ns, secret, ["username", "password"])
-            .await
-            .map_err(|e| {
-                stop(
-                    "AdminCredentialsUnreadable",
-                    &format!("Cannot read adminCredentials: {}", e.public_summary()),
-                    RETRY_LATER,
-                )
-            })?;
-    Ok(Account { username, password })
 }
 
 /// Record the step before the account is made, so a crash leaves a trace in the status.

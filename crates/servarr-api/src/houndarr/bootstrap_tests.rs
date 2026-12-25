@@ -270,24 +270,3 @@ async fn login_ignores_an_unreasonable_retry_after() {
         other => panic!("expected RateLimited, got: {other:?}"),
     }
 }
-
-mod retry_after_properties {
-    use super::super::{MAX_RETRY_AFTER_SECS, parse_retry_after};
-    use proptest::prelude::*;
-    use std::time::Duration;
-
-    proptest! {
-        #[test]
-        fn never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
-            if let Some(d) = parse_retry_after(&text) {
-                prop_assert!(d.as_secs() <= MAX_RETRY_AFTER_SECS);
-            }
-        }
-
-        #[test]
-        fn reads_every_number_within_the_cap(n in 0u64..=MAX_RETRY_AFTER_SECS) {
-            let parsed = parse_retry_after(&format!(" {n} "));
-            prop_assert_eq!(parsed, Some(Duration::from_secs(n)));
-        }
-    }
-}

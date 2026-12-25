@@ -180,7 +180,7 @@ async fn fresh_install_creates_account_stores_key_and_is_ready() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(
         outcome.condition.as_ref().expect("condition").status,
         "True"
@@ -219,7 +219,7 @@ async fn existing_valid_key_makes_no_account_call() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready);
+    assert!(outcome.ready);
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
 }
@@ -240,7 +240,7 @@ async fn replay_after_success_changes_nothing() {
     mount_key_check(&server).await;
 
     for _ in 0..2 {
-        assert!(run_with(&server).await.key_ready);
+        assert!(run_with(&server).await.ready);
     }
     assert_eq!(count(&server, "PATCH", &key_path).await, 0);
     assert_eq!(count(&server, "POST", SECRETS).await, 0);
@@ -263,7 +263,7 @@ async fn wrong_key_in_a_user_owned_secret_is_a_mismatch_and_is_never_overwritten
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "ApiKeyMismatch");
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
     assert_eq!(count(&server, "PATCH", &key_path).await, 0);
@@ -296,7 +296,7 @@ async fn wrong_key_in_an_operator_owned_secret_is_replaced_with_a_resource_versi
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     let patch = server
         .received_requests()
         .await
@@ -329,7 +329,7 @@ async fn crash_after_completion_logs_in_and_stores_the_key() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready);
+    assert!(outcome.ready);
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
@@ -345,7 +345,7 @@ async fn conflict_with_open_setup_asks_for_recovery_and_never_completes() {
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapRecoveryRequired");
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
@@ -377,7 +377,7 @@ async fn failed_create_with_completed_setup_continues_with_login() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
 
@@ -401,7 +401,7 @@ async fn login_failures_become_distinct_reasons() {
         mount_status(&server, true).await;
         mount(&server, "POST", "/api/auth/login", status, body).await;
         let outcome = run_with(&server).await;
-        assert!(!outcome.key_ready);
+        assert!(!outcome.ready);
         assert_eq!(reason(&outcome), expected, "status {status}");
         assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
     }
@@ -437,7 +437,7 @@ async fn a_missing_admin_password_stops_before_any_account_call() {
 
     let outcome = run_with(&server).await;
 
-    assert_eq!(reason(&outcome), "AdminCredentialsUnreadable");
+    assert_eq!(reason(&outcome), "AdminCredentialsIncomplete");
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
 }
 
@@ -488,7 +488,7 @@ async fn a_create_conflict_on_the_secret_is_reported_as_a_collision() {
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "ApiKeySecretConflict");
 }
 
@@ -625,7 +625,7 @@ async fn an_account_that_this_operator_made_and_did_not_close_is_closed_on_the_n
 
     let outcome = run_app(&server, &previous).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }
 
@@ -721,7 +721,7 @@ fn blocked() -> Outcome {
             TenantSafeMessage::new("x"),
             "now",
         )),
-        key_ready: false,
+        ready: false,
         retry: None,
     }
 }
@@ -752,7 +752,7 @@ fn the_sync_waits_only_for_an_enabled_sync_of_a_cleanuparr_app_with_an_open_boot
     );
     let ready = Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     };
     assert!(

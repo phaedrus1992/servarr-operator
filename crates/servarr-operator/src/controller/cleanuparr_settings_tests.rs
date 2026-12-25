@@ -477,7 +477,7 @@ async fn an_unfinished_bootstrap_stops_all_writes() {
             TenantSafeMessage::new("x"),
             "now",
         )),
-        key_ready: false,
+        ready: false,
         retry: None,
     };
 
@@ -506,7 +506,7 @@ async fn invalid_config_is_refused_without_a_request() {
     };
     let ready = Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     };
 
@@ -632,7 +632,7 @@ fn key_secret(value: &str) -> Value {
 fn ready() -> Outcome {
     Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     }
 }

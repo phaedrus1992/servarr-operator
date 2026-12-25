@@ -308,7 +308,7 @@ mod tests {
     fn no_bootstrap() -> cleanuparr_bootstrap::Outcome {
         cleanuparr_bootstrap::Outcome {
             condition: None,
-            key_ready: false,
+            ready: false,
             retry: None,
         }
     }
@@ -316,7 +316,7 @@ mod tests {
     fn no_houndarr_bootstrap() -> houndarr_bootstrap::Outcome {
         houndarr_bootstrap::Outcome {
             condition: None,
-            login_ready: false,
+            ready: false,
             retry: None,
         }
     }
@@ -820,7 +820,7 @@ mod tests {
         let client = build_mock_client("http://localhost:1").await;
         let blocking = cleanuparr_bootstrap::Outcome {
             condition: Some(Condition::default()),
-            key_ready: false,
+            ready: false,
             retry: None,
         };
         let mut app = ServarrApp::new(
