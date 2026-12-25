@@ -48,6 +48,18 @@ pub(super) fn current_condition<'a>(
     })
 }
 
+/// The result of one probe, and the update condition of an app that reports updates.
+type Probe = (Result<bool, String>, Option<Condition>);
+
+/// Why a probe did not run.
+enum Skip {
+    /// The app type has no probe, or it has no API key.
+    Silent,
+    /// The probe could not start, and this condition names why.
+    Report(Box<Condition>),
+}
+
+/// The `AppHealthy` and `UpdateAvailable` conditions of an app with `apiHealthCheck.enabled`.
 pub(super) async fn check_api_health(
     client: &Client,
     app: &ServarrApp,
@@ -55,220 +67,220 @@ pub(super) async fn check_api_health(
     transmission_access: Option<&Result<TransmissionAccess, String>>,
     servarr_access: Option<&ServarrAccess>,
 ) -> (Option<Condition>, Option<Condition>) {
-    let ns = app.namespace().unwrap_or_else(|| "default".into());
-    let ns = ns.as_str();
-    let health_check = match app.spec.api_health_check.as_ref() {
-        Some(hc) if hc.enabled => hc,
-        _ => return (None, None),
+    let Some(health_check) = app.spec.api_health_check.as_ref().filter(|hc| hc.enabled) else {
+        return (None, None);
     };
-
     let now = chrono_now();
-
-    // `intervalSeconds` throttle (#506): while the existing APP_HEALTHY condition is still
-    // inside its poll window, skip the API probe entirely. The existing health AND update
-    // conditions are kept frozen, so the throttle doesn't erase the update-available signal
-    // from status between polls.
-    let existing_health = current_condition(app, condition_types::APP_HEALTHY);
-    // Read-only probe: fail_open so a corrupt timestamp still gets re-checked rather than
-    // frozen (#519's fail-closed hardening only applies to the destructive path below).
-    if is_health_poll_throttled(
-        existing_health,
-        health_check.interval_seconds,
-        &now,
-        CorruptTimestampPolicy::FailOpen,
-    ) {
-        // A skip is intentional (rate-limit window), but it must be observable — otherwise a
-        // stale health status looks indistinguishable from a healthy app that's just idle.
-        debug!(
-            app = %app.name_any(),
-            condition = condition_types::APP_HEALTHY,
-            interval_seconds = health_check
-                .interval_seconds
-                .unwrap_or(DEFAULT_HEALTH_CHECK_INTERVAL_SECONDS),
-            "api health poll throttled inside intervalSeconds window; keeping existing condition"
-        );
-        return (
-            existing_health.cloned(),
-            current_condition(app, condition_types::UPDATE_AVAILABLE).cloned(),
-        );
+    if let Some(kept) = throttled(app, health_check.interval_seconds, &now) {
+        return kept;
     }
-
-    let base_url = match resolve_service_base_url(app, ns, base_url_override) {
-        Ok(u) => u,
+    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let base_url = match resolve_service_base_url(app, &ns, base_url_override) {
+        Ok(url) => url,
         Err(e) => {
             warn!(error = %e, "check_api_health: failed to load app defaults");
-            let cond = Condition {
-                condition_type: condition_types::APP_HEALTHY.to_string(),
-                status: "Unknown".to_string(),
-                reason: "DefaultsLoadError".to_string(),
-                message: e,
-                last_transition_time: now,
-            };
-            return (Some(cond), None);
+            return (Some(unknown("DefaultsLoadError", e, &now)), None);
         }
     };
+    let target = Target {
+        client,
+        app,
+        ns: &ns,
+        base_url,
+        now: &now,
+        servarr_access,
+    };
+    match target.probe(transmission_access).await {
+        Ok((healthy, update)) => {
+            let health = health_condition(app, healthy, transmission_access, &now);
+            (Some(health), update)
+        }
+        Err(Skip::Silent) => (None, None),
+        Err(Skip::Report(condition)) => (Some(*condition), None),
+    }
+}
 
-    use servarr_api::HealthCheck;
-    let (healthy, update_cond): (Result<bool, String>, Option<Condition>) = match app.spec.app {
-        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
-            let Some(app_kind) = app_type_to_kind(&app.spec.app) else {
-                return (None, None);
-            };
-            // These arms authenticate with an API key, so apiKeySecret is still required
-            // here — unlike the Transmission/Jellyfin/Plex arms below, which depend only on
-            // apiHealthCheck.enabled (#509). The key comes from the per-reconcile shared
-            // resolution (#525); a missing resolution falls back to a direct read so a caller
-            // that did not resolve it (tests) still gets the pre-#525 behavior.
-            let api_key = match health_api_key(client, ns, app, servarr_access, &now).await {
-                Ok(Some(k)) => k,
-                Ok(None) => return (None, None),
-                Err(cond) => return (Some(cond), None),
-            };
-            match servarr_api::ServarrClient::new(&base_url, &api_key, app_kind) {
-                Ok(c) => {
-                    let h = c.is_healthy().await.map_err(|e| {
-                        let summary = e.log_summary();
-                        warn!(app = %app.name_any(), error = %summary, "health check failed");
-                        summary
-                    });
-                    let uc = check_update_available(&c, &now).await;
-                    (h, uc)
-                }
-                Err(e) => {
-                    let summary = e.log_summary();
-                    warn!(
-                        app = %app.name_any(),
-                        error = %summary,
-                        "failed to construct API client for health check"
-                    );
-                    (Err(summary), None)
-                }
-            }
-        }
-        AppType::Sabnzbd => {
-            // SABnzbd also authenticates with an API key, so apiKeySecret is required here
-            // too (#509). Shared resolution as above (#525).
-            let api_key = match health_api_key(client, ns, app, servarr_access, &now).await {
-                Ok(Some(k)) => k,
-                Ok(None) => return (None, None),
-                Err(cond) => return (Some(cond), None),
-            };
-            match servarr_api::SabnzbdClient::new(&base_url, &api_key) {
-                Ok(c) => {
-                    let h = c.is_healthy().await.map_err(|e| {
-                        let summary = e.log_summary();
-                        warn!(app = %app.name_any(), error = %summary, "health check failed");
-                        summary
-                    });
-                    (h, None)
-                }
-                Err(e) => {
-                    let summary = e.log_summary();
-                    warn!(
-                        app = %app.name_any(),
-                        error = %summary,
-                        "failed to construct API client for health check"
-                    );
-                    (Err(summary), None)
-                }
-            }
-        }
-        AppType::Transmission => match transmission_access {
-            Some(Ok(access)) => {
-                let h = access.client.is_healthy().await.map_err(|e| {
-                    let summary = e.log_summary();
-                    warn!(app = %app.name_any(), error = %summary, "health check failed");
-                    summary
-                });
-                (h, None)
-            }
-            Some(Err(e)) => {
-                warn!(app = %app.name_any(), error = %e,
-                    "failed to construct API client for health check");
-                (Err(e.clone()), None)
-            }
-            None => {
-                warn!(app = %app.name_any(),
-                    "failed to construct API client for health check: {TRANSMISSION_CLIENT_UNRESOLVED}");
-                (Err(TRANSMISSION_CLIENT_UNRESOLVED.to_string()), None)
-            }
-        },
-        AppType::Jellyfin => match servarr_api::JellyfinClient::new(&base_url) {
-            Ok(c) => {
-                let h = c.is_healthy().await.map_err(|e| {
-                    let summary = e.log_summary();
-                    warn!(app = %app.name_any(), error = %summary, "health check failed");
-                    summary
-                });
-                (h, None)
-            }
-            Err(e) => {
-                let summary = e.log_summary();
-                warn!(
-                    app = %app.name_any(),
-                    error = %summary,
-                    "failed to construct API client for health check"
-                );
-                (Err(summary), None)
-            }
-        },
-        AppType::Plex => match servarr_api::PlexClient::new(&base_url) {
-            Ok(c) => {
-                let h = c.is_healthy().await.map_err(|e| {
-                    let summary = e.log_summary();
-                    warn!(app = %app.name_any(), error = %summary, "health check failed");
-                    summary
-                });
-                (h, None)
-            }
-            Err(e) => {
-                let summary = e.log_summary();
-                warn!(
-                    app = %app.name_any(),
-                    error = %summary,
-                    "failed to construct API client for health check"
-                );
-                (Err(summary), None)
-            }
-        },
-        _ => return (None, None),
-    };
+/// The conditions to keep while the last poll is inside `intervalSeconds` (#506).
+///
+/// The update condition is kept too, so a skip does not remove the update signal. A corrupt
+/// timestamp is checked again, because this probe only reads (#519).
+fn throttled(
+    app: &ServarrApp,
+    interval_seconds: Option<u32>,
+    now: &str,
+) -> Option<(Option<Condition>, Option<Condition>)> {
+    let health = current_condition(app, condition_types::APP_HEALTHY);
+    if !is_health_poll_throttled(
+        health,
+        interval_seconds,
+        now,
+        CorruptTimestampPolicy::FailOpen,
+    ) {
+        return None;
+    }
+    // Without this line a stale status looks like an idle healthy app.
+    debug!(
+        app = %app.name_any(),
+        condition = condition_types::APP_HEALTHY,
+        interval_seconds = interval_seconds.unwrap_or(DEFAULT_HEALTH_CHECK_INTERVAL_SECONDS),
+        "api health poll throttled inside intervalSeconds window; keeping existing condition"
+    );
+    let update = current_condition(app, condition_types::UPDATE_AVAILABLE);
+    Some((health.cloned(), update.cloned()))
+}
 
-    let unused_credentials = match transmission_access {
-        Some(Ok(access)) if app.spec.app == AppType::Transmission => {
-            access.credentials_error.as_deref()
-        }
-        _ => None,
-    };
-    let mut health_cond = match healthy {
+fn unknown(reason: &str, message: String, now: &str) -> Condition {
+    // Each caller passes sanitizer output (`log_summary` or `public_summary`).
+    Condition::unknown(
+        condition_types::APP_HEALTHY,
+        reason,
+        TenantSafeMessage::new(message),
+        now,
+    )
+}
+
+fn health_condition(
+    app: &ServarrApp,
+    healthy: Result<bool, String>,
+    transmission_access: Option<&Result<TransmissionAccess, String>>,
+    now: &str,
+) -> Condition {
+    let mut condition = match healthy {
         Ok(true) => Condition::ok(
             condition_types::APP_HEALTHY,
             "Healthy",
             TenantSafeMessage::new("API responded healthy"),
-            &now,
+            now,
         ),
         Ok(false) => Condition::fail(
             condition_types::APP_HEALTHY,
             "Unhealthy",
             TenantSafeMessage::new("API responded unhealthy"),
-            &now,
+            now,
         ),
-        Err(msg) => Condition {
-            condition_type: condition_types::APP_HEALTHY.to_string(),
-            status: "Unknown".to_string(),
-            reason: "ApiError".to_string(),
-            message: msg,
-            last_transition_time: now,
-        },
+        Err(message) => unknown("ApiError", message, now),
     };
-    if let Some(cause) = unused_credentials {
-        health_cond.message = format!(
+    let unused = match transmission_access {
+        Some(Ok(access)) if app.spec.app == AppType::Transmission => {
+            access.credentials_error.as_deref()
+        }
+        _ => None,
+    };
+    if let Some(cause) = unused {
+        condition.message = format!(
             "{}. The probe ran without the admin credentials: {cause}",
-            health_cond.message
+            condition.message
         );
     }
+    condition
+}
 
-    (Some(health_cond), update_cond)
+struct Target<'a> {
+    client: &'a Client,
+    app: &'a ServarrApp,
+    ns: &'a str,
+    base_url: String,
+    now: &'a str,
+    servarr_access: Option<&'a ServarrAccess>,
+}
+
+impl Target<'_> {
+    /// The Transmission, Jellyfin and Plex probes need no API key (#509).
+    async fn probe(
+        &self,
+        transmission_access: Option<&Result<TransmissionAccess, String>>,
+    ) -> Result<Probe, Skip> {
+        let healthy = match self.app.spec.app {
+            AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr => {
+                return self.servarr().await;
+            }
+            AppType::Sabnzbd => {
+                let api_key = self.api_key().await?;
+                self.answer(servarr_api::SabnzbdClient::new(&self.base_url, &api_key))
+                    .await
+            }
+            AppType::Transmission => self.transmission(transmission_access).await,
+            AppType::Jellyfin => {
+                self.answer(servarr_api::JellyfinClient::new(&self.base_url))
+                    .await
+            }
+            AppType::Plex => {
+                self.answer(servarr_api::PlexClient::new(&self.base_url))
+                    .await
+            }
+            _ => return Err(Skip::Silent),
+        };
+        Ok((healthy, None))
+    }
+
+    async fn api_key(&self) -> Result<String, Skip> {
+        let key = health_api_key(
+            self.client,
+            self.ns,
+            self.app,
+            self.servarr_access,
+            self.now,
+        )
+        .await
+        .map_err(|condition| Skip::Report(Box::new(condition)))?;
+        key.ok_or(Skip::Silent)
+    }
+
+    async fn servarr(&self) -> Result<Probe, Skip> {
+        let kind = app_type_to_kind(&self.app.spec.app).ok_or(Skip::Silent)?;
+        let api_key = self.api_key().await?;
+        match servarr_api::ServarrClient::new(&self.base_url, &api_key, kind) {
+            Ok(client) => {
+                let healthy = self.ask(&client).await;
+                Ok((healthy, check_update_available(&client, self.now).await))
+            }
+            Err(e) => Ok((Err(self.no_client(&e)), None)),
+        }
+    }
+
+    async fn transmission(
+        &self,
+        access: Option<&Result<TransmissionAccess, String>>,
+    ) -> Result<bool, String> {
+        match access {
+            Some(Ok(access)) => self.ask(&access.client).await,
+            Some(Err(e)) => {
+                warn!(app = %self.app.name_any(), error = %e,
+                    "failed to construct API client for health check");
+                Err(e.clone())
+            }
+            None => {
+                warn!(app = %self.app.name_any(),
+                    "failed to construct API client for health check: {TRANSMISSION_CLIENT_UNRESOLVED}");
+                Err(TRANSMISSION_CLIENT_UNRESOLVED.to_string())
+            }
+        }
+    }
+
+    fn no_client(&self, e: &servarr_api::ApiError) -> String {
+        let summary = e.log_summary();
+        warn!(app = %self.app.name_any(), error = %summary,
+            "failed to construct API client for health check");
+        summary
+    }
+
+    async fn ask<C: servarr_api::HealthCheck>(&self, client: &C) -> Result<bool, String> {
+        client.is_healthy().await.map_err(|e| {
+            let summary = e.log_summary();
+            warn!(app = %self.app.name_any(), error = %summary, "health check failed");
+            summary
+        })
+    }
+
+    async fn answer<C: servarr_api::HealthCheck>(
+        &self,
+        client: Result<C, servarr_api::ApiError>,
+    ) -> Result<bool, String> {
+        match client {
+            Ok(client) => self.ask(&client).await,
+            Err(e) => Err(self.no_client(&e)),
+        }
+    }
 }
 
 /// Resolve the API key for the health-check arms that authenticate with one (Sonarr/Radarr/
@@ -371,4 +383,30 @@ pub(super) async fn check_update_available(
             now,
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_probe_result_has_its_status() {
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": "Sonarr" }
+        }))
+        .expect("app");
+        for (healthy, status, reason) in [
+            (Ok(true), "True", "Healthy"),
+            (Ok(false), "False", "Unhealthy"),
+            (Err("refused".to_string()), "Unknown", "ApiError"),
+        ] {
+            let condition = health_condition(&app, healthy, None, "2026-01-01T00:00:00Z");
+            assert_eq!(
+                (condition.status.as_str(), condition.reason.as_str()),
+                (status, reason)
+            );
+        }
+    }
 }

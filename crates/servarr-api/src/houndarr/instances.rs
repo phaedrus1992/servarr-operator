@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-use super::{HoundarrClient, InstanceForm, SearchModeFlags, edit_form, refuse_login_redirect};
+use super::{
+    HoundarrClient, InstanceForm, SearchModeFlags, edit_form, refuse_login_redirect, response_error,
+};
 use crate::bounded_body::BoundedBody;
 use crate::client::ApiError;
 
@@ -63,12 +65,7 @@ impl HoundarrClient {
         refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
+            return Err(response_error(resp).await);
         }
 
         let envelope: StatusEnvelope = resp.bounded_json().await?;
@@ -129,12 +126,7 @@ impl HoundarrClient {
         refuse_login_redirect(&resp)?;
 
         if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
+            return Err(response_error(resp).await);
         }
 
         let html = resp.bounded_text().await?;
@@ -186,12 +178,7 @@ impl HoundarrClient {
         refuse_login_redirect(&resp)?;
         let status = resp.status();
         if !status.is_redirection() && !status.is_success() {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
+            return Err(response_error(resp).await);
         }
 
         self.confirm_instance_modes(instance_id, desired).await

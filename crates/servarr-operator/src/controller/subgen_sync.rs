@@ -1,0 +1,121 @@
+//! Give Subgen the address and the API key of Jellyfin.
+
+use super::*;
+
+/// Patch Jellyfin env vars onto the Subgen Deployment.
+///
+/// Called on every reconcile when `subgen_sync.enabled` is true.
+pub(super) async fn sync_subgen_jellyfin(
+    client: &Client,
+    subgen: &ServarrApp,
+    target_ns: &str,
+    base_url_override: Option<&str>,
+) -> Result<(), TenantSafeMessage> {
+    let subgen_name = subgen.name_any();
+    let ns = subgen.namespace().unwrap_or_else(|| "default".into());
+
+    // Find Jellyfin in target namespace
+    let all_apps = Api::<ServarrApp>::namespaced(client.clone(), target_ns);
+    let app_list = all_apps
+        .list(&kube::api::ListParams::default())
+        .await
+        .map_err(|e| {
+            TenantSafeMessage::new(format!(
+                "failed to list ServarrApps: {}",
+                kube_err_public_summary(&e)
+            ))
+        })?;
+
+    let jellyfin = match app_list
+        .items
+        .iter()
+        .find(|a| a.spec.app == AppType::Jellyfin)
+    {
+        Some(j) => j,
+        None => {
+            warn!(subgen = %subgen_name,
+                "subgen-sync: no Jellyfin CR found in namespace {target_ns}, skipping");
+            return Err(TenantSafeMessage::new(format!(
+                "no Jellyfin CR found in namespace {target_ns}"
+            )));
+        }
+    };
+
+    // Verify Jellyfin's API key secret is accessible (fail fast before patching Deployment).
+    let jf_secret_name = match jellyfin.spec.api_key_secret.as_deref() {
+        Some(s) => s.to_string(),
+        None => {
+            warn!(subgen = %subgen_name,
+                "subgen-sync: Jellyfin CR has no apiKeySecret, skipping");
+            return Err(TenantSafeMessage::new(
+                "Jellyfin CR has no apiKeySecret configured",
+            ));
+        }
+    };
+    // Verify the secret is readable; the Deployment will reference it via secretKeyRef.
+    servarr_api::read_secret_key(client, target_ns, &jf_secret_name, "api-key")
+        .await
+        .map_err(|e| {
+            TenantSafeMessage::new(format!(
+                "Jellyfin API key secret {jf_secret_name} unreadable: {}",
+                e.public_summary()
+            ))
+        })?;
+
+    let jf_app_name = servarr_resources::common::service_name(jellyfin);
+    let jf_defaults = servarr_crds::AppDefaults::try_for_app(&jellyfin.spec.app)
+        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
+    let jf_svc_spec = jellyfin
+        .spec
+        .service
+        .as_ref()
+        .unwrap_or(&jf_defaults.service);
+    let jf_port = jf_svc_spec.ports.first().map(|p| p.port).unwrap_or(8096);
+    let jf_url = base_url_override
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("http://{jf_app_name}.{target_ns}.svc:{jf_port}"));
+
+    // Patch the env vars onto the Subgen Deployment via SSA.
+    // JELLYFIN_TOKEN uses secretKeyRef so the token is never stored plaintext in the Deployment.
+    let deploy_api = Api::<Deployment>::namespaced(client.clone(), &ns);
+    let pp = PatchParams::apply(FIELD_MANAGER).force();
+    let patch = serde_json::json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": { "name": &subgen_name },
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [{
+                        "name": subgen.spec.app.as_str(),
+                        "env": [
+                            { "name": "JELLYFIN_SERVER", "value": jf_url },
+                            {
+                                "name": "JELLYFIN_TOKEN",
+                                "valueFrom": {
+                                    "secretKeyRef": {
+                                        "name": &jf_secret_name,
+                                        "key": "api-key"
+                                    }
+                                }
+                            },
+                        ]
+                    }]
+                }
+            }
+        }
+    });
+
+    deploy_api
+        .patch(&subgen_name, &pp, &Patch::Apply(patch))
+        .await
+        .map_err(|e| {
+            TenantSafeMessage::new(format!(
+                "failed to patch Subgen Deployment: {}",
+                kube_err_public_summary(&e)
+            ))
+        })?;
+
+    info!(subgen = %subgen_name, jellyfin = %jf_app_name, "subgen-sync: injected Jellyfin env vars");
+    Ok(())
+}
