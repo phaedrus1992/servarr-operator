@@ -60,6 +60,7 @@ async fn an_sdk_client_does_not_follow_a_redirect() {
         error.log_summary(),
         "redirect refused: the target is not on the configured server"
     );
+    assert!(error.is_redirect_refused());
 }
 
 #[tokio::test]
@@ -100,7 +101,11 @@ async fn a_redirect_loop_on_the_same_server_stops() {
         .mount(&server)
         .await;
     let client = HttpClient::new(&server.uri(), Some("secret-key")).unwrap();
-    assert!(client.get::<serde_json::Value>("api").await.is_err());
+    let error = client.get::<serde_json::Value>("api").await.unwrap_err();
+    assert_eq!(
+        error.log_summary(),
+        "HTTP request failed (redirect refused: more than 5 redirects)"
+    );
 }
 
 #[tokio::test]

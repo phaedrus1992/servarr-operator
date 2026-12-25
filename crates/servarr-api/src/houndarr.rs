@@ -245,8 +245,8 @@ impl CrossAppSync for HoundarrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::Rejected` if `kind` is not one Houndarr supports,
-    /// [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no instance,
+    /// Returns [`ApiError::Rejected`] if `kind` is not one Houndarr supports, or when
+    /// Houndarr redirects to `/login` or creates no instance,
     /// [`ApiError::ApiResponse`] for a failure status of the create form, and
     /// [`ApiError::Transport`] when the read-back fails. See [`ApiError`] for other modes.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {

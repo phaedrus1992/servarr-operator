@@ -171,7 +171,7 @@ impl SyncContext<'_> {
         );
         // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
         // belong to an unrelated instance of a reset Houndarr database.
-        if named_elsewhere && instances.iter().any(|i| i.id == instance_id) {
+        if named_elsewhere && id_exists {
             self.map.orphaned.insert(instance_id, kind.to_owned());
         }
         self.map.entries.remove(&app.uid);
@@ -254,9 +254,6 @@ impl SyncContext<'_> {
             base_url: app.base_url(),
             api_key: app.api_key.clone(),
         };
-        // An earlier call with no answer can still commit, so a later refusal proves nothing.
-        let earlier_lost =
-            self.map.pending.contains(&app.uid) && !self.map.refused.contains(&app.uid);
         // Saved before the create call, so a lost read-back or write is recovered.
         // A retry after a refusal stays marked until the create call returns (#1055).
         self.map.pending.insert(app.uid.clone());
@@ -265,7 +262,7 @@ impl SyncContext<'_> {
             return;
         }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
-            let refused = is_rejection(&e) && !earlier_lost;
+            let refused = is_rejection(&e);
             record_failure(&mut self.failed, "register", &app.name, Some(e));
             self.mark_refused(app, kind, refused).await;
             return;

@@ -81,7 +81,7 @@ impl HoundarrClient {
     /// # Errors
     ///
     /// Returns [`ApiError::Rejected`] if `kind` is not one Houndarr
-    /// supports, and [`ApiError::Rejected`] when Houndarr redirects to `/login`.
+    /// supports, or when Houndarr redirects to `/login`.
     /// See [`ApiError`] for other failure modes.
     pub async fn list_instances(&self, kind: &str) -> Result<Vec<RegisteredInstance>, ApiError> {
         Self::validate_kind(kind)?;
@@ -144,8 +144,8 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
-    /// [`ApiError::Rejected`] when the readback disagrees, and
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login` or the
+    /// readback disagrees, and
     /// [`ApiError::UnexpectedPage`] when the page is not the expected edit form.
     /// See [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(

@@ -1278,36 +1278,6 @@ async fn an_instance_with_another_name_or_url_is_not_adopted() {
 }
 
 #[tokio::test]
-async fn a_refusal_after_a_lost_call_does_not_mark_the_app() {
-    let server = MockServer::start().await;
-    mount_configmap_list(
-        &server,
-        configmap_list(json!({ "pending": ["uid-sonarr-1"] })),
-    )
-    .await;
-    mount_configmap_patch_ok(&server).await;
-    mount_status(&server, json!([])).await;
-    Mock::given(method("POST"))
-        .and(path("/settings/instances"))
-        .respond_with(ResponseTemplate::new(422))
-        .mount(&server)
-        .await;
-    let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let houndarr = houndarr_client(&server).await;
-    let apps = [discovered("sonarr-1", AppType::Sonarr)];
-
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
-        .await
-        .expect_err("the registration fails");
-
-    let saved = saved_maps(&server).await;
-    assert!(
-        saved.iter().all(|map| !map.contains("refused")),
-        "{saved:?}"
-    );
-}
-
-#[tokio::test]
 async fn a_connect_failure_is_a_rejection() {
     let client = servarr_api::HttpClient::new("http://127.0.0.1:1", None).expect("a client");
     let error = client

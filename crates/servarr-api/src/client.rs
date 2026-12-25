@@ -30,8 +30,9 @@ pub enum ApiError {
     #[error("{0}")]
     UnexpectedPage(String),
 
-    /// The server answered and refused the request or did not do the write. The operator
-    /// writes the text, with no response content, so it is safe to log.
+    /// A call that made no write: the server refused it, or the operator did not send it.
+    /// The operator writes the text, with no response content, so it is safe to log.
+    /// A Houndarr registration treats this as proof that no instance was created.
     #[error("{0}")]
     Rejected(std::borrow::Cow<'static, str>),
     /// The request got no usable answer, or the read-back of a sent registration failed.
@@ -48,7 +49,7 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
-/// The `Transport` kind of a redirect that the client did not follow.
+/// The start of each `Transport` kind for a redirect that the client did not follow.
 pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
 
 /// The `Transport` kinds of a failed read-back. Their `detail` is a

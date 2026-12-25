@@ -16,8 +16,8 @@ const CHANGES_METHOD: &str = "redirect refused: only 307 and 308 keep the reques
 /// The reason that the policy gave. Only the texts of this module are returned.
 pub(crate) fn reason_of(error: &(dyn std::error::Error + 'static)) -> &'static str {
     std::iter::successors(error.source(), |cause| (*cause).source())
-        .map(ToString::to_string)
         .find_map(|cause| {
+            let cause = cause.to_string();
             [OTHER_SERVER, TOO_MANY, CHANGES_METHOD]
                 .into_iter()
                 .find(|reason| cause == *reason)
