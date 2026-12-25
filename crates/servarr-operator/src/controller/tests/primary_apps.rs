@@ -276,3 +276,28 @@ async fn subgen_refuses_a_jellyfin_of_another_namespace() {
     let requests = mock_server.received_requests().await.unwrap_or_default();
     assert!(requests.is_empty(), "nothing is read or written");
 }
+
+#[tokio::test]
+async fn a_refused_api_key_is_named_apart_from_a_missing_one() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+    app.spec.api_key_secret = Some("key".into());
+    app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
+        secret_name: "admin-creds".into(),
+    });
+    let account = json!({ "username": "dXNlcg==", "password": "cGFzcw==" });
+    mount_secret_mock(&mock_server, "test", "admin-creds", account).await;
+    mount_secret_mock(&mock_server, "test", "key", json!({ "api-key": "a2V5" })).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/config/host"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&mock_server)
+        .await;
+
+    let condition = sync_admin_credentials(&client, &app, Some(&mock_server.uri()), None, None)
+        .await
+        .expect("a refused key is reported");
+
+    assert_eq!(condition.reason, "ApiKeyRejected");
+}

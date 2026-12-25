@@ -379,7 +379,15 @@ impl Account<'_> {
             Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
                 warn!(app = %self.app.name_any(),
                     "admin-credentials: configure_admin returned 401 with the API key");
-                Err(Failure::Silent)
+                Err(Failure::Report(Box::new(Condition::fail(
+                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                    "ApiKeyRejected",
+                    TenantSafeMessage::new(
+                        "The app refuses the key in apiKeySecret. Set api-key to the key of \
+                         the app",
+                    ),
+                    self.now,
+                ))))
             }
             other => other.map_err(sync_failed),
         }

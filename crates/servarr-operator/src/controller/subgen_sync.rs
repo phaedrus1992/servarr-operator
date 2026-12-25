@@ -95,7 +95,9 @@ pub(super) async fn sync_subgen_jellyfin(
     // Patch the env vars onto the Subgen Deployment via SSA.
     // JELLYFIN_TOKEN uses secretKeyRef so the token is never stored plaintext in the Deployment.
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), &ns);
-    let pp = PatchParams::apply(FIELD_MANAGER).force();
+    // A partial apply removes each field that its manager owns and omits, so this one does not
+    // share the manager of the Deployment apply.
+    let pp = PatchParams::apply("servarr-operator/subgen").force();
     let patch = serde_json::json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",

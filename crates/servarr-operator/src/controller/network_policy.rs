@@ -63,7 +63,8 @@ fn kept_policy_event(name: &str) -> TenantEvent {
         reason: "FirstRunRoutesUnknown",
         note: TenantSafeMessage::new(format!(
             "The operator has not verified a login yet, and the NetworkPolicy {name} belongs \
-             to another owner. Check that it restricts the app, or make the account now"
+             to another owner. If it does not restrict the app, any pod that can reach the Service can \
+             make an account. Check the policy, or make the account now"
         )),
         action: "Bootstrap",
     }

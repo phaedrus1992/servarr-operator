@@ -84,6 +84,7 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
             ),
             Err(e) => {
                 warn!(error = %kube_err_summary(&e), namespace = %pass.ns,
+                    cluster_wide = scope(pass).cluster_wide,
                     "failed to list ServarrApps for the finalizers; the pass runs again");
                 list_failure = Some(e);
             }

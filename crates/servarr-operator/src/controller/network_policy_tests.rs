@@ -116,3 +116,15 @@ async fn the_warning_is_silent_only_when_the_policy_restricts_the_routes() {
         assert_eq!(reasons.is_empty(), restricted, "{namespace:?}");
     }
 }
+
+#[test]
+fn a_stale_policy_names_the_first_run_risk_only_while_the_first_run_is_pending() {
+    let pending = stale_policy_event("houndarr", true).note.to_string();
+    let done = stale_policy_event("houndarr", false).note.to_string();
+
+    assert!(
+        pending.contains("first-run routes can be open"),
+        "{pending}"
+    );
+    assert!(!done.contains("first-run"), "{done}");
+}

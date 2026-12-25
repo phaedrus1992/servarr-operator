@@ -26,20 +26,31 @@ pub(super) fn verified_condition(
     })
 }
 
+/// Each `BootstrapReady` reason that the bootstrap reaches only after the setup is closed.
+const SETUP_CLOSED: [&str; 5] = [
+    "BootstrapCredentialsRejected",
+    "BootstrapMfaRequired",
+    "BootstrapOidcOnly",
+    "BootstrapRateLimited",
+    "BootstrapKeyUnavailable",
+];
+
 /// The `AdminAccountCreated` condition, while the setup of an account that the operator made
 /// is open. A later failed pass changes the `BootstrapReady` reason, so the fact needs its own
-/// condition. It ends when the bootstrap passes.
+/// condition. It ends when the setup closes, or when the app turns the bootstrap off.
+///
+/// The record names no account. A reset of the Cleanuparr data while it stays leaves it in
+/// place.
 pub(super) fn created_condition(
     app: &ServarrApp,
     cleanuparr: &Option<Condition>,
     now: &str,
 ) -> Option<Condition> {
-    if cleanuparr.as_ref().is_some_and(|c| c.status == "True") {
+    let outcome = cleanuparr.as_ref()?;
+    if outcome.status == "True" || SETUP_CLOSED.contains(&outcome.reason.as_str()) {
         return None;
     }
-    let failed_now = cleanuparr
-        .as_ref()
-        .is_some_and(|c| c.reason == "BootstrapCompleteFailed");
+    let failed_now = outcome.reason == "BootstrapCompleteFailed";
     (failed_now || account_created(app)).then(|| {
         Condition::ok(
             condition_types::ADMIN_ACCOUNT_CREATED,
@@ -113,6 +124,13 @@ mod tests {
 
         assert!(created_condition(&app, &failed("Unreachable"), "t").is_some());
         assert!(created_condition(&app, &bootstrap(true), "t").is_none());
+        assert!(created_condition(&app, &None, "t").is_none());
+        for reason in SETUP_CLOSED {
+            assert!(
+                created_condition(&app, &failed(reason), "t").is_none(),
+                "{reason}"
+            );
+        }
     }
 
     fn bootstrap(passed: bool) -> Option<Condition> {

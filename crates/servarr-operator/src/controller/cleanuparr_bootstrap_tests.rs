@@ -630,6 +630,46 @@ async fn an_account_that_this_operator_made_and_did_not_close_is_closed_on_the_n
 }
 
 #[tokio::test]
+async fn a_later_failed_pass_does_not_lose_the_record_of_the_made_account() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 409, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 200, json!({})).await;
+    mount_login_and_key(&server).await;
+    mount(
+        &server,
+        "POST",
+        SECRETS,
+        201,
+        secret_json("cleanuparr-key", &[("api-key", GOOD_KEY)], true),
+    )
+    .await;
+    let mut previous = app();
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(Condition::ok(
+        condition_types::ADMIN_ACCOUNT_CREATED,
+        "SetupOpen",
+        TenantSafeMessage::new("x"),
+        "now",
+    ));
+    status.set_condition(Condition::fail(
+        condition_types::BOOTSTRAP_READY,
+        "Unreachable",
+        TenantSafeMessage::new("x"),
+        "now",
+    ));
+    previous.status = Some(status);
+
+    let outcome = run_app(&server, &previous).await;
+
+    assert!(outcome.ready, "{:?}", outcome.condition);
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
+}
+
+#[tokio::test]
 async fn the_account_is_not_made_when_the_step_cannot_be_recorded() {
     let server = MockServer::start().await;
     mount_common(&server, &ADMIN).await;
