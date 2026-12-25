@@ -5,12 +5,14 @@ use super::*;
 /// Patch Jellyfin env vars onto the Subgen Deployment.
 ///
 /// Called on every reconcile when `subgen_sync.enabled` is true.
+///
+/// Returns one note for each Jellyfin app that Subgen does not use.
 pub(super) async fn sync_subgen_jellyfin(
     client: &Client,
     subgen: &ServarrApp,
     target_ns: &str,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let subgen_name = subgen.name_any();
     let ns = subgen.namespace().unwrap_or_else(|| "default".into());
 
@@ -26,11 +28,8 @@ pub(super) async fn sync_subgen_jellyfin(
             ))
         })?;
 
-    let jellyfin = match app_list
-        .items
-        .iter()
-        .find(|a| a.spec.app == AppType::Jellyfin)
-    {
+    let (primary, others) = pick_primary(app_list.items, AppType::Jellyfin);
+    let jellyfin = match &primary {
         Some(j) => j,
         None => {
             warn!(subgen = %subgen_name,
@@ -117,5 +116,8 @@ pub(super) async fn sync_subgen_jellyfin(
         })?;
 
     info!(subgen = %subgen_name, jellyfin = %jf_app_name, "subgen-sync: injected Jellyfin env vars");
-    Ok(())
+    Ok(others
+        .iter()
+        .map(|app| format!("jellyfin {app} (Subgen holds one)"))
+        .collect())
 }

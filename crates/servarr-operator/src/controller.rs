@@ -58,7 +58,7 @@ use api_health::{
 mod status;
 use status::{ConditionSpec, StatusConditions, result_to_condition, update_status};
 mod discovery;
-use discovery::{DiscoveredApp, Discovery, discover_apps, unreadable_arr_apps};
+use discovery::{DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps};
 mod bazarr_sync;
 use bazarr_sync::sync_bazarr_apps;
 mod maintainerr_sync;

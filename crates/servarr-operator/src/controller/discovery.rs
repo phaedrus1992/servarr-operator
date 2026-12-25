@@ -37,6 +37,25 @@ pub(super) fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> V
         .collect()
 }
 
+/// The order in which a sync picks from the instances of a kind, when its target holds one.
+///
+/// An app with no `spec.instance` is first, and the rest are in the order of their names.
+pub(super) fn primary_first(a: &ServarrApp) -> (bool, String) {
+    (a.spec.instance.is_some(), a.name_any())
+}
+
+/// The primary app of a kind, and the names of the others.
+pub(super) fn pick_primary(
+    apps: Vec<ServarrApp>,
+    kind: AppType,
+) -> (Option<ServarrApp>, Vec<String>) {
+    let mut found: Vec<ServarrApp> = apps.into_iter().filter(|a| a.spec.app == kind).collect();
+    found.sort_by_key(primary_first);
+    let mut found = found.into_iter();
+    let primary = found.next();
+    (primary, found.map(|a| a.name_any()).collect())
+}
+
 /// Result of a namespace discovery pass.
 #[derive(Debug, Default)]
 pub(super) struct Discovery {
@@ -66,6 +85,8 @@ pub(super) async fn discover_apps(
     let mut discovered = Vec::new();
     let mut unreadable = Vec::new();
     let mut keyless = Vec::new();
+    let mut apps = apps.items;
+    apps.sort_by_key(primary_first);
     for app in &apps {
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
@@ -123,4 +144,33 @@ pub(super) async fn discover_apps(
         unreadable,
         keyless,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str, kind: &str, instance: Option<&str>) -> ServarrApp {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": name },
+            "spec": { "app": kind, "instance": instance }
+        }))
+        .expect("app")
+    }
+
+    #[test]
+    fn the_primary_app_has_no_instance_then_the_first_name() {
+        let apps = vec![
+            app("a-4k", "Jellyfin", Some("4k")),
+            app("c", "Jellyfin", None),
+            app("b", "Jellyfin", None),
+            app("a", "Plex", None),
+        ];
+
+        let (primary, others) = pick_primary(apps, AppType::Jellyfin);
+
+        assert_eq!(primary.map(|a| a.name_any()).as_deref(), Some("b"));
+        assert_eq!(others, ["c", "a-4k"]);
+    }
 }

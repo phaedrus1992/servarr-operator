@@ -104,12 +104,16 @@ pub(super) async fn maybe_sync_bazarr(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_bazarr_apps(client, app, target_ns, base_url_override).await;
+    let ok_message = with_skipped(
+        "Sonarr and Radarr configured in Bazarr",
+        result.as_deref().unwrap_or_default(),
+    );
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::BAZARR_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new("Sonarr and Radarr configured in Bazarr"),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Bazarr sync failed",
         },
@@ -135,12 +139,16 @@ pub(super) async fn maybe_sync_subgen(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_subgen_jellyfin(client, app, target_ns, base_url_override).await;
+    let ok_message = with_skipped(
+        "Jellyfin env vars injected into Subgen Deployment",
+        result.as_deref().unwrap_or_default(),
+    );
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::SUBGEN_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new("Jellyfin env vars injected into Subgen Deployment"),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Subgen Jellyfin sync failed",
         },
@@ -183,14 +191,18 @@ pub(super) async fn maybe_sync_maintainerr(
 
 /// The message of a successful sync, which names each instance that Maintainerr cannot hold.
 fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
-    let synced = "The apps of the namespace are synced into Maintainerr";
+    with_skipped(
+        "The apps of the namespace are synced into Maintainerr",
+        skipped,
+    )
+}
+
+/// The message of a sync that worked, with each app that it skipped.
+fn with_skipped(synced: &str, skipped: &[String]) -> TenantSafeMessage {
     if skipped.is_empty() {
         return TenantSafeMessage::new(synced);
     }
-    TenantSafeMessage::new(format!(
-        "{synced}. Maintainerr holds one Seerr and one Tautulli, so these are skipped: {}",
-        skipped.join(", ")
-    ))
+    TenantSafeMessage::new(format!("{synced}. Skipped: {}", skipped.join(", ")))
 }
 
 /// Run the Cleanuparr cross-app sync when the app is a Cleanuparr with sync enabled.
@@ -340,7 +352,7 @@ mod tests {
 
         let message = maintainerr_synced(&skipped);
 
-        assert!(message.as_ref().ends_with("skipped: seerr b, tautulli c"));
+        assert!(message.as_ref().ends_with("Skipped: seerr b, tautulli c"));
         assert!(!maintainerr_synced(&[]).as_ref().contains("skipped"));
     }
 

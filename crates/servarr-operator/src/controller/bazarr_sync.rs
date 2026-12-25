@@ -5,27 +5,27 @@ use servarr_api::{ApiError, BazarrClient};
 
 /// Sync Bazarr's Sonarr/Radarr integration via POST /api/system/settings.
 ///
-/// Called on every reconcile when `bazarr_sync.enabled` is true.
+/// Called on every reconcile when `bazarr_sync.enabled` is true. Bazarr holds one Sonarr and one
+/// Radarr, so the primary app of each kind is written.
+///
+/// Returns one note for each app that the sync skipped, with the cause.
 ///
 /// # Errors
 ///
-/// Returns the first failure. The other writes still run.
+/// Returns a message that names each failure. The other writes still run.
 pub(super) async fn sync_bazarr_apps(
     client: &Client,
     bazarr: &ServarrApp,
     target_ns: &str,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let bazarr_client = bazarr_client(client, bazarr, base_url_override).await?;
     let found = discover_apps(client, target_ns).await?;
-    let mut errors = FirstError::default();
-
     // An app that Bazarr needs and the operator cannot read is not a successful sync.
-    if let Some(message) = unreadable_arr(&found) {
-        errors.keep(message);
-    }
-    for app in &found.apps {
-        configure(&bazarr_client, &bazarr.name_any(), app, &mut errors).await;
+    let mut failed = unreadable_arr(&found);
+    let (primaries, skipped) = split_primaries(&found);
+    for app in primaries {
+        configure(&bazarr_client, &bazarr.name_any(), app, &mut failed).await;
     }
     let auto_remove = bazarr
         .spec
@@ -33,31 +33,46 @@ pub(super) async fn sync_bazarr_apps(
         .as_ref()
         .is_none_or(|s| s.auto_remove);
     if auto_remove {
-        disable_vanished(&bazarr_client, &bazarr.name_any(), &found, &mut errors).await;
+        disable_vanished(&bazarr_client, &bazarr.name_any(), &found, &mut failed).await;
     }
-    errors.into_result()
+    if failed.is_empty() {
+        return Ok(skipped);
+    }
+    let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+    Err(TenantSafeMessage::new(cross_app::failure_message(
+        failures, "Bazarr", &failed,
+    )))
 }
 
-fn unreadable_arr(found: &Discovery) -> Option<String> {
+/// The first Sonarr and the first Radarr of the discovery order, and a note for each other app.
+fn split_primaries(found: &Discovery) -> (Vec<&DiscoveredApp>, Vec<String>) {
+    let mut primaries: Vec<&DiscoveredApp> = Vec::new();
+    let mut skipped: Vec<String> = found
+        .keyless
+        .iter()
+        .filter(|(kind, _)| matches!(kind, AppType::Sonarr | AppType::Radarr))
+        .map(|(kind, app)| format!("{kind} {app} (no apiKeySecret)"))
+        .collect();
+    for app in &found.apps {
+        if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
+            continue;
+        }
+        if primaries.iter().any(|p| p.app_type == app.app_type) {
+            skipped.push(format!("{} {} (Bazarr holds one)", app.app_type, app.name));
+        } else {
+            primaries.push(app);
+        }
+    }
+    (primaries, skipped)
+}
+
+fn unreadable_arr(found: &Discovery) -> Vec<String> {
     found
         .unreadable
         .iter()
-        .find(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
+        .filter(|(t, ..)| matches!(t, AppType::Sonarr | AppType::Radarr))
         .map(|(_, name, _)| format!("cannot read the API key Secret of {name}"))
-}
-
-#[derive(Default)]
-struct FirstError(Option<TenantSafeMessage>);
-
-impl FirstError {
-    fn keep(&mut self, message: String) {
-        self.0
-            .get_or_insert_with(|| TenantSafeMessage::new(message));
-    }
-
-    fn into_result(self) -> Result<(), TenantSafeMessage> {
-        self.0.map_or(Ok(()), Err)
-    }
+        .collect()
 }
 
 /// A client with the operator-managed API key of Bazarr.
@@ -90,7 +105,7 @@ async fn configure(
     bazarr: &BazarrClient,
     bazarr_name: &str,
     app: &DiscoveredApp,
-    errors: &mut FirstError,
+    failed: &mut Vec<String>,
 ) {
     if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
         return;
@@ -110,7 +125,7 @@ async fn configure(
         _ => return,
     };
     let step = format!("{step}({})", app.name);
-    keep_failure(result, &step, bazarr_name, errors);
+    keep_failure(result, &step, bazarr_name, failed);
 }
 
 /// Whether the namespace has an app of this kind, with or without a readable API key.
@@ -127,14 +142,14 @@ async fn disable_vanished(
     bazarr: &BazarrClient,
     bazarr_name: &str,
     found: &Discovery,
-    errors: &mut FirstError,
+    failed: &mut Vec<String>,
 ) {
     if !exists(found, AppType::Sonarr) {
         keep_failure(
             bazarr.disable_sonarr().await,
             "disable_sonarr",
             bazarr_name,
-            errors,
+            failed,
         );
     }
     if !exists(found, AppType::Radarr) {
@@ -142,7 +157,7 @@ async fn disable_vanished(
             bazarr.disable_radarr().await,
             "disable_radarr",
             bazarr_name,
-            errors,
+            failed,
         );
     }
 }
@@ -151,12 +166,12 @@ fn keep_failure(
     result: Result<(), ApiError>,
     step: &str,
     bazarr_name: &str,
-    errors: &mut FirstError,
+    failed: &mut Vec<String>,
 ) {
     if let Err(e) = result {
         let summary = e.log_summary();
         warn!(bazarr = %bazarr_name, step, error = %summary, "failed to write an app to Bazarr");
-        errors.keep(format!("{step} failed: {summary}"));
+        failed.push(format!("{step} failed: {summary}"));
     }
 }
 
@@ -186,11 +201,11 @@ mod tests {
             api_key: "k".to_string(),
             instance: None,
         };
-        let mut errors = FirstError::default();
+        let mut errors = Vec::new();
 
         configure(&client, "bazarr", &app, &mut errors).await;
 
-        assert!(errors.into_result().is_ok());
+        assert!(errors.is_empty(), "{errors:?}");
         let requests = server.received_requests().await.expect("requests");
         let body = String::from_utf8_lossy(&requests[0].body);
         assert!(body.contains(expected) && !body.contains(other), "{body}");
@@ -213,11 +228,11 @@ mod tests {
             api_key: "k".to_string(),
             instance: None,
         };
-        let mut errors = FirstError::default();
+        let mut errors = Vec::new();
 
         configure(&client, "bazarr", &app, &mut errors).await;
 
-        let error = errors.into_result().expect_err("refused write");
+        let error = errors.join(", ");
         assert!(
             format!("{error:?}").contains("configure_sonarr(movies)"),
             "{error:?}"
@@ -242,13 +257,47 @@ mod tests {
         found
             .unreadable
             .push((AppType::Seerr, "s".to_string(), "denied".to_string()));
-        assert_eq!(unreadable_arr(&found), None);
+        assert!(unreadable_arr(&found).is_empty());
         found
             .unreadable
             .push((AppType::Radarr, "movies".to_string(), "denied".to_string()));
         assert_eq!(
-            unreadable_arr(&found).as_deref(),
-            Some("cannot read the API key Secret of movies")
+            unreadable_arr(&found),
+            ["cannot read the API key Secret of movies"]
+        );
+    }
+
+    #[test]
+    fn bazarr_gets_one_app_of_each_kind_and_names_the_others() {
+        let app = |name: &str, kind: AppType| DiscoveredApp {
+            name: name.to_string(),
+            uid: name.to_string(),
+            app_type: kind,
+            host: format!("{name}.test.svc"),
+            port: 80,
+            api_key: "k".to_string(),
+            instance: None,
+        };
+        let mut found = Discovery {
+            apps: vec![
+                app("tv", AppType::Sonarr),
+                app("tv-4k", AppType::Sonarr),
+                app("movies", AppType::Radarr),
+            ],
+            ..Default::default()
+        };
+        found.keyless.push((AppType::Radarr, "old".to_string()));
+
+        let (primaries, skipped) = split_primaries(&found);
+
+        let names: Vec<&str> = primaries.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["tv", "movies"]);
+        assert_eq!(
+            skipped,
+            [
+                format!("{} old (no apiKeySecret)", AppType::Radarr),
+                format!("{} tv-4k (Bazarr holds one)", AppType::Sonarr),
+            ]
         );
     }
 }
