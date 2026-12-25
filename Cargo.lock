@@ -3092,7 +3092,6 @@ dependencies = [
  "proptest",
  "prowlarr",
  "radarr",
- "reqwest 0.12.28",
  "reqwest 0.13.5",
  "scraper",
  "serde",
