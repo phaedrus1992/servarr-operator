@@ -268,6 +268,23 @@ mod redirect_outlook_tests {
     use super::*;
 
     #[test]
+    fn an_empty_secret_value_keeps_retrying_and_needs_a_manual_fix() {
+        let error = servarr_api::k8s::SecretError::EmptyValue {
+            name: "admin".to_string(),
+            key: "password".to_string(),
+        };
+
+        assert!(matches!(
+            error.cleanup_severity(),
+            CleanupSeverity::Transient
+        ));
+        assert!(matches!(
+            error.retry_outlook(),
+            RetryOutlook::NeedsManualFix
+        ));
+    }
+
+    #[test]
     fn a_refused_redirect_needs_a_manual_fix() {
         let refused = servarr_api::ApiError::Transport {
             kind: "redirect refused",

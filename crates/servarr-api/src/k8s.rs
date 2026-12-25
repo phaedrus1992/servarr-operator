@@ -170,7 +170,7 @@ pub async fn read_secret_keys<const N: usize>(
             name: secret_name.to_string(),
             key: key.to_string(),
         })?;
-        if value.is_empty() {
+        if value.trim().is_empty() {
             return Err(SecretError::EmptyValue {
                 name: secret_name.to_string(),
                 key: key.to_string(),

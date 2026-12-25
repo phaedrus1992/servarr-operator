@@ -119,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Refuse an empty value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
+- Refuse an empty or blank value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
 - Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).
 - Publish a `CredentialsRolloutSkipped` Warning Event when the admin Secret cannot be read. The pods did not roll, and only the operator log said so (#1119).
 - Refuse a signed `Retry-After` value (#1112).

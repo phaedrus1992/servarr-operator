@@ -148,16 +148,15 @@ async fn plex_token(
         Err(e) => {
             warn!(maintainerr = %name, %secret, namespace = %ns, error = %e.log_summary(),
                 "failed to read Plex token secret; Plex will not be configured");
-            if matches!(
-                e,
-                SecretError::Kube(_)
-                    | SecretError::EmptyValue { .. }
-                    | SecretError::InvalidUtf8 { .. }
-            ) {
-                failed.push(format!(
+            match e {
+                SecretError::Kube(_) => failed.push(format!(
                     "plex token: cannot read the Secret {secret}: {}",
                     e.public_summary()
-                ));
+                )),
+                SecretError::EmptyValue { .. } | SecretError::InvalidUtf8 { .. } => {
+                    failed.push(format!("plex token: {}", e.public_summary()));
+                }
+                SecretError::NoData { .. } | SecretError::KeyNotFound { .. } => {}
             }
         }
     }

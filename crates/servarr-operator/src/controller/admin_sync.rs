@@ -174,7 +174,11 @@ pub(super) async fn sync_admin_credentials(
                 app = %app.name_any(), secret = %secret_name, error = %e.log_summary(),
                 "admin-credentials: failed to read the account"
             );
-            return Some(unknown("SecretReadError", e.public_summary(), &now));
+            let message = format!(
+                "Cannot read the Secret {secret_name}: {}",
+                e.public_summary()
+            );
+            return Some(unknown("SecretReadError", message, &now));
         }
     };
     let base_url = match admin_base_url(app, &ns, base_url_override) {

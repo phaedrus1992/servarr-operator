@@ -122,7 +122,7 @@ async fn sync_maintainerr_set_plex_token_failure_counts_as_sync_failure() {
     let result =
         sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
     let message = result.expect_err("a failed Plex token call").to_string();
-    assert!(message.contains("token"), "{message}");
+    assert!(message.contains("plex my-plex token"), "{message}");
 }
 
 #[tokio::test]
