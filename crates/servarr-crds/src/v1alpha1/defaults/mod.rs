@@ -616,11 +616,12 @@ fn validate_no_duplicate_names_in_override(spec: &PersistenceSpec) -> Result<(),
 /// non-canonical `mountPath` (e.g. `/config/../scratch`) never reaches the generated pod
 /// spec unchanged (#487).
 fn validate_no_dot_segment(path: &str) -> Result<(), String> {
-    let inner = path.strip_prefix('/').unwrap_or(path);
-    let inner = inner.strip_suffix('/').unwrap_or(inner);
-    if !inner.is_empty() && inner.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
         return Err(format!(
-            "mountPath '{path}' must not contain '.' or '..' segments, or an empty segment"
+            "mountPath '{path}' must not contain '.' or '..' segments"
         ));
     }
     Ok(())

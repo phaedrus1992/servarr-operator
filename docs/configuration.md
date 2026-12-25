@@ -411,7 +411,8 @@ the next reconcile if the admission webhook is disabled) when:
   `/watch`, or `/run/secrets/admin` when `adminCredentials` is set), or a reserved mount spelled
   through a known base-image symlink alias (e.g. `/var/run/...` for a mount reserved at
   `/run/...`)
-- its `mountPath` contains a literal `..` segment, even one that doesn't collide with anything
+- its `mountPath` contains a literal `.` or `..` segment, even one that doesn't collide with anything
+- its `mountPath` contains an empty segment, such as `/config//x` (the admission webhook only)
 - its `name` matches another entry's, or an operator-reserved volume name -- an NFS mount's name
   collides under the `nfs-<name>` prefix it actually gets in the pod spec, so e.g. `nfs-data` and
   an NFS mount named `data` collide even though the `PersistenceSpec` names differ

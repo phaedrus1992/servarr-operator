@@ -46,6 +46,14 @@ pub(super) fn validate_persistence_collisions(spec: &ServarrAppSpec, errors: &mu
     if let Err(e) = defaults.resolve_persistence_for_spec(spec) {
         errors.push(e);
     }
+    // Admission only: a reconcile must not break a stored app with such a path.
+    if let Some(ref persistence) = spec.persistence {
+        let volumes = persistence.volumes.iter().map(|v| &v.mount_path);
+        let mounts = persistence.nfs_mounts.iter().map(|m| &m.mount_path);
+        for path in volumes.chain(mounts).filter(|path| path.contains("//")) {
+            errors.push(format!("mountPath '{path}' must not hold an empty segment"));
+        }
+    }
 }
 
 /// `removedDefaultVolumes` names a compiled default volume to drop. A typo
@@ -127,6 +135,11 @@ pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
     } else if nfs.external_server.is_none() {
         return;
     }
+    check_nfs_paths(nfs, errors);
+}
+
+/// The media paths and, for an external server, its root. The root may be empty.
+fn check_nfs_paths(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
     let external = nfs.external_server.is_some();
     for (field, path) in [
         ("moviesPath", &nfs.movies_path),
@@ -139,7 +152,7 @@ pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
     .chain(external.then_some(("externalPath", &nfs.external_path)))
     {
         if path != "/"
-            && !path.is_empty()
+            && !(field == "externalPath" && path.is_empty())
             && let Err(reason) = check_directory(path)
         {
             errors.push(format!("spec.nfs.{field} '{path}': {reason}"));

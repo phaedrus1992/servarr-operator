@@ -4562,8 +4562,11 @@ async fn test_media_stack_reports_a_bad_nfs_storage_size() {
         panic!("only the status is written, got {}", requests.len());
     };
     let body = String::from_utf8_lossy(&status.body);
-    assert!(body.contains("InvalidNfs"), "{body}");
+    assert!(body.contains(r#""reason":"InvalidNfs""#), "{body}");
     assert!(body.contains("spec.nfs.storageSize"), "{body}");
     assert!(body.contains("not reconciled"), "{body}");
     assert!(body.contains(r#""readyApps":2"#), "{body}");
+    assert!(body.contains(r#""ready":false"#), "{body}");
+    assert!(body.contains(r#""phase":"Degraded""#), "{body}");
+    assert!(body.contains(r#""reason":"InvalidSpec""#), "{body}");
 }

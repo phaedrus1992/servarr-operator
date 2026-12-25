@@ -48,7 +48,9 @@ pub(super) fn validate_media_stack(
         check_nfs_spec(nfs, &mut errors);
     }
     // A bad `spec.nfs` path shows in each app that mounts it, so report the stack field only.
-    let bad_stack_nfs = !errors.is_empty();
+    let bad_stack_path = errors
+        .iter()
+        .any(|e| !e.starts_with("spec.nfs.storageSize"));
     let name = object["metadata"]["name"].as_str().unwrap_or_default();
     let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
     // The reconciler expands the enabled apps only.
@@ -60,7 +62,7 @@ pub(super) fn validate_media_stack(
             let mut found = Vec::new();
             validate_resource_bounds(&child, &mut found);
             validate_volume_sizes(child.persistence.as_ref(), &mut found);
-            if !bad_stack_nfs {
+            if !bad_stack_path {
                 validate_nfs_paths(child.persistence.as_ref(), &mut found);
             }
             validate_persistence_collisions(&child, &mut found);

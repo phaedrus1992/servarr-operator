@@ -128,17 +128,16 @@ fn has_collision(volumes: &[PvcVolume], nfs_mounts: &[NfsMount]) -> bool {
     unique.len() != paths.len()
 }
 
-/// Mirrors defaults.rs's `validate_no_dot_segment` (#487): a raw `.`, `..` or empty segment
-/// is rejected outright, even when it resolves to a path that doesn't collide with anything.
+/// Mirrors defaults.rs's `validate_no_dot_segment` (#487): a raw `.` or `..` segment is
+/// rejected outright, even when it resolves to a path that doesn't collide with anything.
 fn has_dot_segment(volumes: &[PvcVolume], nfs_mounts: &[NfsMount]) -> bool {
     volumes
         .iter()
         .map(|v| v.mount_path.as_str())
         .chain(nfs_mounts.iter().map(|m| m.mount_path.as_str()))
         .any(|path| {
-            let inner = path.strip_prefix('/').unwrap_or(path);
-            let inner = inner.strip_suffix('/').unwrap_or(inner);
-            !inner.is_empty() && inner.split('/').any(|part| matches!(part, "" | "." | ".."))
+            path.split('/')
+                .any(|segment| segment == "." || segment == "..")
         })
 }
 

@@ -12,7 +12,7 @@ pub(super) type Refusal = (&'static str, String);
 /// One child app: its name, its spec, its type and its tier.
 pub(super) type Child = (String, ServarrAppSpec, AppType, u8);
 
-/// The `MediaStack` webhook fails open, and no child app holds the `spec.nfs` fields.
+/// The `MediaStack` webhook fails open, and a child app takes no `spec.nfs.storageSize`.
 pub(super) fn check_nfs(stack: &MediaStackSpec) -> Result<(), Refusal> {
     let mut problems = Vec::new();
     if let Some(ref nfs) = stack.nfs {

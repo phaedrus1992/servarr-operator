@@ -241,7 +241,7 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
         Some(tokens) if !tokens.access_token.is_empty() => {
             Ok(LoginOutcome::Session(SessionToken(tokens.access_token)))
         }
-        _ => Err(ApiError::Rejected(
+        _ => Err(ApiError::UnexpectedPage(
             "the Cleanuparr login answer holds no access token".into(),
         )),
     }

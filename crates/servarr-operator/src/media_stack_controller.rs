@@ -94,8 +94,18 @@ async fn report_invalid(
 ) -> Result<Action, Error> {
     let ns = stack.namespace().unwrap_or_else(|| "default".into());
     warn!(name = %stack.name_any(), reason, error = %message, "invalid MediaStack");
-    // The phase and the app statuses of the last run stay.
+    // The app statuses of the last run stay, but the new spec is not rolled out.
     let mut status = stack.status.clone().unwrap_or_default();
+    status.ready = false;
+    if status.phase == StackPhase::Ready {
+        status.phase = StackPhase::Degraded;
+    }
+    status.set_condition(Condition::fail(
+        "Ready",
+        "InvalidSpec",
+        TenantSafeMessage::new("The spec is not rolled out. See the Valid condition"),
+        &chrono_now(),
+    ));
     status.set_condition(Condition::fail(
         "Valid",
         reason,
@@ -1902,5 +1912,4 @@ mod tests {
 #[path = "media_stack_detach_tests.rs"]
 mod detach_tests;
 
-#[path = "media_stack_expand.rs"]
 mod expand;

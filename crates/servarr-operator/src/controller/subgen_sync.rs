@@ -72,7 +72,7 @@ pub(super) async fn sync_subgen_jellyfin(
 
     let jf_app_name = servarr_resources::common::service_name(jellyfin);
     let jf_defaults = servarr_crds::AppDefaults::try_for_app(&jellyfin.spec.app)
-        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
+        .map_err(|e| name_skipped(format!("failed to load app defaults: {e}")))?;
     let jf_svc_spec = jellyfin
         .spec
         .service
