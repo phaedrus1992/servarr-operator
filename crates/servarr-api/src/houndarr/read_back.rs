@@ -1,6 +1,6 @@
 //! The reads that prove a sent write. A failure here does not undo the write.
 
-use crate::client::{ApiError, MODE_READ_BACK, REGISTRATION_READ_BACK};
+use crate::client::{ApiError, MODE_NOT_APPLIED, MODE_READ_BACK, REGISTRATION_READ_BACK};
 use crate::cross_app_sync::CrossAppSync;
 use crate::houndarr::{HoundarrClient, SearchModeFlags};
 
@@ -50,7 +50,7 @@ impl HoundarrClient {
             .into_iter()
             .find(|i| i.id == instance_id)
             .ok_or_else(|| ApiError::Transport {
-                kind: MODE_READ_BACK,
+                kind: MODE_NOT_APPLIED,
                 detail: format!("instance {instance_id} is gone from /api/status"),
             })?;
         let actual = SearchModeFlags {
@@ -66,7 +66,7 @@ impl HoundarrClient {
                 "Houndarr accepted the update but the search modes did not change"
             );
             Err(ApiError::Transport {
-                kind: MODE_READ_BACK,
+                kind: MODE_NOT_APPLIED,
                 detail: format!("instance {instance_id} still reports different search modes"),
             })
         }

@@ -144,8 +144,8 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login` or the
-    /// readback disagrees, and
+    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
+    /// [`ApiError::Transport`] when the readback fails or disagrees, and
     /// [`ApiError::UnexpectedPage`] when the page is not the expected edit form.
     /// See [`ApiError`] for other failure modes.
     pub async fn update_instance_search_modes(

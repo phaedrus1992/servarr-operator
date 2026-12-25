@@ -35,8 +35,8 @@ pub enum ApiError {
     /// A Houndarr registration treats this as proof that no instance was created.
     #[error("{0}")]
     Rejected(std::borrow::Cow<'static, str>),
-    /// The request got no usable answer, or the read-back of a sent registration failed.
-    /// There is no HTTP status.
+    /// The request got no usable answer, or a read-back after a sent write failed or
+    /// disagreed. There is no HTTP status.
     #[error("{kind}: {detail}")]
     Transport { kind: &'static str, detail: String },
 }
@@ -57,6 +57,8 @@ pub(crate) const REDIRECT_REFUSED: &str = "redirect refused";
 pub(crate) const REGISTRATION_READ_BACK: &str = "the registration read-back failed";
 pub(crate) const MODE_READ_BACK: &str =
     "the search-mode read-back failed after the update was sent";
+/// The `Transport` kind of a sent update that the read-back shows as not applied.
+pub(crate) const MODE_NOT_APPLIED: &str = "Houndarr did not apply the search-mode update";
 
 impl ApiError {
     /// Tell if the client refused to follow a redirect. A retry gets the same answer.
@@ -105,7 +107,7 @@ impl ApiError {
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, detail }
-                if [REGISTRATION_READ_BACK, MODE_READ_BACK].contains(kind) =>
+                if [REGISTRATION_READ_BACK, MODE_READ_BACK, MODE_NOT_APPLIED].contains(kind) =>
             {
                 format!("{kind}: {detail}")
             }

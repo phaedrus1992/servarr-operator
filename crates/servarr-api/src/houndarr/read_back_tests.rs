@@ -11,7 +11,10 @@ async fn an_instance_that_is_gone_after_the_update_fails_it() {
     let empty = serde_json::json!({ "instances": [] });
     let read_back = ResponseTemplate::new(200).set_body_json(empty);
     let message = mode_update_with_read_back(read_back).await.to_string();
-    assert!(message.contains("after the update was sent"), "{message}");
+    assert!(
+        message.contains("did not apply the search-mode update"),
+        "{message}"
+    );
     assert!(message.contains("instance 7 is gone"), "{message}");
 }
 

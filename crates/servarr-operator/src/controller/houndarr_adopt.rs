@@ -345,7 +345,7 @@ impl SyncContext<'_> {
             0 => Ok(None),
             1 => Ok(Some(matches[0])),
             _ => Err(ApiError::UnexpectedPage(format!(
-                "Houndarr reports {name} more than once"
+                "Houndarr reports {name} more than once; delete or rename the extras"
             ))),
         }
     }
