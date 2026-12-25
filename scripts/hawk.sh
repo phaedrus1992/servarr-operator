@@ -15,7 +15,7 @@ export RUSTUP_TOOLCHAIN="$toolchain"
 
 die() {
   printf 'Cannot run cargo-hawk: %s.\n' "$1" >&2
-  printf 'Install it with: scripts/hawk.sh install --force\n' >&2
+  printf '%s\n' "${2:-Install it with: scripts/hawk.sh install --force}" >&2
   exit 1
 }
 
@@ -26,18 +26,25 @@ install_hawk() {
 }
 
 require_setup() {
-  local found status=0 compiler components
+  local found status=0 components
   # stderr goes to the terminal, so a warning is not read as part of the version.
   found="$(cargo hawk --version)" || status=$?
   [[ $status -eq 0 ]] || die "\"cargo hawk --version\" failed with status $status"
   [[ "$found" == "cargo hawk $hawk_version" ]] ||
     die "need version $hawk_version, got \"$found\""
-  # A cargo that rustup does not manage ignores RUSTUP_TOOLCHAIN.
-  compiler="$(rustc --version)"
-  [[ "$compiler" == "rustc $toolchain "* ]] ||
-    die "RUSTUP_TOOLCHAIN=$toolchain did not take effect, rustc is \"$compiler\""
-  components="$(rustup component list --installed --toolchain "$toolchain")"
+  require_toolchain rustc
+  require_toolchain cargo
+  components="$(rustup component list --installed --toolchain "$toolchain")" ||
+    die "cannot list the components of toolchain $toolchain"
   [[ "$components" == *rustc-dev* ]] || die "toolchain $toolchain has no rustc-dev component"
+}
+
+# A cargo or rustc that rustup does not manage ignores RUSTUP_TOOLCHAIN.
+require_toolchain() {
+  local tool=$1 found path_hint="Put the rustup proxies, such as ~/.cargo/bin, first on PATH."
+  found="$("$tool" --version)" || die "\"$tool --version\" failed" "$path_hint"
+  [[ "$found" == "$tool $toolchain "* ]] ||
+    die "RUSTUP_TOOLCHAIN=$toolchain did not take effect, $tool is \"$found\"" "$path_hint"
 }
 
 check() {

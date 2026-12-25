@@ -71,13 +71,16 @@ jobs:
           python3 -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))"
 
       - name: Check the fork workflow matches this one
-        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check && bash scripts/hawk_test.sh
+        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
+
+      - name: Test the hawk script
+        run: bash scripts/hawk_test.sh
 
       - name: Install uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
 
       - name: Test the Python scripts
-        run: uv run --frozen pytest
+        run: uv run --locked pytest
 
   helm-lint:
     runs-on: ubuntu-latest
@@ -253,6 +256,8 @@ jobs:
           # Without this line the job caches the registry only, and recompiles the whole
           # dependency graph on every run. (#728)
           workspaces: . -> target/hawk
+          # The pinned toolchain is in the script, so a change of it must change the key.
+          key: ${{ hashFiles('scripts/hawk.sh') }}
 
       - name: Install cargo-hawk
         # scripts/hawk.sh owns the cargo-hawk version and its toolchain (#1076).

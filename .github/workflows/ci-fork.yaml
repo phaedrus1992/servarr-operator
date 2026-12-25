@@ -81,7 +81,10 @@ jobs:
           python3 -c "import yaml; yaml.safe_load(open('.pre-commit-config.yaml'))"
 
       - name: Check the fork workflow matches this one
-        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check && bash scripts/hawk_test.sh
+        run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
+
+      - name: Test the hawk script
+        run: bash scripts/hawk_test.sh
 
       - name: Install uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
@@ -89,7 +92,7 @@ jobs:
           enable-cache: false
 
       - name: Test the Python scripts
-        run: uv run --frozen pytest
+        run: uv run --locked pytest
 
   helm-lint:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'helm-lint' || 'helm-lint (not a fork)' }}
