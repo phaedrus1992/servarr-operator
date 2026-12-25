@@ -1263,6 +1263,11 @@ Configures Prowlarr cross-app synchronization. Only applies to `Prowlarr`-type a
 
 When `autoRemove` is true, apps are removed from Prowlarr when their corresponding ServarrApp CRs are deleted.
 
+A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
+While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
+
 ```yaml
 spec:
   app: Prowlarr
@@ -1287,6 +1292,11 @@ Configures Seerr cross-app synchronization. Only applies to `Seerr`-type apps. W
 | `autoRemove` | `bool` | `true` |
 
 When `autoRemove` is true, servers are removed from Seerr when their corresponding ServarrApp CRs are deleted.
+
+A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
+While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
 
 ```yaml
 spec:

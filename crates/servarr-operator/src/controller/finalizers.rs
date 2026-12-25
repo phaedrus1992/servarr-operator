@@ -1,5 +1,6 @@
 //! The Prowlarr and Seerr cleanup finalizers of the Servarr v3 apps.
 
+use super::sync_instances::{Scope, syncing_instances};
 use super::*;
 
 /// What the finalizer step leaves for the rest of the pass.
@@ -33,6 +34,14 @@ pub(super) async fn reconcile(pass: &Pass<'_>) -> Result<Finalized, Error> {
     })
 }
 
+/// The namespace of the app, seen as far as the operator watches.
+fn scope<'a>(pass: &'a Pass<'_>) -> Scope<'a> {
+    Scope {
+        namespace: &pass.ns,
+        cluster_wide: pass.ctx.watch_namespace.is_none(),
+    }
+}
+
 fn has_finalizer(app: &ServarrApp, finalizer: &str) -> bool {
     app.finalizers().iter().any(|f| f == finalizer)
 }
@@ -59,14 +68,14 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     let mut finalizers = pass.app.finalizers().to_vec();
     let mut list_failure = None;
     if !has_finalizer(pass.app, PROWLARR_FINALIZER) {
-        match prowlarr_sync_exists(pass.client, &pass.ns).await {
+        match prowlarr_sync_exists(pass.client, scope(pass)).await {
             Ok(true) => finalizers.push(PROWLARR_FINALIZER.to_string()),
             Ok(false) => {}
             Err(e) => list_failure = Some(e),
         }
     }
     if !has_finalizer(pass.app, SEERR_FINALIZER) {
-        match seerr_sync_exists(pass.client, &pass.ns).await {
+        match seerr_sync_exists(pass.client, scope(pass)).await {
             Ok(true) => finalizers.push(SEERR_FINALIZER.to_string()),
             Ok(false) => {}
             Err(e) => list_failure = Some(e),
@@ -108,10 +117,16 @@ fn kept(existing: &[String], prowlarr_done: bool, seerr_done: bool) -> Vec<Strin
 /// failure keeps its finalizer, and the returned error makes `error_policy` requeue. A finalizer
 /// that was never present does not block, even when its cleanup failed.
 async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
+    for (finalizer, kind) in [
+        (PROWLARR_FINALIZER, AppType::Prowlarr),
+        (SEERR_FINALIZER, AppType::Seerr),
+    ] {
+        warn_if_unmatched(pass, finalizer, kind).await;
+    }
     let prowlarr = cleanup_prowlarr_registration(
         pass.client,
         pass.app,
-        &pass.ns,
+        scope(pass),
         &pass.recorder,
         &pass.obj_ref,
         pass.base_url_override(),
@@ -123,7 +138,7 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     let seerr = cleanup_seerr_registration(
         pass.client,
         pass.app,
-        &pass.ns,
+        scope(pass),
         &pass.recorder,
         &pass.obj_ref,
         pass.base_url_override(),
@@ -147,36 +162,58 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     Ok(Action::await_change())
 }
 
-/// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
-pub(super) async fn prowlarr_sync_exists(
-    client: &Client,
-    namespace: &str,
-) -> Result<bool, kube::Error> {
-    use kube::api::ListParams;
-    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
-        warn!(error = %kube_err_summary(e), %namespace,
-            "failed to list ServarrApps for prowlarr-sync check; the pass runs again");
-    })?;
-    Ok(list.iter().any(|a| {
-        a.spec.app == AppType::Prowlarr && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
-    }))
+/// Say so when a finalizer is present and no instance syncs the namespace now, because the
+/// finalizer goes with no registration removed. A failed list is left to the cleanup.
+async fn warn_if_unmatched(pass: &Pass<'_>, finalizer: &str, kind: AppType) {
+    if !has_finalizer(pass.app, finalizer) {
+        return;
+    }
+    let found = syncing_instances(pass.client, scope(pass), kind.clone()).await;
+    if !found.is_ok_and(|instances| instances.is_empty()) {
+        return;
+    }
+    warn!(name = %pass.name, %kind, "no instance syncs the namespace; nothing to clean up");
+    pass.publish(TenantEvent {
+        type_: EventType::Warning,
+        reason: "CleanupSkipped",
+        note: TenantSafeMessage::new(format!(
+            "No {kind} with autoRemove syncs this namespace, so none was changed. Remove the \
+             entry for this app by hand if one is left"
+        )),
+        action: "Finalize",
+    })
+    .await;
 }
 
-/// Check if any Seerr instance with seerr_sync.enabled exists in the namespace.
+/// Check if any Prowlarr instance syncs the namespace.
+pub(super) async fn prowlarr_sync_exists(
+    client: &Client,
+    scope: impl Into<Scope<'_>>,
+) -> Result<bool, kube::Error> {
+    sync_exists(client, scope.into(), AppType::Prowlarr).await
+}
+
+/// Check if any Seerr instance syncs the namespace.
 pub(super) async fn seerr_sync_exists(
     client: &Client,
-    namespace: &str,
+    scope: impl Into<Scope<'_>>,
 ) -> Result<bool, kube::Error> {
-    use kube::api::ListParams;
-    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
-        warn!(error = %kube_err_summary(e), %namespace,
-            "failed to list ServarrApps for seerr-sync check; the pass runs again");
-    })?;
-    Ok(list.iter().any(|a| {
-        a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
-    }))
+    sync_exists(client, scope.into(), AppType::Seerr).await
+}
+
+async fn sync_exists(
+    client: &Client,
+    scope: Scope<'_>,
+    kind: AppType,
+) -> Result<bool, kube::Error> {
+    let instances = syncing_instances(client, scope, kind.clone())
+        .await
+        .inspect_err(|e| {
+            warn!(error = %kube_err_summary(e), namespace = %scope.namespace, %kind,
+                cluster_wide = scope.cluster_wide,
+                "failed to list ServarrApps for the sync check; the pass runs again");
+        })?;
+    Ok(!instances.is_empty())
 }
 
 #[cfg(test)]
