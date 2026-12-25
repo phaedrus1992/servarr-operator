@@ -410,7 +410,8 @@ spec:
                           slowRules:
                             description: |-
                               Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
-                              The operator never deletes or turns off a rule that it made before.
+                              The operator turns off, and does not delete, a rule that it made when the rule leaves
+                              the spec.
                             items:
                               description: A rule for a download that is too slow.
                               properties:
@@ -466,7 +467,8 @@ spec:
                           stallRules:
                             description: |-
                               Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
-                              The operator never deletes or turns off a rule that it made before.
+                              The operator turns off, and does not delete, a rule that it made when the rule leaves
+                              the spec.
                             items:
                               description: A rule for a download that makes no progress.
                               properties:

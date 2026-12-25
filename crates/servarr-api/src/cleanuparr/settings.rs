@@ -86,7 +86,9 @@ pub enum RuleKind {
 }
 
 impl RuleKind {
-    fn route(self) -> &'static str {
+    /// The path segment of the list: `stall` or `slow`.
+    #[must_use]
+    pub fn route(self) -> &'static str {
         match self {
             Self::Stall => "stall",
             Self::Slow => "slow",

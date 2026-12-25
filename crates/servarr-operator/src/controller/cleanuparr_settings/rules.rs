@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 use servarr_api::RuleKind;
 use servarr_crds::{CleanuparrConfig, CleanuparrPrivacy, CleanuparrQueueCleaner};
 
+use super::rule_ownership::{fold, queue_label, seeding_label};
+
 /// The rule state of Cleanuparr that the plan reads.
 pub(super) struct RuleState {
     pub stall: Value,
@@ -94,7 +96,7 @@ fn find_by_name<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
     list.as_array()?.iter().find(|rule| {
         rule.get("name")
             .and_then(Value::as_str)
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            .is_some_and(|n| fold(n) == fold(name))
     })
 }
 
@@ -207,13 +209,8 @@ fn push_queue(
     writes: &mut Vec<RuleWrite>,
 ) {
     if let Some(step) = plan_rule(list, owned) {
-        let label = if kind == RuleKind::Stall {
-            "stallRule"
-        } else {
-            "slowRule"
-        };
         writes.push(RuleWrite {
-            name: format!("{label}/{name}"),
+            name: queue_label(kind, name),
             op: match step {
                 Step::Write(id, body) => RuleOp::Queue { kind, id, body },
                 Step::Broken(reason) => RuleOp::Unwritable { reason },
@@ -247,7 +244,7 @@ fn download_writes(
         let list = seeding.get(client_id).unwrap_or(&empty);
         if let Some(step) = plan_rule(list, owned) {
             writes.push(RuleWrite {
-                name: format!("seedingRule/{}/{}", rule.transmission_ref, rule.name),
+                name: seeding_label(&rule.transmission_ref, &rule.name),
                 op: match step {
                     Step::Write(id, body) => RuleOp::Seeding {
                         client_id: client_id.clone(),

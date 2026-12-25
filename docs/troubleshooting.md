@@ -878,9 +878,10 @@ The `reason` names the step that stopped. The table in [`appConfig` variant `Cle
 A `ConfigurationRequired` message can also name a `transmissionRef` of a cleanup rule.
 Check that each `transmissionRef` of `seedingRules`, `deadTorrents`, and `unlinked` names a Transmission app that Cleanuparr has as a download client.
 A `ReadbackMismatch` message names each rule that Cleanuparr does not hold, such as `stallRule/operator-stall`.
+A message with `did not make` names a rule that you made with the same name as a rule in the spec.
+Rename the rule in the spec, or delete the rule in Cleanuparr. The name match ignores case.
 The operator never deletes a cleanup rule.
-A rule that you remove from the spec stays in Cleanuparr until you delete it in the UI.
-The operator matches a rule by its name, and the match ignores case.
+It turns off a rule that it made when the rule leaves the spec, and the rule stays in the Cleanuparr UI.
 Cleanuparr accepts 0 or at least 3 strikes for a rule, and the webhook rejects other values.
 
 ## 15. Houndarr Bootstrap Does Not Finish

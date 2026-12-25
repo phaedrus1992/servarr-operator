@@ -211,7 +211,7 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
     Controller::new(apps, watcher::Config::default())
         .owns(deployments, watcher::Config::default())
         .owns(services, watcher::Config::default())
-        .owns(config_maps, watcher::Config::default())
+        .owns(config_maps, cleanuparr_settings::owned_config_map_watch())
         // Watch admin-credential secrets: when a secret changes, enqueue all
         // ServarrApps that reference it so credential rotation propagates immediately.
         .watches(secrets, watcher::Config::default(), move |secret| {
