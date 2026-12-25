@@ -67,13 +67,13 @@ impl GatewaySpec {
         self.enabled.unwrap_or(false)
     }
 
-    /// Returns the effective route_type for the given app type. SshBastion is
-    /// always Tcp — SSH is a raw TCP protocol, so HTTPRoute can never carry it.
+    /// Returns the effective route_type for the given app type. SshBastion and
+    /// FileServer are always Tcp — SSH is a raw TCP protocol, so HTTPRoute can never carry it.
     /// All other app types use the configured `route_type`, defaulting to Http.
     /// Issue #49: prevent HTTPRoute from being silently built for a bastion.
     pub fn effective_route_type(&self, app: &super::AppType) -> RouteType {
         match app {
-            super::AppType::SshBastion => RouteType::Tcp,
+            super::AppType::SshBastion | super::AppType::FileServer => RouteType::Tcp,
             _ => self.route_type.clone().unwrap_or(RouteType::Http),
         }
     }

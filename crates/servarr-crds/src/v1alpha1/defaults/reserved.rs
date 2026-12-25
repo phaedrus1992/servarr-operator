@@ -9,7 +9,7 @@ use crate::v1alpha1::{AppConfig, AppType, ServarrAppSpec, SshMode};
 /// collide with these either, even though they never appear in
 /// `PersistenceSpec` (#402). Scoped to the fixed, non-per-user mounts a real
 /// override could plausibly name; per-user paths (SSH bastion's
-/// `/home/<user>/.ssh`, restricted-rsync scripts) are parameterized by user
+/// `/home/<user>/.ssh`) are parameterized by user
 /// name and not sensible collision targets for a persistence override.
 ///
 /// `servarr-crds` has no compile-time link to `servarr-resources` (the
@@ -39,22 +39,20 @@ pub fn operator_reserved_mounts(spec: &ServarrAppSpec) -> Vec<(&'static str, &'s
     {
         reserved.push(("/config/Definitions/Custom", "prowlarr-definitions"));
     }
-    if let Some(AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| !u.public_keys.is_empty())
-    {
-        reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
-        reserved.push(("/etc/authorized_keys", "authorized-keys"));
+    if matches!(spec.app, AppType::FileServer) {
+        reserved.push((
+            "/etc/ssh/sshd_config.d/10-servarr-files.conf",
+            "file-server-config",
+        ));
     }
     if let Some(AppConfig::SshBastion(sc)) = &spec.app_config
         && sc
             .users
             .iter()
-            .any(|u| matches!(u.mode, SshMode::Rsync | SshMode::RestrictedRsync))
+            .any(|u| u.mode == SshMode::Shell && !u.public_keys.is_empty())
     {
-        reserved.push((
-            "/etc/ssh/sshd_config.d/10-servarr-rsync.conf",
-            "restricted-rsync",
-        ));
+        reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
+        reserved.push(("/etc/authorized_keys", "authorized-keys"));
     }
     reserved
 }
@@ -63,8 +61,7 @@ pub fn operator_reserved_mounts(spec: &ServarrAppSpec) -> Vec<(&'static str, &'s
 /// that `operator_reserved_mounts` above doesn't cover — either because the volume has no
 /// `PersistenceSpec`-relevant mount path at all (a ConfigMap/Secret mounted only inside an
 /// init container, e.g. Bazarr's init-script/api-key volumes), because its mount path is
-/// per-user while its *name* is fixed (e.g. SSH bastion's `restricted-rsync` ConfigMap, whose
-/// path/subPath are per-user but whose volume name is the fixed literal `"restricted-rsync"`),
+/// per-user while its *name* is fixed (e.g. the `authorized-keys` Secret of a file server),
 /// or because the volume itself is unconditional while its *mount path* is only conditionally
 /// injected (Transmission's `"scripts"` ConfigMap volume always exists, but the mount at
 /// `/custom-cont-init.d/99-transmission-auth.sh` — the only path `operator_reserved_mounts`
@@ -84,6 +81,9 @@ pub fn operator_reserved_volume_names(spec: &ServarrAppSpec) -> Vec<&'static str
     if matches!(spec.app, AppType::Transmission) {
         reserved.push("scripts");
     }
+    if matches!(spec.app, AppType::FileServer) {
+        reserved.push("authorized-keys");
+    }
     if matches!(spec.app, AppType::Bazarr) {
         reserved.push("bazarr-init-scripts");
         reserved.push("bazarr-api-key");
@@ -98,14 +98,6 @@ pub fn operator_reserved_volume_names(spec: &ServarrAppSpec) -> Vec<&'static str
         if !sc.host_whitelist.is_empty() {
             reserved.push("sabnzbd-scripts");
         }
-    }
-    if let Some(AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc
-            .users
-            .iter()
-            .any(|u| matches!(u.mode, SshMode::RestrictedRsync | SshMode::Rsync))
-    {
-        reserved.push("restricted-rsync");
     }
     reserved
 }

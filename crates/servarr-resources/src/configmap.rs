@@ -1,6 +1,6 @@
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use servarr_crds::{AppConfig, AppType, ServarrApp, SshMode};
+use servarr_crds::{AppConfig, AppType, ServarrApp};
 use std::collections::BTreeMap;
 use tracing::warn;
 
@@ -14,85 +14,6 @@ pub fn build(app: &ServarrApp) -> Option<ConfigMap> {
         AppType::Sabnzbd => build_sabnzbd(app),
         _ => None,
     }
-}
-
-/// The login shell of an rsync user in the SSH bastion.
-const RESTRICTED_RSYNC: &str = include_str!("restricted_rsync.sh");
-
-/// Build a ConfigMap containing per-user read-only rsync wrapper scripts for SSH bastion.
-///
-/// One key per user whose mode is `SshMode::Rsync` (any path, read-only) or
-/// `SshMode::RestrictedRsync` (specific paths only, read-only).  Rsync is always
-/// read-only — write operations are never permitted.
-///
-/// Returns `None` when no users have an rsync-based mode.
-pub fn build_ssh_bastion_restricted_rsync(app: &ServarrApp) -> Option<ConfigMap> {
-    let ssh_config = match app.spec.app_config {
-        Some(AppConfig::SshBastion(ref sc)) => sc,
-        _ => return None,
-    };
-
-    let mut data = BTreeMap::new();
-    for user in &ssh_config.users {
-        if user.mode != SshMode::RestrictedRsync && user.mode != SshMode::Rsync {
-            continue;
-        }
-
-        let allowed_paths: String = user
-            .restricted_rsync
-            .as_ref()
-            .map(|rr| {
-                rr.allowed_paths
-                    .iter()
-                    .map(|p| {
-                        // Single-quote wrapping: bash treats single-quoted strings as fully literal.
-                        // Handles all special chars ($, `, \, ", etc.) in one escaping scheme.
-                        // Only limitation: cannot embed a literal single quote without closing the string.
-                        let escaped = p.replace('\'', "'\\''");
-                        format!("  '{escaped}'")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-
-        // The webhook refuses this, but a stored object or a disabled webhook gets here.
-        if user.mode == SshMode::RestrictedRsync && allowed_paths.is_empty() {
-            tracing::warn!(
-                user = %user.name,
-                "restricted-rsync user has no allowedPaths, so the bastion refuses each request"
-            );
-        }
-
-        let script = RESTRICTED_RSYNC
-            .replace(
-                "__REQUIRE_ALLOWLIST__",
-                &(user.mode == SshMode::RestrictedRsync).to_string(),
-            )
-            .replace("  __ALLOWED_PATHS__", &allowed_paths);
-
-        data.insert(format!("restricted-rsync-{}.sh", user.name), script);
-    }
-
-    if data.is_empty() {
-        return None;
-    }
-    data.insert(
-        crate::ssh_bastion::SSHD_CONF_KEY.into(),
-        crate::ssh_bastion::sshd_rsync_conf(&ssh_config.users),
-    );
-
-    Some(ConfigMap {
-        metadata: ObjectMeta {
-            name: Some(common::child_name(app, "restricted-rsync")),
-            namespace: Some(common::app_namespace(app)),
-            labels: Some(common::labels(app)),
-            owner_references: Some(vec![common::owner_reference(app)]),
-            ..Default::default()
-        },
-        data: Some(data),
-        ..Default::default()
-    })
 }
 
 /// Build a ConfigMap containing custom Prowlarr indexer definitions.
@@ -398,7 +319,7 @@ UNPACKERR_EOF
 #[cfg(test)]
 mod tests {
     use super::*;
-    use servarr_crds::{RestrictedRsyncConfig, SshBastionConfig, SshUser};
+    use servarr_crds::SshBastionConfig;
 
     fn minimal_ssh_bastion_app() -> ServarrApp {
         let metadata = ObjectMeta {
@@ -589,157 +510,5 @@ mod tests {
     fn unpackerr_init_returns_none_for_other_app_types() {
         let app = minimal_ssh_bastion_app();
         assert!(build_unpackerr_init(&app).is_none());
-    }
-
-    #[test]
-    fn ssh_bastion_restricted_rsync_escapes_special_chars_in_paths() {
-        let mut app = minimal_ssh_bastion_app();
-        app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-            users: vec![SshUser {
-                name: "alice".into(),
-                uid: 1000,
-                gid: 1000,
-                mode: SshMode::RestrictedRsync,
-                restricted_rsync: Some(RestrictedRsyncConfig {
-                    allowed_paths: vec![
-                        "/media/shows".into(),
-                        "/data/with'quote".into(), // path with embedded single quote
-                        "/data/with$var".into(),   // path with $
-                        "/data/with`cmd`".into(),  // path with backticks
-                    ],
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-
-        let cm = build_ssh_bastion_restricted_rsync(&app).expect("should generate configmap");
-        let script = cm
-            .data
-            .as_ref()
-            .and_then(|d| d.get("restricted-rsync-alice.sh"))
-            .expect("should have alice's script");
-
-        // Check that single quotes are properly escaped via '\'' splicing
-        assert!(
-            script.contains("'/data/with'\\''quote'"),
-            "single quotes should be escaped via '\\'' splicing: {}",
-            script
-        );
-
-        // Check that $, backticks, and \ are safe inside single quotes (no escaping needed)
-        assert!(
-            script.contains("'/data/with$var'"),
-            "$ should be literal inside single quotes"
-        );
-        assert!(
-            script.contains("'/data/with`cmd`'"),
-            "backticks should be literal inside single quotes"
-        );
-    }
-
-    #[test]
-    fn ssh_bastion_restricted_rsync_includes_logging_fallback() {
-        let mut app = minimal_ssh_bastion_app();
-        app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-            users: vec![SshUser {
-                name: "bob".into(),
-                uid: 1001,
-                gid: 1001,
-                mode: SshMode::RestrictedRsync,
-                restricted_rsync: Some(RestrictedRsyncConfig {
-                    allowed_paths: vec!["/backup".into()],
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-
-        let cm = build_ssh_bastion_restricted_rsync(&app).expect("should generate configmap");
-        let script = cm
-            .data
-            .as_ref()
-            .and_then(|d| d.get("restricted-rsync-bob.sh"))
-            .expect("should have bob's script");
-
-        // Check that rejection logging has stderr fallback (both on same invocation)
-        assert!(
-            script.contains(
-                r#"logger -t restricted-rsync -p auth.warning "REJECTED: user=${USER:-unknown} reason=$1" ||
-    echo "REJECTED: user=${USER:-unknown} reason=$1" >&2"#
-            ),
-            "rejection logging must have stderr fallback on the same invocation"
-        );
-
-        // Check that acceptance logging has stderr fallback (both on same invocation)
-        assert!(
-            script.contains(
-                r#"logger -t restricted-rsync -p auth.info "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" ||
-  echo "ALLOWED: user=${USER:-unknown} paths=${RSYNC_PATHS[*]}" >&2"#
-            ),
-            "acceptance logging must have stderr fallback on the same invocation"
-        );
-    }
-
-    #[test]
-    fn ssh_bastion_restricted_rsync_no_paths() {
-        let mut app = minimal_ssh_bastion_app();
-        app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-            users: vec![SshUser {
-                name: "charlie".into(),
-                uid: 1002,
-                gid: 1002,
-                mode: SshMode::Rsync,
-                restricted_rsync: None,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-
-        let cm = build_ssh_bastion_restricted_rsync(&app).expect("should generate configmap");
-        let script = cm
-            .data
-            .as_ref()
-            .and_then(|d| d.get("restricted-rsync-charlie.sh"))
-            .expect("should have charlie's script");
-
-        // Rsync mode (no path restriction) should have empty ALLOWED_PATHS array
-        assert!(
-            script.contains("ALLOWED_PATHS=(\n\n)"),
-            "rsync mode should have empty ALLOWED_PATHS array (unrestricted mode)"
-        );
-    }
-
-    #[test]
-    fn ssh_bastion_restricted_rsync_misconfiguration_warning() {
-        // RestrictedRsync mode without restricted_rsync config is a misconfiguration.
-        // It silently falls back to unrestricted mode, which is dangerous.
-        // This test ensures we generate a script (for backwards compat) but document the issue.
-        let mut app = minimal_ssh_bastion_app();
-        app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-            users: vec![SshUser {
-                name: "danielle".into(),
-                uid: 1003,
-                gid: 1003,
-                mode: SshMode::RestrictedRsync,
-                restricted_rsync: None, // Missing config!
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-
-        let cm = build_ssh_bastion_restricted_rsync(&app).expect("should generate configmap");
-        let script = cm
-            .data
-            .as_ref()
-            .and_then(|d| d.get("restricted-rsync-danielle.sh"))
-            .expect("should generate script even for misconfigured user");
-
-        // The script should have an empty ALLOWED_PATHS (unrestricted mode).
-        // This is a fallback behavior; the warning is logged upstream in Rust.
-        assert!(
-            script.contains("ALLOWED_PATHS=(\n\n)"),
-            "misconfigured RestrictedRsync should fall back to empty (unrestricted) ALLOWED_PATHS"
-        );
     }
 }

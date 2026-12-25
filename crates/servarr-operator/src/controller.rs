@@ -52,6 +52,7 @@ mod houndarr_adopt;
 mod houndarr_bootstrap;
 mod loop_analysis;
 mod observation;
+mod owned_delete;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
@@ -59,7 +60,10 @@ mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
 mod series_prune;
+mod ssh_users;
 mod sync_steps;
+mod tcp_routes;
+mod wrapper_cleanup;
 
 mod servarr_access;
 mod transmission_access;
@@ -556,24 +560,23 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // The Deployment mounts the derived rpc-password Secret, so it must exist first (#848).
     rpc_password::ensure_rpc_password_secret(client, &app, &ns, &recorder, &obj_ref).await?;
 
-    // The bastion Secret and ConfigMap come first: a new pod mounts keys of them with
-    // subPath, and a key that does not exist yet becomes a directory.
-    // Build and apply SSH bastion authorized-keys Secret
+    // The key Secret and the file server ConfigMap come first: a new pod mounts keys of
+    // them with subPath, and a key that does not exist yet becomes a directory.
     if let Some(secret) = servarr_resources::secret::build_authorized_keys(&app) {
         let secret_name = secret.metadata.name.as_deref().unwrap_or(&name);
         let secret_api = Api::<Secret>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, secret_name, "SSA: applying SSH bastion authorized-keys Secret");
+        tracing::debug!(%name, secret_name, "SSA: applying authorized-keys Secret");
         secret_api
             .patch(secret_name, &pp, &Patch::Apply(&secret))
             .await
             .map_err(Error::Kube)?;
     }
 
-    // Build and apply SSH bastion restricted-rsync ConfigMap
-    if let Some(cm) = servarr_resources::configmap::build_ssh_bastion_restricted_rsync(&app) {
+    // The sshd settings of the file server, before the Deployment.
+    if let Some(cm) = servarr_resources::file_server::build_config(&app) {
         let cm_name = cm.metadata.name.as_deref().unwrap_or(&name);
         let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &ns);
-        tracing::debug!(%name, cm_name, "SSA: applying SSH bastion restricted-rsync ConfigMap");
+        tracing::debug!(%name, cm_name, "SSA: applying sshd settings ConfigMap");
         cm_api
             .patch(cm_name, &pp, &Patch::Apply(&cm))
             .await
@@ -798,6 +801,9 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         }
     }
 
+    // After the Deployment, which no longer mounts the old wrapper.
+    wrapper_cleanup::delete_wrapper_config(client, &app, &ns).await;
+
     // Build and apply Service. The Service name may differ from the app name
     // when `service_name` is set, so the SSA URL must use the service name.
     let service = servarr_resources::service::build(&app).map_err(Error::AppDefaults)?;
@@ -941,6 +947,24 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         patch_admin_credentials_checksum(client, &app, &ac.secret_name).await?;
     }
 
+    for route in tcp_routes::delete_unwanted(client, &app, &ns).await {
+        publish_event(
+            &recorder,
+            &obj_ref,
+            TenantEvent {
+                type_: EventType::Warning,
+                reason: "StaleRouteNotDeleted",
+                note: TenantSafeMessage::new(format!(
+                    "Cannot check or delete the TCPRoute {route}, so its port can stay open. \
+                     If the route exists, delete it by hand. The operator needs get and \
+                     delete on tcproutes."
+                )),
+                action: "DeleteRoute",
+            },
+        )
+        .await;
+    }
+
     // Build and apply HTTPRoute or TCPRoute (if gateway enabled)
     // Gateway API types use DynamicObject since they're not in k8s-openapi
     if cleanuparr_bootstrap::holds_route(&app) {
@@ -949,25 +973,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     } else if houndarr_bootstrap::holds_route(&app) {
         // The first-run routes of Houndarr need no login (#786).
         tracing::debug!(%name, "holding the route until the Houndarr bootstrap is ready");
-    } else if let Some(route) =
-        servarr_resources::tcproute::build(&app).map_err(Error::AppDefaults)?
-    {
+    } else if tcp_routes::apply(client, &app, &ns, &pp).await? {
         // TCPRoute takes precedence when route_type is Tcp or TLS is enabled
-        let api_resource = kube::discovery::ApiResource {
-            group: "gateway.networking.k8s.io".into(),
-            version: "v1alpha2".into(),
-            api_version: "gateway.networking.k8s.io/v1alpha2".into(),
-            kind: "TCPRoute".into(),
-            plural: "tcproutes".into(),
-        };
-        let route_api =
-            Api::<kube::api::DynamicObject>::namespaced_with(client.clone(), &ns, &api_resource);
-        let route_data = serde_json::to_value(&route).map_err(Error::Serialization)?;
-        tracing::debug!(%name, "SSA: applying TCPRoute");
-        route_api
-            .patch(&name, &pp, &Patch::Apply(route_data))
-            .await
-            .map_err(Error::Kube)?;
     } else if let Some(route) =
         servarr_resources::httproute::build(&app).map_err(Error::AppDefaults)?
     {
@@ -2318,6 +2325,7 @@ async fn update_status(
     ];
     let admin_account = admin_account::verified_condition(app, bootstraps, &now);
     for cond in [
+        ssh_users::skipped_condition(app, &now),
         admin_account,
         rpc_auth,
         transmission_settings,

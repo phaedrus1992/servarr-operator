@@ -4,6 +4,7 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{ServarrApp, ServarrAppSpec};
 use tracing::{debug, warn};
 
+use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
 use settings::{
     validate_admin_credentials, validate_admin_secret_not_derived, validate_app_config_match,
@@ -11,11 +12,10 @@ use settings::{
     validate_download_loop_detection, validate_houndarr_admin_credentials,
     validate_indexer_definition_names, validate_seerr_migration, validate_transmission_settings,
 };
-use ssh::{
-    validate_ssh_bastion_inputs, validate_ssh_security_context, validate_ssh_shell_override,
-};
+use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
 use storage::{validate_persistence_collisions, validate_removed_default_volumes};
 
+mod file_server;
 mod quantity;
 mod resources;
 mod settings;
@@ -102,9 +102,6 @@ pub(super) async fn validate_spec(
     // Rule 9: IndexerDefinition names must be alphanumeric with optional hyphens
     validate_indexer_definition_names(&parsed, &mut errors);
 
-    // Rule 10: SSH bastion shell overrides not allowed in restricted modes
-    validate_ssh_shell_override(&parsed, &mut errors);
-
     // Rule 10b: Cleanuparr settings keep to the allowed blocklists and safe directories (#792)
     validate_cleanuparr_config(&parsed, &mut errors);
 
@@ -124,8 +121,11 @@ pub(super) async fn validate_spec(
     // Rule 13: SshBastion security context must not break init container
     validate_ssh_security_context(&parsed, &mut errors);
 
-    // Rule 14: SSH bastion user names and allowed paths must be safe for shell interpolation
+    // Rule 14: SSH bastion user names, modes, and shells must be safe for shell interpolation
     validate_ssh_bastion_inputs(&parsed, &mut errors);
+
+    // FileServer users and folders (#1060)
+    validate_file_server(&parsed, &mut errors);
 
     if errors.is_empty() {
         Ok(())

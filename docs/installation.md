@@ -309,6 +309,7 @@ Default container images for each managed application. These are used when a
 | houndarr | `ghcr.io/av1155/houndarr` | `v1.14.0` |
 | jellyfin | `linuxserver/jellyfin` | `10.11.11` |
 | plex | `linuxserver/plex` | `1.43.5` |
+| file-server | `ghcr.io/phaedrus1992/servarr-file-server` | `1.10.0-r1` |
 | ssh-bastion | `quay.io/panubo/sshd` | `1.10.0` |
 <!-- END image-defaults -->
 

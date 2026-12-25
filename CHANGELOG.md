@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
 - Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator matches a rule by name, and never deletes a rule, see issue 971.
 - Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
@@ -94,13 +95,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Publish a `ConfigStorageMigrationAdvisory` Warning Event and report `ConfigStorageReady=False` with reason `StorageClassMigrationRequired` when an existing protected claim sits on a different StorageClass. The claim is never deleted or recreated (#820).
 - Report the config volume as healthy when its claim already exists but the operator now resolves no StorageClass for it, so removing `defaultConfigStorageClass` does not turn a working app red (#820).
 
+### Removed
+
+- **Breaking:** remove the `sftp`, `scp`, `rsync`, and `restricted-rsync` users of the SSH bastion. It is now only a jump host, and a stored user with one of these modes gets no account. Move such users to a `FileServer`; see `docs/upgrade-2.0.md` (#1060).
+- **Breaking:** remove `tcpForwarding`, `disableSftp`, and `sftpChroot`, and ignore `restrictedRsync`. TCP forwarding is now always on for jump host users, also with a stored `tcpForwarding: false`.
+- The bastion no longer gets NFS mounts from a `MediaStack`, or NFS egress rules.
+
 ### Security
 
-- Stop an SSH bastion `rsync` or `restricted-rsync` login from changing files on the server. The wrapper required `--sender` but passed each other option through, so `rsync --remove-source-files` deleted the files that it copied. The wrapper now accepts only a fixed list of pull options, and with `allowedPaths` it refuses the options that follow symlinks. A client that uses `-s` (`--secluded-args`) or `--files-from` is now refused. All releases since 1.0.0 are affected.
+- A public key that you remove from a user now also leaves the `authorized-keys` Secret. Releases before 2.0.0 kept it, so the SSH bastion still accepted the key (#1060).
+- Close the holes of the SSH bastion file users. An `rsync` login could change files or skip its limit, and the `sftp` and `scp` modes gave a normal shell. Those modes are gone, and the file server limits each user with read-only mounts and `sshd` settings (#1060).
 
-- Stop an SSH bastion `rsync` or `restricted-rsync` user from skipping the wrapper with SFTP. `sshd` serves SFTP itself and never started the wrapper, so such a user could read, write, and delete each file that their UID can. A `ForceCommand` now sends each request to the wrapper. It needs an sshd image that includes `/etc/ssh/sshd_config.d`, which `panubo/sshd` does from 1.8.0. An SFTP client of these users no longer connects.
 
-- Refuse a `restricted-rsync` user without `allowedPaths`, which gave read access to every path. Such a user now gets nothing, and an update of the object is refused.
 
 - Stop an API key from reaching another host through a redirect. The API-key and Transmission clients follow only a 307 or 308 with the same scheme, host, and port, as a URL Base causes. The Houndarr and Cleanuparr clients follow none (#1022).
 
@@ -127,13 +133,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report a Houndarr instance that loses its app, after a rename in Houndarr when another instance has the app name, in the `ExistingRegistrationUnmanaged` condition (#1011).
 - Reject a `resources` CPU or memory value that is not a Kubernetes quantity, is negative, or is too large, and compare fractional values such as `1.5Gi` and `0.5m`. An update of an object that holds such a value, or a limit below its request, is now refused (#1023).
 - Reject a `.` segment in a volume or NFS `mountPath`, as `..` already is (#1054). An object that holds one is now refused, also when it is stored today.
-- Reject an empty segment such as `/data//x` in the SSH bastion `allowedPaths` (#975). An update of an object that holds one is now refused.
 - Say that the Houndarr search-mode update was sent when its read-back fails (#1057).
 - Read a Houndarr session cookie as cleared when a later `Set-Cookie` clears it (#1007).
-- Make `disableSftp` turn SFTP off. It set `SFTP_MODE=false`, which the image ignores. An object that already sets it loses SFTP now, and `scp` from OpenSSH 9.0 or later then needs `scp -O`.
-- Ignore the `shell` field of an `rsync` or `restricted-rsync` SSH bastion user.
 - Create the NFS server export folders without a shell, so a path cannot run a command.
-- Apply the SSH bastion Secret and ConfigMap before the Deployment that mounts them.
+- Apply the authorized-keys Secret before the Deployment that mounts it.
+- Fix the SSH bastion pod not starting for a shell user, because the `setup-ssh-home` step could not set the mode of `~/.ssh`.
 - Do not adopt a Houndarr instance after Houndarr refused the registration of the app (#1017).
 - Skip the download-client name check when the Cleanuparr download cleaner is off (#1018).
 - Reject a `.` segment in `ignoredRootDirs`, as `..` already is (#1034). An update of an object that holds one is now refused, and the operator applies no Cleanuparr setting of a stored object until the path is corrected.

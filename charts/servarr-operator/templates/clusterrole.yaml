@@ -48,7 +48,8 @@ rules:
   # ConfigMaps: owns() watch + SSA create/patch
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["list", "watch", "create", "patch"]
+    # get and delete remove the rsync wrapper ConfigMap of releases before 2.0.0.
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   # PVCs: get for existence check + SSA create/patch
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
@@ -69,10 +70,11 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "tcproutes"]
     verbs: ["create", "patch"]
-  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port
+  # Gateway API TCPRoutes: list, to find an exposed Transmission peer port. get and
+  # delete remove the SFTP route of a FileServer.
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["tcproutes"]
-    verbs: ["list"]
+    verbs: ["get", "list", "delete"]
   # cert-manager Certificates: SSA create/patch
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]

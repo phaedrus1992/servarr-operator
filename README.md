@@ -12,6 +12,7 @@ networking, backups, and cross-app integration.
 | Plex | Media server | 32400 | 0 - Media Servers |
 | Jellyfin | Media server | 8096 | 0 - Media Servers |
 | SshBastion | SSH jump host | 2222 | 0 - Media Servers |
+| FileServer | Read-only file sync (rsync, SFTP) | 2222, 2223 | 0 - Media Servers |
 | SABnzbd | Usenet client | 8080 | 1 - Download Clients |
 | Transmission | BitTorrent client | 9091 | 1 - Download Clients |
 | Sonarr | TV management | 8989 | 2 - Media Managers |
@@ -112,7 +113,8 @@ spec:
 - **Houndarr setup** -- With `adminCredentials`, the operator makes the Houndarr admin account on first run and logs in to verify it. While the first-run setup is not finished, the operator limits the first-run setup routes to its own pods with a NetworkPolicy.
 - **Unpackerr config** -- Unpackerr writes its `unpackerr.conf` from the *arr instances listed in its app config
 - **App configuration** -- Transmission settings.json, SABnzbd host whitelist, Prowlarr custom indexers
-- **SSH bastion** -- jump host with per-user access modes (shell, sftp, scp, rsync, restricted-rsync)
+- **SSH bastion** -- jump host with shell access for the users you list
+- **File server** -- read-only rsync and SFTP, with the folders that each user can see ([upgrade from 1.x](docs/upgrade-2.0.md))
 - **In-cluster NFS** -- MediaStack can deploy its own NFS server and auto-inject media mounts, or point at an external NAS
 - **GPU passthrough** -- NVIDIA, Intel, and AMD device support for hardware transcoding
 - **Admin credentials** -- declarative admin accounts via referenced Secrets, with automatic rotation

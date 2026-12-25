@@ -25,38 +25,7 @@ pub fn build(app: &ServarrApp, operator_namespace: Option<&str>) -> Result<Netwo
     let defaults = AppDefaults::try_for_app(&app.spec.app)
         .inspect_err(|e| common::log_app_defaults_error(app, e))?;
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let mut config = app.spec.network_policy_config.clone().unwrap_or_default();
-
-    // SSH bastion: add NFS egress to private networks for NFS mount access
-    if matches!(app.spec.app, AppType::SshBastion) {
-        let persistence = app
-            .spec
-            .persistence
-            .as_ref()
-            .unwrap_or(&defaults.persistence);
-        if !persistence.nfs_mounts.is_empty() {
-            let nfs_rule = serde_json::json!({
-                "to": [{
-                    "ipBlock": {
-                        "cidr": "10.0.0.0/8"
-                    }
-                }, {
-                    "ipBlock": {
-                        "cidr": "172.16.0.0/12"
-                    }
-                }, {
-                    "ipBlock": {
-                        "cidr": "192.168.0.0/16"
-                    }
-                }],
-                "ports": [{
-                    "protocol": "TCP",
-                    "port": 2049
-                }]
-            });
-            config.custom_egress_rules.push(nfs_rule);
-        }
-    }
+    let config = app.spec.network_policy_config.clone().unwrap_or_default();
 
     let app_ports: Vec<NetworkPolicyPort> = svc_spec
         .ports
@@ -68,11 +37,16 @@ pub fn build(app: &ServarrApp, operator_namespace: Option<&str>) -> Result<Netwo
         })
         .collect();
 
-    // --- Ingress rules ---
-    let ingress = build_ingress_rules(app, &config, &app_ports, operator_namespace);
-
-    // --- Egress rules ---
-    let egress = build_egress_rules(&config);
+    // The file server takes connections on its ports and opens none, whatever the
+    // custom rules say: its users are outsiders.
+    let (ingress, egress) = if matches!(app.spec.app, AppType::FileServer) {
+        (vec![from_anywhere(&app_ports)], Vec::new())
+    } else {
+        (
+            build_ingress_rules(app, &config, &app_ports, operator_namespace),
+            build_egress_rules(&config),
+        )
+    };
 
     Ok(NetworkPolicy {
         metadata: ObjectMeta {
@@ -182,16 +156,7 @@ fn build_ingress_rules(
 
     // SSH bastion: allow SSH ingress from anywhere
     if matches!(app.spec.app, AppType::SshBastion) {
-        rules.push(NetworkPolicyIngressRule {
-            from: Some(vec![NetworkPolicyPeer {
-                ip_block: Some(IPBlock {
-                    cidr: "0.0.0.0/0".into(),
-                    except: None,
-                }),
-                ..Default::default()
-            }]),
-            ports: Some(app_ports.to_vec()),
-        });
+        rules.push(from_anywhere(app_ports));
     }
 
     // Allow peer port ingress from anywhere (Transmission torrent peers)
@@ -222,6 +187,19 @@ fn build_ingress_rules(
     }
 
     rules
+}
+
+fn from_anywhere(ports: &[NetworkPolicyPort]) -> NetworkPolicyIngressRule {
+    NetworkPolicyIngressRule {
+        from: Some(vec![NetworkPolicyPeer {
+            ip_block: Some(IPBlock {
+                cidr: "0.0.0.0/0".into(),
+                except: None,
+            }),
+            ..Default::default()
+        }]),
+        ports: Some(ports.to_vec()),
+    }
 }
 
 fn build_egress_rules(config: &NetworkPolicyConfig) -> Vec<NetworkPolicyEgressRule> {
