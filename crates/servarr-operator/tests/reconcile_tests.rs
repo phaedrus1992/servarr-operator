@@ -4540,6 +4540,10 @@ async fn test_media_stack_reports_a_bad_nfs_storage_size() {
     let mut stack = make_media_stack("my-stack", "test");
     stack.spec.nfs =
         Some(serde_json::from_value(json!({ "storageSize": "0" })).expect("a valid NFS spec"));
+    stack.status = Some(
+        serde_json::from_value(json!({ "phase": "Ready", "readyApps": 2, "totalApps": 2, "tierBlockedSince": "2026-01-01T00:00:00Z" }))
+            .expect("a valid status"),
+    );
     Mock::given(method("PATCH"))
         .and(path(
             "/apis/servarr.dev/v1alpha1/namespaces/test/mediastacks/my-stack/status",
@@ -4558,5 +4562,12 @@ async fn test_media_stack_reports_a_bad_nfs_storage_size() {
         panic!("only the status is written, got {}", requests.len());
     };
     let body = String::from_utf8_lossy(&status.body);
-    assert!(body.contains("InvalidNfsStorageSize"), "{body}");
+    assert!(body.contains(r#""reason":"InvalidNfs""#), "{body}");
+    assert!(body.contains("spec.nfs.storageSize"), "{body}");
+    assert!(body.contains("not reconciled"), "{body}");
+    assert!(body.contains(r#""readyApps":2"#), "{body}");
+    assert!(body.contains(r#""ready":false"#), "{body}");
+    assert!(body.contains(r#""phase":"Degraded""#), "{body}");
+    assert!(body.contains(r#""reason":"InvalidSpec""#), "{body}");
+    assert!(!body.contains("tierBlockedSince"), "{body}");
 }

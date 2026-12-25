@@ -1,12 +1,19 @@
 use kube::api::Api;
-use kube::runtime::events::{EventType, Recorder};
+use kube::runtime::events::Recorder;
 use kube::{Client, ResourceExt};
+#[cfg(test)]
 use servarr_api::TenantSafeMessage;
 use servarr_api::k8s::kube_err_summary;
 use servarr_crds::{AppType, ServarrApp};
 use tracing::{info, warn};
 
 use super::cleanup_classify::{CleanupFailure, CleanupMapErr, CleanupSeverity, cleanup_err_new};
+use super::cleanup_events::publish_cleanup_failed;
+#[cfg(test)]
+use super::cleanup_events::publish_cleanup_normal;
+use super::cleanup_instances::{Deleted, keep_first};
+#[cfg(test)]
+pub(super) use super::cleanup_seerr_kinds::{SonarrSeerr, seerr_remove_server};
 
 /// Remove this app's registration from Prowlarr when the CR is deleted.
 ///
@@ -61,80 +68,24 @@ pub(super) async fn cleanup_prowlarr_registration_body(
         .list(&ListParams::default())
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
-    let prowlarr = apps.iter().find(|a| {
+    let target = Deleted {
+        client,
+        app,
+        namespace,
+        recorder,
+        obj_ref,
+        base_url_override,
+    };
+    // Each syncing Prowlarr holds its own registration.
+    let mut failure = None;
+    for prowlarr in apps.iter().filter(|a| {
         a.spec.app == AppType::Prowlarr && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
-    });
-
-    let Some(prowlarr) = prowlarr else {
-        return Ok(()); // No Prowlarr with sync, nothing to clean up
-    };
-
-    let Some(secret_name) = prowlarr.spec.api_key_secret.as_deref() else {
-        return Ok(());
-    };
-
-    let prowlarr_key = servarr_api::read_secret_key(client, namespace, secret_name, "api-key")
-        .await
-        .cleanup_map_err("failed to read Prowlarr API key", |e| e.log_summary())?;
-
-    let prowlarr_app_name = servarr_resources::common::service_name(prowlarr);
-    let prowlarr_defaults = servarr_crds::AppDefaults::try_for_app(&prowlarr.spec.app)
-        .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))?;
-    let prowlarr_svc = prowlarr
-        .spec
-        .service
-        .as_ref()
-        .unwrap_or(&prowlarr_defaults.service);
-    let prowlarr_port = prowlarr_svc.url_port();
-    let prowlarr_ns = prowlarr.namespace().unwrap_or_else(|| namespace.into());
-    let prowlarr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{prowlarr_app_name}.{prowlarr_ns}.svc:{prowlarr_port}"));
-
-    let prowlarr_client = servarr_api::ProwlarrClient::new(&prowlarr_url, &prowlarr_key)
-        .cleanup_map_err("failed to create Prowlarr client", |e| e.log_summary())?;
-
-    let existing = prowlarr_client
-        .list_applications()
-        .await
-        .cleanup_map_err_transient("failed to list Prowlarr applications", |e| e.log_summary())?;
-    if let Some(registered) = existing.iter().find(|a| {
-        a.fields
-            .iter()
-            .any(|f| f.name == "baseUrl" && f.value.as_str() == Some(&app_url))
     }) {
-        let Some(id) = registered.id else {
-            // Deleting id 0 would address the wrong application, and the 404 that
-            // follows classifies as Terminal, which would release the finalizer and
-            // leave the real registration behind. Fail Transient instead.
-            return Err(cleanup_err_new(
-                format!("the Prowlarr application for {app_url} has no id",),
-                "failed to remove the Prowlarr registration",
-            ));
-        };
-        info!(
-            app = %app.name_any(),
-            prowlarr_app_id = id,
-            "removing app from Prowlarr on deletion"
-        );
-        prowlarr_client
-            .delete_application(id)
-            .await
-            .cleanup_map_err(
-                &format!("failed to delete Prowlarr application {id}"),
-                |e| e.log_summary(),
-            )?;
-
-        publish_cleanup_normal(
-            recorder,
-            obj_ref,
-            "ProwlarrCleanup",
-            TenantSafeMessage::new(format!("Removed {} from Prowlarr", app.name_any())),
-        )
-        .await;
+        let outcome = target.remove_from_prowlarr(prowlarr, &app_url).await;
+        keep_first(&mut failure, outcome, app, prowlarr);
     }
 
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 /// Remove this app's registration from Seerr when the CR is deleted.
@@ -159,111 +110,6 @@ pub(crate) async fn cleanup_seerr_registration(
     )
     .await;
     finish_cleanup(outcome, "Seerr", app, recorder, obj_ref).await
-}
-
-/// Uniform view of the Seerr registered-server settings the cleanup path needs, so the
-/// Sonarr/Radarr arms share one implementation.
-///
-/// Stays `pub(super)` against `hawk::unnecessary_restricted_visibility`, which reports it as
-/// private-capable (#728). It bounds `SeerrAppKind::Server`, and that trait is `pub(super)`, so
-/// making this one private raises rustc's `private_bounds` warning instead. The two visibilities
-/// must match.
-pub(super) trait SeerrServerSettings {
-    fn hostname(&self) -> &str;
-    fn port(&self) -> f64;
-    /// `None` when the Seerr entry carries no id. A missing id must never become 0,
-    /// because a delete of id 0 addresses the wrong server (#review).
-    fn id(&self) -> Option<i32>;
-}
-
-impl SeerrServerSettings for overseerr::models::SonarrSettings {
-    fn hostname(&self) -> &str {
-        &self.hostname
-    }
-    fn port(&self) -> f64 {
-        self.port
-    }
-    fn id(&self) -> Option<i32> {
-        self.id.map(|id| id as i32)
-    }
-}
-
-impl SeerrServerSettings for overseerr::models::RadarrSettings {
-    fn hostname(&self) -> &str {
-        &self.hostname
-    }
-    fn port(&self) -> f64 {
-        self.port
-    }
-    fn id(&self) -> Option<i32> {
-        self.id.map(|id| id as i32)
-    }
-}
-
-/// Per-app Seerr operations (Sonarr/Radarr) so the cleanup helper is generic over the
-/// registered-server settings type.
-pub(super) trait SeerrAppKind {
-    type Server: SeerrServerSettings;
-    fn name(&self) -> &'static str;
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>>;
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-        id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>>;
-}
-
-pub(super) struct SonarrSeerr;
-
-impl SeerrAppKind for SonarrSeerr {
-    type Server = overseerr::models::SonarrSettings;
-
-    fn name(&self) -> &'static str {
-        "Sonarr"
-    }
-
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>> {
-        Box::pin(client.list_sonarr())
-    }
-
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-        id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>> {
-        Box::pin(client.delete_sonarr(id))
-    }
-}
-
-struct RadarrSeerr;
-
-impl SeerrAppKind for RadarrSeerr {
-    type Server = overseerr::models::RadarrSettings;
-
-    fn name(&self) -> &'static str {
-        "Radarr"
-    }
-
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>> {
-        Box::pin(client.list_radarr())
-    }
-
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-        id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>> {
-        Box::pin(client.delete_radarr(id))
-    }
 }
 
 /// Turn a cleanup body's outcome into the wrapper's `Result<(), anyhow::Error>`, shared by
@@ -327,99 +173,6 @@ async fn finish_cleanup(
     }
 }
 
-/// Publish the Normal event for a successful finalizer cleanup (shared by the Prowlarr and
-/// Seerr cleanup bodies).
-async fn publish_cleanup_normal(
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    reason: &'static str,
-    note: TenantSafeMessage,
-) {
-    super::publish_event(
-        recorder,
-        obj_ref,
-        super::TenantEvent {
-            type_: EventType::Normal,
-            reason,
-            note,
-            action: "Finalize",
-        },
-    )
-    .await;
-}
-
-/// Publish the Warning event (reason `CleanupFailed`) for a failed finalizer cleanup, shared
-/// by the Prowlarr and Seerr cleanup wrappers. The note carries the tenant-safe message
-/// from the propagated cleanup error. Deliberately doesn't vary by `RetryOutlook` -- see the
-/// comment at the `finish_cleanup` call site for why that distinction stays operator-log-only.
-async fn publish_cleanup_failed(
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    msg: &TenantSafeMessage,
-) {
-    // A failure to publish means the tenant never learns cleanup failed. publish_event warns
-    // and counts the failure metric, so the loss is visible in the operator log and in
-    // metrics rather than swallowed. (#708)
-    super::publish_event(
-        recorder,
-        obj_ref,
-        super::TenantEvent {
-            type_: EventType::Warning,
-            reason: "CleanupFailed",
-            note: msg.clone(),
-            action: "Finalize",
-        },
-    )
-    .await;
-}
-
-/// Remove one registered server (Sonarr or Radarr) matching `app_hostname:port` from Seerr.
-/// Returns `true` when a server was removed so the caller publishes the Normal event.
-pub(super) async fn seerr_remove_server<K>(
-    seerr_client: &servarr_api::SeerrClient,
-    app: &ServarrApp,
-    app_hostname: &str,
-    port: i32,
-    kind: K,
-) -> Result<bool, CleanupFailure>
-where
-    K: SeerrAppKind,
-{
-    let existing = kind.list(seerr_client).await.cleanup_map_err_transient(
-        &format!("failed to list Seerr {} servers", kind.name()),
-        |e| e.log_summary(),
-    )?;
-    if let Some(registered) = existing
-        .iter()
-        .find(|s| s.hostname() == app_hostname && s.port() == f64::from(port))
-    {
-        let Some(id) = registered.id() else {
-            // Deleting id 0 would address the wrong server, and the 404 that follows
-            // classifies as Terminal, which would release the finalizer and leave the
-            // real registration behind. Fail Transient instead.
-            return Err(cleanup_err_new(
-                format!(
-                    "the Seerr {} server for {app_hostname}:{port} has no id",
-                    kind.name()
-                ),
-                "failed to remove the Seerr server registration",
-            ));
-        };
-        info!(
-            app = %app.name_any(),
-            seerr_server_id = id,
-            "removing {} from Seerr on deletion",
-            kind.name()
-        );
-        kind.delete(seerr_client, id).await.cleanup_map_err(
-            &format!("failed to delete Seerr {} server {id}", kind.name()),
-            |e| e.log_summary(),
-        )?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 /// Inner cleanup body shared by [`cleanup_seerr_registration`] and the success-path tests.
 ///
 /// `base_url_override` lets tests point the Seerr client at a MockServer instead of the
@@ -453,59 +206,24 @@ pub(super) async fn cleanup_seerr_registration_body(
         .list(&ListParams::default())
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
-    let seerr = apps.iter().find(|a| {
+    let target = Deleted {
+        client,
+        app,
+        namespace,
+        recorder,
+        obj_ref,
+        base_url_override,
+    };
+    // Each syncing Seerr holds its own registration.
+    let mut failure = None;
+    for seerr in apps.iter().filter(|a| {
         a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
-    });
-
-    let Some(seerr) = seerr else {
-        return Ok(());
-    };
-
-    let Some(secret_name) = seerr.spec.api_key_secret.as_deref() else {
-        return Ok(());
-    };
-
-    let seerr_ns = seerr.namespace().unwrap_or_else(|| namespace.into());
-    let seerr_key = servarr_api::read_secret_key(client, &seerr_ns, secret_name, "api-key")
-        .await
-        .cleanup_map_err("failed to read Seerr API key", |e| e.log_summary())?;
-
-    let seerr_app_name = servarr_resources::common::service_name(seerr);
-    let seerr_defaults = servarr_crds::AppDefaults::try_for_app(&seerr.spec.app)
-        .map_err(|e| cleanup_err_new(e, "failed to load app defaults"))?;
-    let seerr_svc = seerr
-        .spec
-        .service
-        .as_ref()
-        .unwrap_or(&seerr_defaults.service);
-    let seerr_port = seerr_svc.url_port();
-    let seerr_url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{seerr_app_name}.{seerr_ns}.svc:{seerr_port}"));
-
-    let seerr_client = servarr_api::SeerrClient::new(&seerr_url, &seerr_key);
-
-    // Remove matching Sonarr or Radarr server by hostname + port
-    let removed = match app.spec.app {
-        AppType::Sonarr => {
-            seerr_remove_server(&seerr_client, app, &app_hostname, port, SonarrSeerr).await?
-        }
-        AppType::Radarr => {
-            seerr_remove_server(&seerr_client, app, &app_hostname, port, RadarrSeerr).await?
-        }
-        _ => false,
-    };
-    if removed {
-        publish_cleanup_normal(
-            recorder,
-            obj_ref,
-            "SeerrCleanup",
-            TenantSafeMessage::new(format!("Removed {} from Seerr", app.name_any())),
-        )
-        .await;
+    }) {
+        let outcome = target.remove_from_seerr(seerr, &app_hostname, port).await;
+        keep_first(&mut failure, outcome, app, seerr);
     }
 
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

@@ -36,7 +36,9 @@ pub(super) async fn sync_maintainerr_servers(
     let mut failed: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let token = plex_token(client, maintainerr, &mut failed, &mut skipped).await;
-    let found = discover_apps(client, target_ns).await?;
+    let found = discover_apps(client, target_ns)
+        .await
+        .map_err(|e| with_notes(e, &failed, &skipped))?;
     skipped.extend(
         found
             .keyless
@@ -60,7 +62,10 @@ pub(super) async fn sync_maintainerr_servers(
         None => None,
     };
 
-    let registered = target.registered().await?;
+    let registered = target
+        .registered()
+        .await
+        .map_err(|e| with_notes(e, &failed, &skipped))?;
     let counts = target.register(&found.apps, &registered, &mut failed).await;
     skipped.extend(counts.skipped);
     let plex_configured = match plex {
@@ -76,6 +81,21 @@ pub(super) async fn sync_maintainerr_servers(
         return Err(TenantSafeMessage::new(message));
     }
     Ok(skipped)
+}
+
+/// Add the failures and the notes that a sync collected to the error that ends it.
+fn with_notes(
+    error: TenantSafeMessage,
+    failed: &[String],
+    skipped: &[String],
+) -> TenantSafeMessage {
+    let mut message = error.to_string();
+    if !failed.is_empty() {
+        let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+        let list = cross_app::failure_message(count, "Maintainerr", failed);
+        message = format!("{message}. {list}");
+    }
+    TenantSafeMessage::new(with_skipped_suffix(message, skipped))
 }
 
 /// The failed steps, the apps that were skipped, then the Seerr and Tautulli in use.
@@ -277,9 +297,13 @@ impl Target<'_> {
                 AppType::Seerr | AppType::Tautulli if single.contains(&app.app_type) => {
                     info!(maintainerr = %self.name, app = %app.name, app_type = %app.app_type,
                         "Maintainerr holds one instance of this type; skipping the app");
+                    let prefix = format!("{} ", app.app_type);
+                    let holder = done.in_use.iter().find(|used| used.starts_with(&prefix));
                     done.skipped.push(format!(
-                        "{} {} (Maintainerr holds one)",
-                        app.app_type, app.name
+                        "{} {} (Maintainerr holds {})",
+                        app.app_type,
+                        app.name,
+                        holder.map_or("one", String::as_str)
                     ));
                     continue;
                 }
@@ -379,11 +403,11 @@ mod tests {
     #[test]
     fn a_failure_still_names_the_skipped_instances() {
         let failed = ["radarr movies: refused".to_string()];
-        let skipped = ["seerr seerr-b (Maintainerr holds one)".to_string()];
+        let skipped = ["seerr seerr-b (Maintainerr holds seerr seerr-a)".to_string()];
 
         assert!(
             failure_text(1, &failed, &skipped, &[])
-                .ends_with(". Skipped: seerr seerr-b (Maintainerr holds one)")
+                .ends_with(". Skipped: seerr seerr-b (Maintainerr holds seerr seerr-a)")
         );
         let in_use = failure_text(1, &failed, &[], &["seerr main".to_string()]);
         assert!(in_use.ends_with(". In use: seerr main"), "{in_use}");
@@ -454,8 +478,8 @@ mod tests {
         assert_eq!(
             skipped,
             [
-                "seerr seerr-b (Maintainerr holds one)",
-                "tautulli tautulli-b (Maintainerr holds one)"
+                "seerr seerr-b (Maintainerr holds seerr seerr-a)",
+                "tautulli tautulli-b (Maintainerr holds tautulli tautulli-a)"
             ]
         );
     }

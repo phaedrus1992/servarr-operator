@@ -242,9 +242,9 @@ pub(super) async fn send(api: &CleanuparrClient, op: &RuleOp) -> Result<(), serv
         RuleOp::DeadTorrent { client_id, body } => api.write_dead_torrent(client_id, body).await,
         RuleOp::Unlinked { client_id, body } => api.write_unlinked(client_id, body).await,
         RuleOp::Arr { kind, body } => api.write_arr_config(kind, body).await,
-        RuleOp::Unwritable { reason } => Err(servarr_api::ApiError::OperationFailed {
-            message: reason.clone(),
-        }),
+        RuleOp::Unwritable { reason } => {
+            Err(servarr_api::ApiError::Rejected(reason.clone().into()))
+        }
     }
 }
 

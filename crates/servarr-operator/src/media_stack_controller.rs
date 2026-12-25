@@ -2,7 +2,6 @@ use chrono;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use crate::webhook::check_size;
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
@@ -91,16 +90,31 @@ pub async fn run(server_state: crate::server::ServerState, ctx: Arc<Context>) ->
 async fn report_invalid(
     stack: &MediaStack,
     client: &Client,
-    reason: &str,
-    message: String,
+    (reason, message): expand::Refusal,
 ) -> Result<Action, Error> {
     let ns = stack.namespace().unwrap_or_else(|| "default".into());
     warn!(name = %stack.name_any(), reason, error = %message, "invalid MediaStack");
-    let mut status = MediaStackStatus::default();
+    // The app statuses of the last run stay, but the new spec is not rolled out.
+    let mut status = stack.status.clone().unwrap_or_default();
+    status.ready = false;
+    if matches!(status.phase, StackPhase::Ready | StackPhase::RollingOut) {
+        status.phase = StackPhase::Degraded;
+    }
+    // The tier timeout must not run while the stack is refused.
+    status.current_tier = None;
+    status.tier_blocked_since = None;
+    status.set_condition(Condition::fail(
+        "Ready",
+        "InvalidSpec",
+        TenantSafeMessage::new("The spec is not rolled out. See the Valid condition"),
+        &chrono_now(),
+    ));
     status.set_condition(Condition::fail(
         "Valid",
         reason,
-        TenantSafeMessage::new(message),
+        TenantSafeMessage::new(format!(
+            "{message}. The stack is not reconciled until this is fixed"
+        )),
         &chrono_now(),
     ));
     status.observed_generation = stack.metadata.generation.unwrap_or(0);
@@ -118,16 +132,12 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     info!(%name, %ns, "reconciling MediaStack");
     let start_time = std::time::Instant::now();
 
-    let defaults = stack.spec.defaults.as_ref();
-
-    // The MediaStack webhook fails open, and no child app holds this size.
-    if let Some(nfs) = stack.spec.nfs.as_ref().filter(|n| n.deploy_in_cluster()) {
-        let mut problems = Vec::new();
-        check_size("nfs.storageSize", &nfs.storage_size, &mut problems);
-        if !problems.is_empty() {
-            let message = problems.join("; ");
-            return report_invalid(&stack, client, "InvalidNfsStorageSize", message).await;
-        }
+    // Each refusal must come before the first write, which is the NFS server.
+    let checked = expand::check_nfs(&stack.spec).and_then(|()| {
+        expand::expand_apps(&stack.spec, &name, &ns, stack.spec.nfs.as_ref()).map(|_| ())
+    });
+    if let Err(refusal) = checked {
+        return report_invalid(&stack, client, refusal).await;
     }
 
     // Reconcile in-cluster NFS server StatefulSet and Service.
@@ -149,33 +159,10 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         _ => stack.spec.nfs.as_ref(),
     };
 
-    // Collect enabled apps and expand split4k entries
-    let mut expanded: Vec<(String, ServarrAppSpec, AppType, u8)> = Vec::new();
-    for app in stack.spec.apps.iter().filter(|a| a.enabled) {
-        match app.expand(&name, &ns, defaults, effective_nfs) {
-            Ok(pairs) => {
-                for (child_name, spec) in pairs {
-                    let tier = app.app.tier();
-                    let app_type = spec.app.clone();
-                    expanded.push((child_name, spec, app_type, tier));
-                }
-            }
-            Err(msg) => {
-                return report_invalid(&stack, client, "InvalidSplit4k", msg).await;
-            }
-        }
-    }
-
-    // Check for duplicate child names
-    {
-        let mut seen = HashSet::new();
-        for (child_name, _, _, _) in &expanded {
-            if !seen.insert(child_name.clone()) {
-                let message = format!("Duplicate app+instance: {child_name}");
-                return report_invalid(&stack, client, "DuplicateApp", message).await;
-            }
-        }
-    }
+    let expanded = match expand::expand_apps(&stack.spec, &name, &ns, effective_nfs) {
+        Ok(expanded) => expanded,
+        Err(refusal) => return report_invalid(&stack, client, refusal).await,
+    };
 
     // Group by tier
     let mut tiers: BTreeMap<u8, Vec<(String, ServarrAppSpec, AppType)>> = BTreeMap::new();
@@ -1931,3 +1918,5 @@ mod tests {
 #[cfg(test)]
 #[path = "media_stack_detach_tests.rs"]
 mod detach_tests;
+
+mod expand;

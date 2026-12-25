@@ -69,6 +69,9 @@ mod subgen_sync;
 use subgen_sync::sync_subgen_jellyfin;
 mod cleanup;
 mod cleanup_classify;
+mod cleanup_events;
+mod cleanup_instances;
+mod cleanup_seerr_kinds;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use download_health::check_download_client_health;
@@ -8624,7 +8627,10 @@ mod tests {
         assert_eq!(event["type"], "Warning");
         assert_eq!(event["reason"], "CleanupFailed");
         // #669: see the sibling Prowlarr test -- RetryOutlook stays operator-log-only.
-        assert_eq!(event["note"], "Kubernetes API error (status: 403)");
+        assert_eq!(
+            event["note"],
+            "my-seerr: Kubernetes API error (status: 403)"
+        );
         let note = event["note"].as_str().expect("note is a string");
         assert!(
             !note.contains(CLEANUP_FAILED_SEED),

@@ -1,4 +1,6 @@
-use servarr_crds::{AppDefaults, AppType, PersistenceSpec, ServarrAppSpec, check_directory};
+use servarr_crds::{
+    AppDefaults, AppType, NfsServerSpec, PersistenceSpec, ServarrAppSpec, check_directory,
+};
 
 use super::quantity::{Amount, parse_quantity};
 
@@ -43,6 +45,26 @@ pub(super) fn validate_persistence_collisions(spec: &ServarrAppSpec, errors: &mu
     };
     if let Err(e) = defaults.resolve_persistence_for_spec(spec) {
         errors.push(e);
+    }
+}
+
+fn mount_paths(spec: &ServarrAppSpec) -> impl Iterator<Item = &String> {
+    spec.persistence.iter().flat_map(|p| {
+        let volumes = p.volumes.iter().map(|v| &v.mount_path);
+        volumes.chain(p.nfs_mounts.iter().map(|m| &m.mount_path))
+    })
+}
+
+/// Refuse a new `mountPath` with an empty segment. A path that the stored app already holds
+/// stays, so an upgrade does not stop later writes of that app.
+pub(super) fn validate_empty_segments(
+    spec: &ServarrAppSpec,
+    old: Option<&ServarrAppSpec>,
+    errors: &mut Vec<String>,
+) {
+    let held: Vec<&String> = old.into_iter().flat_map(mount_paths).collect();
+    for path in mount_paths(spec).filter(|p| p.contains("//") && !held.contains(p)) {
+        errors.push(format!("mountPath '{path}' must not hold an empty segment"));
     }
 }
 
@@ -106,7 +128,7 @@ pub(super) fn validate_volume_sizes(
 
 /// A claim size is a quantity above zero. An omitted size gets a serde default, so an empty
 /// string is a value that the user wrote.
-pub(crate) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
+pub(super) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     let reason = match parse_quantity(size) {
         Err(reason) => reason,
         Ok(amount) if amount == Amount::default() => "is not above zero",
@@ -115,6 +137,43 @@ pub(crate) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     errors.push(format!(
         "{label} ({size}) {reason}; use a value such as \"10Gi\""
     ));
+}
+
+/// Each media path and the external root of `spec.nfs` are absolute, also a path that no
+/// enabled app mounts, and the claim of an in-cluster server has a size.
+///
+/// Returns `true` when a path is refused.
+pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) -> bool {
+    if nfs.deploy_in_cluster() {
+        check_size("spec.nfs.storageSize", &nfs.storage_size, errors);
+    } else if nfs.external_server.is_none() {
+        return false;
+    }
+    let before = errors.len();
+    check_nfs_paths(nfs, errors);
+    errors.len() > before
+}
+
+/// The media paths and, for an external server, its root. The root may be empty.
+fn check_nfs_paths(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
+    let external = nfs.external_server.is_some();
+    for (field, path) in [
+        ("moviesPath", &nfs.movies_path),
+        ("tvPath", &nfs.tv_path),
+        ("musicPath", &nfs.music_path),
+        ("movies4kPath", &nfs.movies_4k_path),
+        ("tv4kPath", &nfs.tv_4k_path),
+    ]
+    .into_iter()
+    .chain(external.then_some(("externalPath", &nfs.external_path)))
+    {
+        if path != "/"
+            && !(field == "externalPath" && path.is_empty())
+            && let Err(reason) = check_directory(path)
+        {
+            errors.push(format!("spec.nfs.{field} '{path}': {reason}"));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -225,9 +225,9 @@ impl CleanuparrBootstrap {
             .bounded_json()
             .await?;
         if body.api_key.trim().is_empty() {
-            return Err(ApiError::OperationFailed {
-                message: "Cleanuparr returned an empty API key".into(),
-            });
+            return Err(ApiError::UnexpectedPage(
+                "Cleanuparr returned an empty API key".into(),
+            ));
         }
         Ok(body.api_key)
     }
@@ -241,9 +241,9 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
         Some(tokens) if !tokens.access_token.is_empty() => {
             Ok(LoginOutcome::Session(SessionToken(tokens.access_token)))
         }
-        _ => Err(ApiError::OperationFailed {
-            message: "the Cleanuparr login answer holds no access token".into(),
-        }),
+        _ => Err(ApiError::UnexpectedPage(
+            "the Cleanuparr login answer holds no access token".into(),
+        )),
     }
 }
 

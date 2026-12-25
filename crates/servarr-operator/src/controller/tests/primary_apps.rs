@@ -66,3 +66,147 @@ async fn maintainerr_names_a_second_plex() {
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_subgen_sync_names_the_other_jellyfin() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    let apps = json!([
+        app_json("a-4k", json!({ "app": "Jellyfin", "instance": "4k" })),
+        app_json("main", json!({ "app": "Jellyfin" })),
+    ]);
+    mount_servarrapps_list(&mock_server, apps).await;
+
+    let message = sync_subgen_jellyfin(&client, &subgen, "test", None)
+        .await
+        .expect_err("the primary has no key")
+        .to_string();
+
+    assert!(
+        message.contains("Jellyfin main has no apiKeySecret"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Skipped: jellyfin a-4k (Subgen holds one)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_subgen_patch_names_both_jellyfins() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    let apps = json!([
+        app_json("a-4k", json!({ "app": "Jellyfin", "instance": "4k" })),
+        app_json("main", json!({ "app": "Jellyfin", "apiKeySecret": "jf" })),
+    ]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/test/secrets/jf"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret", "metadata": { "name": "jf" },
+            "data": { "api-key": "a2V5" }
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let message = sync_subgen_jellyfin(&client, &subgen, "test", None)
+        .await
+        .expect_err("no Deployment to patch")
+        .to_string();
+
+    assert!(message.contains("for Jellyfin main"), "{message}");
+    assert!(
+        message.contains("jellyfin a-4k (Subgen holds one)"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_app_is_removed_from_each_syncing_prowlarr() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    mount_event_post_mock(&mock_server).await;
+    let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+    let sync =
+        json!({ "app": "Prowlarr", "apiKeySecret": "pk", "prowlarrSync": { "enabled": true } });
+    let apps = json!([app_json("one", sync.clone()), app_json("two", sync)]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    mount_secret_mock(&mock_server, "test", "pk", json!({ "api-key": "a2V5" })).await;
+
+    let prowlarr = MockServer::start().await;
+    let url = "http://my-sonarr.test.svc:8989";
+    Mock::given(method("GET"))
+        .and(path("/api/v1/applications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": 1, "name": "sonarr", "fields": [{ "name": "baseUrl", "value": url }] }
+        ])))
+        .mount(&prowlarr)
+        .await;
+    // The first instance answers that the application is gone, and the second is still cleaned.
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(2)
+        .mount(&prowlarr)
+        .await;
+
+    let recorder = Recorder::new(client.clone(), "test".into());
+    let outcome = crate::controller::cleanup::cleanup_prowlarr_registration_body(
+        &client,
+        &app,
+        "test",
+        &recorder,
+        &app.object_ref(&()),
+        Some(&prowlarr.uri()),
+    )
+    .await;
+
+    assert!(outcome.is_ok());
+}
+
+#[tokio::test]
+async fn a_prowlarr_with_no_key_secret_does_not_stop_the_others() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    mount_event_post_mock(&mock_server).await;
+    let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+    let sync = |secret: &str| json!({ "app": "Prowlarr", "apiKeySecret": secret, "prowlarrSync": { "enabled": true } });
+    let apps = json!([app_json("one", sync("gone")), app_json("two", sync("pk"))]);
+    mount_servarrapps_list(&mock_server, apps).await;
+    mount_secret_mock(&mock_server, "test", "pk", json!({ "api-key": "a2V5" })).await;
+
+    let prowlarr = MockServer::start().await;
+    let url = "http://my-sonarr.test.svc:8989";
+    Mock::given(method("GET"))
+        .and(path("/api/v1/applications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": 1, "name": "sonarr", "fields": [{ "name": "baseUrl", "value": url }] }
+        ])))
+        .mount(&prowlarr)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&prowlarr)
+        .await;
+
+    let recorder = Recorder::new(client.clone(), "test".into());
+    let outcome = crate::controller::cleanup::cleanup_prowlarr_registration_body(
+        &client,
+        &app,
+        "test",
+        &recorder,
+        &app.object_ref(&()),
+        Some(&prowlarr.uri()),
+    )
+    .await;
+
+    // A missing Secret counts as complete, after the other instance is cleaned.
+    let failure = outcome.expect_err("one instance has no Secret");
+    assert_eq!(
+        failure.severity,
+        crate::controller::cleanup_classify::CleanupSeverity::Terminal
+    );
+}

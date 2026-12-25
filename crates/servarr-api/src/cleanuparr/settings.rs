@@ -63,7 +63,7 @@ impl CleanuparrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] when `client_id` is not a plain id, and another
+    /// Returns [`ApiError::Rejected`] when `client_id` is not a plain id, and another
     /// [`ApiError`] when Cleanuparr rejects the document.
     pub async fn write_orphaned_files(
         &self,
@@ -99,9 +99,7 @@ impl RuleKind {
 /// An id goes into a URL path, so it must not hold a separator or a dot segment.
 fn check_id(id: &str) -> Result<(), ApiError> {
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return Err(ApiError::OperationFailed {
-            message: "the id is not a plain id".into(),
-        });
+        return Err(ApiError::Rejected("the id is not a plain id".into()));
     }
     Ok(())
 }
@@ -150,7 +148,7 @@ impl CleanuparrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] for an id that is not plain, and another
+    /// Returns [`ApiError::Rejected`] for an id that is not plain, and another
     /// [`ApiError`] when Cleanuparr rejects the rule.
     pub async fn update_queue_rule(
         &self,
@@ -250,7 +248,7 @@ impl CleanuparrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] for a kind that Cleanuparr does not support.
+    /// Returns [`ApiError::Rejected`] for a kind that Cleanuparr does not support.
     pub async fn read_arr_config(&self, kind: &str) -> Result<Value, ApiError> {
         Self::validate_kind(kind)?;
         json_get(
@@ -264,7 +262,7 @@ impl CleanuparrClient {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::OperationFailed`] for a kind that Cleanuparr does not support.
+    /// Returns [`ApiError::Rejected`] for a kind that Cleanuparr does not support.
     pub async fn write_arr_config(&self, kind: &str, body: &Value) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         json_send(

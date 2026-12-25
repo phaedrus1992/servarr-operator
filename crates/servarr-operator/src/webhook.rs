@@ -3,7 +3,7 @@ mod config;
 mod validation;
 
 pub use config::WebhookConfig;
-pub(crate) use validation::check_size;
+pub(crate) use validation::check_nfs_spec;
 
 use admission::{WebhookState, validate_handler};
 
