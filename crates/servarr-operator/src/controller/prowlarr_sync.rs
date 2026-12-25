@@ -200,9 +200,9 @@ pub(super) async fn sync_prowlarr_apps(
                             &mut failed,
                             "remove",
                             &app.name,
-                            Some(servarr_api::ApiError::OperationFailed {
-                                message: "Prowlarr returned no id for the registration".into(),
-                            }),
+                            Some(servarr_api::ApiError::UnexpectedPage(
+                                "Prowlarr returned no id for the registration".into(),
+                            )),
                         );
                     }
                 }

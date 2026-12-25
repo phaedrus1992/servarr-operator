@@ -108,9 +108,9 @@ impl CleanuparrClient {
         if SUPPORTED_KINDS.contains(&kind) {
             Ok(())
         } else {
-            Err(ApiError::OperationFailed {
-                message: format!("Cleanuparr does not support *arr kind: {kind}"),
-            })
+            Err(ApiError::Rejected(
+                format!("Cleanuparr does not support *arr kind: {kind}").into(),
+            ))
         }
     }
 }
@@ -118,7 +118,7 @@ impl CleanuparrClient {
 impl CrossAppSync for CleanuparrClient {
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Cleanuparr's
+    /// Returns `ApiError::Rejected` if `kind` is not one Cleanuparr's
     /// `ArrConfigController` accepts. See [`ApiError`] for other failure modes.
     async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
         Self::validate_kind(kind)?;
@@ -131,7 +131,7 @@ impl CrossAppSync for CleanuparrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Cleanuparr's
+    /// Returns `ApiError::Rejected` if `kind` is not one Cleanuparr's
     /// `ArrConfigController` accepts. See [`ApiError`] for other failure modes.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
@@ -232,8 +232,8 @@ mod tests {
         let client = CleanuparrClient::new(&server.uri(), "test-key").expect("should construct");
         let err = client.list_registered("plex").await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -323,8 +323,8 @@ mod tests {
         };
         let err = client.register("plex", &instance).await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 }

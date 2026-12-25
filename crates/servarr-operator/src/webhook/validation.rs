@@ -4,7 +4,7 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{ServarrApp, ServarrAppSpec};
 use tracing::{debug, warn};
 
-pub(crate) use storage::check_size;
+pub(crate) use storage::check_nfs_spec;
 
 use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
@@ -44,9 +44,11 @@ pub(super) fn validate_media_stack(
         serde_json::from_value(spec.clone()).map_err(|e| format!("invalid spec: {e}"))?;
 
     let mut errors = Vec::new();
-    if let Some(nfs) = stack.nfs.as_ref().filter(|nfs| nfs.deploy_in_cluster()) {
-        check_size("nfs.storageSize", &nfs.storage_size, &mut errors);
+    if let Some(ref nfs) = stack.nfs {
+        check_nfs_spec(nfs, &mut errors);
     }
+    // A bad `spec.nfs` path shows in each app that mounts it, so report the stack field only.
+    let bad_stack_nfs = !errors.is_empty();
     let name = object["metadata"]["name"].as_str().unwrap_or_default();
     let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
     // The reconciler expands the enabled apps only.
@@ -58,7 +60,9 @@ pub(super) fn validate_media_stack(
             let mut found = Vec::new();
             validate_resource_bounds(&child, &mut found);
             validate_volume_sizes(child.persistence.as_ref(), &mut found);
-            validate_nfs_paths(child.persistence.as_ref(), &mut found);
+            if !bad_stack_nfs {
+                validate_nfs_paths(child.persistence.as_ref(), &mut found);
+            }
             validate_persistence_collisions(&child, &mut found);
             validate_removed_default_volumes(&child, &mut found);
             errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));

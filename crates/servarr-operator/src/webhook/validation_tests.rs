@@ -304,3 +304,31 @@ fn a_media_stack_checks_child_paths_and_only_a_used_storage_size() {
     assert!(message.contains("'scratch': size (0)"), "{message}");
     assert!(!message.contains("nfs.storageSize"), "{message}");
 }
+
+#[test]
+fn a_media_stack_names_a_relative_media_path_once() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "externalServer": "nas", "externalPath": "/volume1", "moviesPath": "movies" },
+            "apps": [{ "app": "Radarr" }, { "app": "Transmission" }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a relative path");
+
+    assert_eq!(
+        message,
+        "spec.nfs.moviesPath 'movies': the path must be absolute"
+    );
+}
+
+#[test]
+fn a_media_stack_with_no_nfs_server_ignores_its_media_paths() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "nfs": { "enabled": false, "moviesPath": "movies" }, "apps": [] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}

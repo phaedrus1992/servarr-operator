@@ -66,3 +66,29 @@ async fn maintainerr_names_a_second_plex() {
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_subgen_sync_names_the_other_jellyfin() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    let apps = json!([
+        app_json("a-4k", json!({ "app": "Jellyfin", "instance": "4k" })),
+        app_json("main", json!({ "app": "Jellyfin" })),
+    ]);
+    mount_servarrapps_list(&mock_server, apps).await;
+
+    let message = sync_subgen_jellyfin(&client, &subgen, "test", None)
+        .await
+        .expect_err("the primary has no key")
+        .to_string();
+
+    assert!(
+        message.contains("Jellyfin main has no apiKeySecret"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Skipped: jellyfin a-4k (Subgen holds one)"),
+        "{message}"
+    );
+}

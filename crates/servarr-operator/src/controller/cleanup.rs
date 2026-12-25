@@ -1,5 +1,5 @@
 use kube::api::Api;
-use kube::runtime::events::{EventType, Recorder};
+use kube::runtime::events::Recorder;
 use kube::{Client, ResourceExt};
 use servarr_api::TenantSafeMessage;
 use servarr_api::k8s::kube_err_summary;
@@ -7,6 +7,8 @@ use servarr_crds::{AppType, ServarrApp};
 use tracing::{info, warn};
 
 use super::cleanup_classify::{CleanupFailure, CleanupMapErr, CleanupSeverity, cleanup_err_new};
+use super::cleanup_events::{publish_cleanup_failed, publish_cleanup_normal};
+use super::discovery::primary_first;
 
 /// Remove this app's registration from Prowlarr when the CR is deleted.
 ///
@@ -61,9 +63,13 @@ pub(super) async fn cleanup_prowlarr_registration_body(
         .list(&ListParams::default())
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
-    let prowlarr = apps.iter().find(|a| {
-        a.spec.app == AppType::Prowlarr && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
-    });
+    let prowlarr = apps
+        .iter()
+        .filter(|a| {
+            a.spec.app == AppType::Prowlarr
+                && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
+        })
+        .min_by_key(|a| primary_first(a));
 
     let Some(prowlarr) = prowlarr else {
         return Ok(()); // No Prowlarr with sync, nothing to clean up
@@ -327,52 +333,6 @@ async fn finish_cleanup(
     }
 }
 
-/// Publish the Normal event for a successful finalizer cleanup (shared by the Prowlarr and
-/// Seerr cleanup bodies).
-async fn publish_cleanup_normal(
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    reason: &'static str,
-    note: TenantSafeMessage,
-) {
-    super::publish_event(
-        recorder,
-        obj_ref,
-        super::TenantEvent {
-            type_: EventType::Normal,
-            reason,
-            note,
-            action: "Finalize",
-        },
-    )
-    .await;
-}
-
-/// Publish the Warning event (reason `CleanupFailed`) for a failed finalizer cleanup, shared
-/// by the Prowlarr and Seerr cleanup wrappers. The note carries the tenant-safe message
-/// from the propagated cleanup error. Deliberately doesn't vary by `RetryOutlook` -- see the
-/// comment at the `finish_cleanup` call site for why that distinction stays operator-log-only.
-async fn publish_cleanup_failed(
-    recorder: &Recorder,
-    obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
-    msg: &TenantSafeMessage,
-) {
-    // A failure to publish means the tenant never learns cleanup failed. publish_event warns
-    // and counts the failure metric, so the loss is visible in the operator log and in
-    // metrics rather than swallowed. (#708)
-    super::publish_event(
-        recorder,
-        obj_ref,
-        super::TenantEvent {
-            type_: EventType::Warning,
-            reason: "CleanupFailed",
-            note: msg.clone(),
-            action: "Finalize",
-        },
-    )
-    .await;
-}
-
 /// Remove one registered server (Sonarr or Radarr) matching `app_hostname:port` from Seerr.
 /// Returns `true` when a server was removed so the caller publishes the Normal event.
 pub(super) async fn seerr_remove_server<K>(
@@ -453,9 +413,12 @@ pub(super) async fn cleanup_seerr_registration_body(
         .list(&ListParams::default())
         .await
         .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
-    let seerr = apps.iter().find(|a| {
-        a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
-    });
+    let seerr = apps
+        .iter()
+        .filter(|a| {
+            a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
+        })
+        .min_by_key(|a| primary_first(a));
 
     let Some(seerr) = seerr else {
         return Ok(());

@@ -120,6 +120,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Refuse a `mountPath` with an empty segment, such as `/config//x`, and a relative media path in `spec.nfs` of a `MediaStack` (#1131, #1132).
+- Keep the phase and the app statuses of a `MediaStack` that the operator refuses, and say that the stack is not reconciled (#1132).
+- Keep the skipped apps and the earlier failures in a failed Maintainerr or Subgen sync. A deleted app is now removed from the primary Prowlarr or Seerr (#1130).
+- Say why a Cleanuparr, Maintainerr or Prowlarr call failed. The status said "operation rejected by API" (#1133).
+- Skip the download-loop check of an app with no `metadata.uid`, and say so. Such apps shared one state (#1032).
 - Say why a Houndarr call failed, in the log and the status condition. It said "operation rejected by API" for a refused login, a rate limit or a failed search-mode change (#1025, #1056).
 - Say why a redirect was refused: another server, a status other than 307 or 308, or too many redirects (#1033).
 - Mark a Houndarr registration as refused when no connection was made, so a same-name instance that a user creates later is not adopted (#1055).

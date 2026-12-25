@@ -40,13 +40,20 @@ pub(super) async fn sync_subgen_jellyfin(
         }
     };
 
+    let skipped: Vec<String> = others
+        .iter()
+        .map(|app| format!("jellyfin {app} (Subgen holds one)"))
+        .collect();
+    let name_skipped =
+        |message: String| TenantSafeMessage::new(with_skipped_suffix(message, &skipped));
+
     // Verify Jellyfin's API key secret is accessible (fail fast before patching Deployment).
     let jf_secret_name = match jellyfin.spec.api_key_secret.as_deref() {
         Some(s) => s.to_string(),
         None => {
             warn!(subgen = %subgen_name,
                 "subgen-sync: Jellyfin CR has no apiKeySecret, skipping");
-            return Err(TenantSafeMessage::new(format!(
+            return Err(name_skipped(format!(
                 "Jellyfin {} has no apiKeySecret. The primary is the app with no \
                      spec.instance, or else the first by name",
                 jellyfin.name_any()
@@ -57,7 +64,7 @@ pub(super) async fn sync_subgen_jellyfin(
     servarr_api::read_secret_key(client, target_ns, &jf_secret_name, "api-key")
         .await
         .map_err(|e| {
-            TenantSafeMessage::new(format!(
+            name_skipped(format!(
                 "Jellyfin API key secret {jf_secret_name} unreadable: {}",
                 e.public_summary()
             ))
@@ -112,15 +119,12 @@ pub(super) async fn sync_subgen_jellyfin(
         .patch(&subgen_name, &pp, &Patch::Apply(patch))
         .await
         .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to patch Subgen Deployment: {}",
+            name_skipped(format!(
+                "failed to patch Subgen Deployment for Jellyfin {jf_app_name}: {}",
                 kube_err_public_summary(&e)
             ))
         })?;
 
     info!(subgen = %subgen_name, jellyfin = %jf_app_name, "subgen-sync: injected Jellyfin env vars");
-    Ok(others
-        .iter()
-        .map(|app| format!("jellyfin {app} (Subgen holds one)"))
-        .collect())
+    Ok(skipped)
 }

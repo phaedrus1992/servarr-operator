@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc ddfb6edbe20f41b2cb511855cc7c3fb8c69839c71ca09b895d0d5e0e370d0f61 # shrinks to (volumes, nfs_mounts) = ([], [NfsMount { name: "entry-0", server: "nas.local", path: "/export", mount_path: "/a/x/..", read_only: false }])
+cc eb5edc577ed557df20f330ab9d37ed10285775fd17a7b0fdc2e5da8625aad587 # shrinks to (volumes, nfs_mounts) = ([], [NfsMount { name: "entry-0", server: "nas.local", path: "/export", mount_path: "/a//", read_only: false }])

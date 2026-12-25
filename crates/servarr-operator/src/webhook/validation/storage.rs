@@ -1,4 +1,6 @@
-use servarr_crds::{AppDefaults, AppType, PersistenceSpec, ServarrAppSpec, check_directory};
+use servarr_crds::{
+    AppDefaults, AppType, NfsServerSpec, PersistenceSpec, ServarrAppSpec, check_directory,
+};
 
 use super::quantity::{Amount, parse_quantity};
 
@@ -106,7 +108,7 @@ pub(super) fn validate_volume_sizes(
 
 /// A claim size is a quantity above zero. An omitted size gets a serde default, so an empty
 /// string is a value that the user wrote.
-pub(crate) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
+pub(super) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     let reason = match parse_quantity(size) {
         Err(reason) => reason,
         Ok(amount) if amount == Amount::default() => "is not above zero",
@@ -115,6 +117,34 @@ pub(crate) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     errors.push(format!(
         "{label} ({size}) {reason}; use a value such as \"10Gi\""
     ));
+}
+
+/// The `spec.nfs` fields that a stack uses: each media path and the external root are
+/// absolute, and the claim of an in-cluster server has a size.
+pub(crate) fn check_nfs_spec(nfs: &NfsServerSpec, errors: &mut Vec<String>) {
+    if nfs.deploy_in_cluster() {
+        check_size("spec.nfs.storageSize", &nfs.storage_size, errors);
+    } else if nfs.external_server.is_none() {
+        return;
+    }
+    let external = nfs.external_server.is_some();
+    for (field, path) in [
+        ("moviesPath", &nfs.movies_path),
+        ("tvPath", &nfs.tv_path),
+        ("musicPath", &nfs.music_path),
+        ("movies4kPath", &nfs.movies_4k_path),
+        ("tv4kPath", &nfs.tv_4k_path),
+    ]
+    .into_iter()
+    .chain(external.then_some(("externalPath", &nfs.external_path)))
+    {
+        if path != "/"
+            && !path.is_empty()
+            && let Err(reason) = check_directory(path)
+        {
+            errors.push(format!("spec.nfs.{field} '{path}': {reason}"));
+        }
+    }
 }
 
 #[cfg(test)]
