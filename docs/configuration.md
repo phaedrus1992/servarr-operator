@@ -1082,6 +1082,13 @@ The reasons of `BootstrapReady` when it is `False`:
 | `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
 | `ApiKeySecretConflict` | Another writer changed the Secret. The operator tries again. |
 | `CleanuparrUnreachable` | Cleanuparr gives no answer. |
+| `CleanuparrUnexpectedResponse` | Cleanuparr gives an answer that the operator cannot use. |
+| `ServiceUnavailable` | The operator cannot build the Cleanuparr Service URL. |
+| `ApiKeySecretUnreadable` | The operator cannot read the Secret of `apiKeySecret`. |
+| `BootstrapStatusWriteFailed` | The operator cannot record the bootstrap step in the status. |
+| `BootstrapCreateRejected` | Cleanuparr refused to make the account. Check the `adminCredentials` values. |
+| `BootstrapKeyUnavailable` | The operator logged in but cannot read the API key. |
+| `BootstrapVerifyFailed` | Cleanuparr rejects the key that it just returned. |
 
 ---
 
@@ -1522,6 +1529,7 @@ The reasons of `BootstrapReady` when it is `False`:
 
 | Reason | Meaning |
 |---|---|
+| `AdminCredentialsMissing` | `adminCredentials.secretName` is not set. |
 | `AdminCredentialsSecretMissing` | The Secret does not exist. |
 | `AdminCredentialsSecretUnreadable` | The Kubernetes API did not let the operator read the Secret. |
 | `AdminCredentialsIncomplete` | The Secret has no `username` or `password` key. |
