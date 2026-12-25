@@ -6,6 +6,7 @@ version: 1.4.1
 appVersion: "1.4.1"
 dependencies:
   - name: node-feature-discovery
+    alias: nfd
     version: "0.18.3"
     repository: "oci://registry.k8s.io/nfd/charts"
     condition: nfd.enabled

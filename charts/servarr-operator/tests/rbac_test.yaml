@@ -1,0 +1,52 @@
+suite: namespace scope
+templates:
+  - templates/role.yaml
+  - templates/rolebinding.yaml
+  - templates/clusterrole.yaml
+  - templates/clusterrolebinding.yaml
+  - templates/deployment.yaml
+tests:
+  - it: grants access to the release namespace only, by default
+    asserts:
+      - isKind:
+          of: Role
+        template: templates/role.yaml
+      - isKind:
+          of: RoleBinding
+        template: templates/rolebinding.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/clusterrole.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/clusterrolebinding.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WATCH_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+        template: templates/deployment.yaml
+  - it: grants cluster access when it watches all namespaces
+    set:
+      watchAllNamespaces: true
+    asserts:
+      - isKind:
+          of: ClusterRole
+        template: templates/clusterrole.yaml
+      - isKind:
+          of: ClusterRoleBinding
+        template: templates/clusterrolebinding.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/role.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/rolebinding.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WATCH_ALL_NAMESPACES
+            value: "true"
+        template: templates/deployment.yaml

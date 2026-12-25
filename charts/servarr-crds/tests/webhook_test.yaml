@@ -1,0 +1,21 @@
+suite: validating webhook
+templates:
+  - templates/validating-webhook-configuration.yaml
+tests:
+  - it: refuses an enabled webhook without the operator namespace
+    asserts:
+      - failedTemplate:
+          errorPattern: requires operatorNamespace
+  - it: points the webhook at the operator namespace
+    set:
+      operatorNamespace: media
+    asserts:
+      - equal:
+          path: webhooks[0].clientConfig.service.namespace
+          value: media
+  - it: renders nothing for a disabled webhook
+    set:
+      webhook.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -1,0 +1,51 @@
+suite: webhook
+templates:
+  - templates/webhook-certificate.yaml
+  - templates/webhook-service.yaml
+  - templates/deployment.yaml
+tests:
+  - it: serves the configured port in the pod and the Service
+    set:
+      webhook.port: 9999
+    asserts:
+      - equal:
+          path: spec.ports[0].targetPort
+          value: 9999
+        template: templates/webhook-service.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WEBHOOK_PORT
+            value: "9999"
+        template: templates/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: webhook
+            containerPort: 9999
+            protocol: TCP
+        template: templates/deployment.yaml
+  - it: renders nothing for a disabled webhook
+    set:
+      webhook.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/webhook-certificate.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/webhook-service.yaml
+      - notExists:
+          path: spec.template.spec.volumes
+        template: templates/deployment.yaml
+  - it: uses the named certificate issuer
+    set:
+      webhook.certIssuer: ca
+      webhook.certIssuerKind: Issuer
+    asserts:
+      - equal:
+          path: spec.issuerRef
+          value:
+            name: ca
+            kind: Issuer
+        template: templates/webhook-certificate.yaml

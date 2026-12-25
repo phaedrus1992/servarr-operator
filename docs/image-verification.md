@@ -138,3 +138,20 @@ cosign verify \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
 ```
+
+## Helm charts
+
+The release signs both charts with the same identity as the operator image.
+Verify a chart with the chart version that you deploy:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp 'https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/(release|_publish)\.yaml@.*' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  ghcr.io/phaedrus1992/servarr/servarr-operator:<chart-version>
+```
+
+For the CRD chart, use `ghcr.io/phaedrus1992/servarr/servarr-crds:<chart-version>`.
+Charts that were published before operator release 2.0.0 have no signature.
+The CRD chart has its own version numbers, and a release publishes it only when the CRDs change.
+Its first signed version is the first one that release 2.0.0 or later publishes.

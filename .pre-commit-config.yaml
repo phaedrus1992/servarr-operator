@@ -39,6 +39,14 @@ repos:
         files: ^charts/
         stages: [pre-push]
 
+      - id: push-chart-test
+        name: chart push script tests
+        entry: scripts/push-chart_test.sh
+        language: script
+        pass_filenames: false
+        files: ^scripts/push-chart(_test)?\.sh$
+        stages: [pre-push]
+
       - id: renovate-config-validator
         name: renovate config validator
         entry: npx --yes --package renovate -- renovate-config-validator --strict .github/renovate.json5
