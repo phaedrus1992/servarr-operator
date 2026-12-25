@@ -5,8 +5,8 @@ use super::*;
 /// The objects that exist before the Deployment.
 ///
 /// The Deployment mounts the derived rpc-password Secret (#848). A new pod mounts keys of the
-/// authorized-keys Secret and of the sshd ConfigMap with subPath, and a key that does not exist
-/// yet becomes a directory.
+/// authorized-keys Secret, of the sshd ConfigMap and of the script ConfigMaps with subPath, and
+/// a key that does not exist yet becomes a directory (#1065).
 pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     rpc_password::ensure_rpc_password_secret(
         pass.client,
@@ -19,7 +19,8 @@ pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     let keys = servarr_resources::secret::build_authorized_keys(pass.app);
     pass.apply(keys, "authorized-keys Secret").await?;
     let sshd = servarr_resources::file_server::build_config(pass.app);
-    pass.apply(sshd, "sshd settings ConfigMap").await
+    pass.apply(sshd, "sshd settings ConfigMap").await?;
+    apply_config_maps(pass).await
 }
 
 /// The objects that follow the Deployment.
@@ -31,7 +32,6 @@ pub(super) async fn apply(pass: &Pass<'_>) -> Result<Option<Condition>, Error> {
     apply_service(pass).await?;
     let config_storage = apply_volumes(pass).await?;
     apply_network_policy(pass).await?;
-    apply_config_maps(pass).await?;
     apply_secrets(pass).await?;
     apply_routes(pass).await?;
     apply_certificate(pass).await?;

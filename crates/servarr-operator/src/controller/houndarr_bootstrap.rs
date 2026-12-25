@@ -185,7 +185,10 @@ async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(),
             let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
             Err(stop(
                 "BootstrapRateLimited",
-                "Houndarr is rate-limiting login attempts; wait and try again",
+                &format!(
+                    "Houndarr limits the login rate; the operator tries again after {} s",
+                    retry.as_secs()
+                ),
                 retry,
             ))
         }

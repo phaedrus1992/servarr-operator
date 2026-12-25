@@ -135,16 +135,70 @@ async fn sync_apps(pass: &Pass<'_>) -> Syncs {
     }
 }
 
+const RATE_LIMITED: &str = "BootstrapRateLimited";
+
+/// The condition and the wait of an app whose login still waits for a rate limit. The wait that
+/// the reconcile gets is short enough for the other work of the app to run on time.
+fn held_login(pass: &Pass<'_>, app_type: AppType) -> Option<(Condition, Duration)> {
+    if pass.app.spec.app != app_type {
+        return None;
+    }
+    let wait = pass
+        .ctx
+        .login_holds
+        .remaining(pass.app.metadata.uid.as_deref()?)?;
+    let condition = pass
+        .app
+        .status
+        .as_ref()?
+        .conditions
+        .iter()
+        .find(|c| c.condition_type == condition_types::BOOTSTRAP_READY)
+        .filter(|c| c.reason == RATE_LIMITED)?;
+    Some((condition.clone(), wait.min(bootstrap_common::RETRY_LATER)))
+}
+
+/// Start the wait of a rate-limited login.
+fn hold_login(pass: &Pass<'_>, condition: &Option<Condition>, retry: &mut Option<Duration>) {
+    let limited = condition.as_ref().is_some_and(|c| c.reason == RATE_LIMITED);
+    if let (true, Some(wait), Some(uid)) = (limited, *retry, pass.app.metadata.uid.as_deref()) {
+        pass.ctx.login_holds.hold(uid, wait);
+        *retry = Some(wait.min(bootstrap_common::RETRY_LATER));
+    }
+}
+
 /// The account bootstraps, and the writes that need their accounts (#785, #786).
 ///
 /// The Cleanuparr settings follow the sync, which registers the *arr apps (#792).
 async fn bootstrap_apps(pass: &Pass<'_>) -> Bootstrapped {
     let (client, app, ns, url) = (pass.client, pass.app, &pass.ns, pass.base_url_override());
-    let cleanuparr = cleanuparr_bootstrap::run(client, app, url).await;
+    let cleanuparr = match held_login(pass, AppType::Cleanuparr) {
+        Some((condition, wait)) => cleanuparr_bootstrap::Outcome {
+            condition: Some(condition),
+            ready: false,
+            retry: Some(wait),
+        },
+        None => {
+            let mut outcome = cleanuparr_bootstrap::run(client, app, url).await;
+            hold_login(pass, &outcome.condition, &mut outcome.retry);
+            outcome
+        }
+    };
     let cleanuparr_sync =
         sync_steps::maybe_sync_cleanuparr(client, app, ns, &cleanuparr, url).await;
     let cleanuparr_config = cleanuparr_settings::check(client, app, &cleanuparr, url).await;
-    let houndarr = houndarr_bootstrap::run(client, app, url).await;
+    let houndarr = match held_login(pass, AppType::Houndarr) {
+        Some((condition, wait)) => houndarr_bootstrap::Outcome {
+            condition: Some(condition),
+            ready: false,
+            retry: Some(wait),
+        },
+        None => {
+            let mut outcome = houndarr_bootstrap::run(client, app, url).await;
+            hold_login(pass, &outcome.condition, &mut outcome.retry);
+            outcome
+        }
+    };
     let houndarr_sync = sync_steps::maybe_sync_houndarr(client, app, ns, &houndarr, url).await;
     Bootstrapped {
         cleanuparr,

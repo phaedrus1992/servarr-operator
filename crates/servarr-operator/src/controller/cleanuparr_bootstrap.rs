@@ -344,11 +344,17 @@ async fn login_for_key(boot: &CleanuparrBootstrap, account: &Account) -> Result<
             "Cleanuparr accepts OIDC login only; set a working key in the apiKeySecret Secret",
             RETRY_LATER,
         )),
-        LoginOutcome::RateLimited { retry_after } => Err(Stop {
-            reason: "BootstrapRateLimited",
-            message: TenantSafeMessage::new("Cleanuparr limits the login rate; the operator waits"),
-            retry: retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON),
-        }),
+        LoginOutcome::RateLimited { retry_after } => {
+            let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
+            Err(stop(
+                "BootstrapRateLimited",
+                &format!(
+                    "Cleanuparr limits the login rate; the operator tries again after {} s",
+                    retry.as_secs()
+                ),
+                retry,
+            ))
+        }
     }
 }
 

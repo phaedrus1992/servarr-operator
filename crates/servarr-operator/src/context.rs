@@ -41,6 +41,8 @@ pub struct Context {
     /// during shutdown so a runtime exit does not drop a task before it is ever
     /// polled (#752).
     pub(crate) event_publish_tasks: tokio_util::task::TaskTracker,
+    /// The logins that wait for a rate limit (#1045).
+    pub(crate) login_holds: crate::login_hold::LoginHolds,
     /// Operator-wide default StorageClass for protected config claims (#820).
     ///
     /// `None` means no configured default. A protected config volume then needs an explicit
@@ -125,6 +127,7 @@ impl Context {
             watch_namespace,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            login_holds: Default::default(),
             default_config_storage_class,
             operator_namespace,
         })
@@ -148,6 +151,7 @@ impl Context {
             watch_namespace: Some("test".into()),
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            login_holds: Default::default(),
             default_config_storage_class: None,
             operator_namespace: None,
         }
@@ -402,6 +406,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            login_holds: Default::default(),
             default_config_storage_class: None,
             operator_namespace: None,
         }
