@@ -773,6 +773,34 @@ async fn adopt_existing_reports_a_name_that_matches_two_instances() {
     assert!(error.contains("more than one instance"), "{error}");
 }
 
+/// Instance 42, named `name`, reports old search modes once and the desired ones after that.
+/// Its edit form and its update are mounted.
+async fn mount_mode_change(server: &MockServer, name: &str, others: &[Value]) {
+    let status = |on: bool| {
+        let mut instances = vec![json!({
+            "id": 42, "name": name, "type": "sonarr",
+            "missing_enabled": on, "cutoff_enabled": false, "upgrade_enabled": on,
+        })];
+        instances.extend_from_slice(others);
+        ResponseTemplate::new(200).set_body_json(json!({ "instances": instances }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(status(false))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(status(true))
+        .mount(server)
+        .await;
+    let url = "http://sonarr-1.media.svc:8989";
+    let html = form_html(name, "sonarr", url, 42, false, false, false);
+    mount_edit_form(server, 42, html).await;
+    mount_update_ok(server, 42).await;
+}
+
 /// A mapping of `uid-sonarr-1` to 42, where instance 42 now has `name`.
 async fn mapped_to_42_named(server: &MockServer, name: &str) {
     mount_configmap_list(
@@ -791,20 +819,24 @@ async fn mapped_to_42_named(server: &MockServer, name: &str) {
 #[tokio::test]
 async fn adopt_existing_keeps_the_id_of_a_renamed_instance() {
     let server = MockServer::start().await;
-    mapped_to_42_named(&server, "renamed").await;
-    let url = "http://sonarr-1.media.svc:8989";
-    let html = form_html("renamed", "sonarr", url, 42, false, false, false);
-    mount_edit_form(&server, 42, html).await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    mount_mode_change(&server, "renamed", &[]).await;
+    mount_configmap_patch_ok(&server).await;
     mount_register_ok(&server).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    let app = app(false, Some(defaults(true, false, true)));
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
 
-    assert!(posted_paths(&server).await.is_empty());
+    assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
 }
 
 #[tokio::test]
@@ -836,22 +868,18 @@ async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
         configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
     )
     .await;
-    let twin = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
-    let other = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
-    mount_status(&server, json!([twin, other])).await;
+    let twin = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_mode_change(&server, "sonarr-1", &[twin]).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    let app = app(false, Some(defaults(true, false, true)));
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
 
-    let posted = posted_paths(&server).await;
-    assert!(
-        !posted.iter().any(|p| p == "/settings/instances"),
-        "{posted:?}"
-    );
+    assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
     let requests = server.received_requests().await.expect("requests");
     assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
 }

@@ -18,6 +18,31 @@ pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    fn retry() -> impl Strategy<Value = Option<Duration>> {
+        proptest::option::of(any::<u64>().prop_map(Duration::from_secs))
+    }
+
+    proptest! {
+        #[test]
+        fn requeue_after_is_the_default_or_a_capped_retry(
+            default in any::<u64>().prop_map(Duration::from_secs),
+            first in retry(),
+            second in retry(),
+        ) {
+            let wait = requeue_after(default, [first, second]);
+            let shortest = [first, second].into_iter().flatten().min();
+
+            match shortest {
+                None => prop_assert_eq!(wait, default),
+                Some(retry) => {
+                    prop_assert!(wait <= retry && wait <= MAX_BOOTSTRAP_WAIT);
+                    prop_assert!(wait == retry || wait == MAX_BOOTSTRAP_WAIT);
+                }
+            }
+        }
+    }
 
     #[test]
     fn requeue_after_takes_the_shortest_retry_up_to_the_cap() {

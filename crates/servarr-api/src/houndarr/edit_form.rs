@@ -422,6 +422,22 @@ mod tests {
     }
 
     #[test]
+    fn the_update_body_sends_an_empty_option_as_an_empty_value() {
+        let html = form_html(true, true, true).replace(
+            r#"<option value="release">Release</option>"#,
+            "<option selected></option>",
+        );
+        let body = parse_edit_form(&html, 7)
+            .expect("form")
+            .update_body(SearchModeFlags::default());
+
+        assert!(
+            body.contains(&("search_order".to_string(), String::new())),
+            "{body:?}"
+        );
+    }
+
+    #[test]
     fn the_update_body_can_turn_every_mode_off() {
         let form = parse_edit_form(&form_html(true, true, true), 7).expect("form");
         let body = form.update_body(SearchModeFlags::default());
