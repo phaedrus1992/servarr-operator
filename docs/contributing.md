@@ -31,6 +31,12 @@ scripts/hawk.sh install --force
 `RUSTC_BOOTSTRAP=1` only scopes to that one install command — it does not affect `cargo build`,
 `cargo test`, or any other command in your shell. The hook and CI block both hawk lints.
 
+The Python scripts have tests in `scripts/tests`. Run them with coverage:
+
+```bash
+uv run --frozen pytest --cov
+```
+
 ## CI Jobs
 
 `.github/workflows/ci.yaml` runs on every push and every pull request.
