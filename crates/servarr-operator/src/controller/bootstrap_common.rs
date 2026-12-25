@@ -75,7 +75,7 @@ pub(super) fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop
     }
 }
 
-/// The stop for a `server` that gives no answer.
+/// The stop for a `server` that gives no answer or a server error.
 pub(super) fn unreachable_stop(reason: &'static str, server: &str, error: &ApiError) -> Stop {
     stop(
         reason,
@@ -122,7 +122,9 @@ fn secret_stop(error: &SecretError) -> Stop {
             "the admin credentials Secret is not found",
             RETRY_LATER,
         ),
-        _ => (
+        SecretError::NoData { .. }
+        | SecretError::KeyNotFound { .. }
+        | SecretError::InvalidUtf8 { .. } => (
             "AdminCredentialsIncomplete",
             "the admin credentials Secret is not usable",
             RETRY_LATER,

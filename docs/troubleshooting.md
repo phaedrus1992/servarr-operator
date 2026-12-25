@@ -844,6 +844,8 @@ The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-
 2. `BootstrapRecoveryRequired`: open the Cleanuparr UI and finish the setup. The operator does not claim an account that it did not make.
 3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
 4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
+5. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: make the Secret of `adminCredentials`, with non-empty `username` and `password` keys.
+6. `AdminCredentialsSecretUnreadable`: check the RBAC of the operator for Secrets in the namespace. The operator tries again by itself.
 
 ### Note
 

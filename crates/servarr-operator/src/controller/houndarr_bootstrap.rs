@@ -120,19 +120,15 @@ pub(super) async fn run(
 }
 
 async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), Stop> {
-    let account = match app.spec.houndarr_admin_secret() {
-        Some(secret) => {
-            let ns = servarr_resources::common::app_namespace(app);
-            read_account(client, &ns, secret).await?
-        }
-        None => {
-            return Err(stop(
-                "AdminCredentialsMissing",
-                "spec.adminCredentials.secretName is required when houndarrSync is enabled",
-                RETRY_LATER,
-            ));
-        }
+    let Some(secret) = app.spec.houndarr_admin_secret() else {
+        return Err(stop(
+            "AdminCredentialsMissing",
+            "spec.adminCredentials.secretName is required when houndarrSync is enabled",
+            RETRY_LATER,
+        ));
     };
+    let ns = servarr_resources::common::app_namespace(app);
+    let account = read_account(client, &ns, secret).await?;
     let boot = HoundarrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
 
     // Check whether setup is needed

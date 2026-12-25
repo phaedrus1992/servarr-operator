@@ -78,12 +78,13 @@ pub(super) async fn run(
     app: &ServarrApp,
     base_url_override: Option<&str>,
 ) -> Outcome {
-    if app.spec.app != AppType::Cleanuparr || app.spec.admin_credentials.is_none() {
+    let admin = app.spec.admin_credentials.as_ref();
+    let Some(admin) = admin.filter(|_| app.spec.app == AppType::Cleanuparr) else {
         return Outcome::not_requested();
-    }
+    };
     let now = chrono_now();
     let result = match service_url(app, base_url_override) {
-        Ok(url) => drive(client, app, &url).await,
+        Ok(url) => drive(client, app, &admin.secret_name, &url).await,
         Err(message) => Err(Stop {
             reason: "ServiceUnavailable",
             message,
@@ -129,7 +130,12 @@ pub(super) async fn run(
     }
 }
 
-async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), Stop> {
+async fn drive(
+    client: &Client,
+    app: &ServarrApp,
+    admin_secret: &str,
+    base_url: &str,
+) -> Result<(), Stop> {
     let key_secret = app.spec.api_key_secret.as_deref().ok_or_else(|| {
         stop(
             "ApiKeySecretMissing",
@@ -151,16 +157,8 @@ async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), 
             RETRY_LATER,
         ));
     }
-    let account = read_account(
-        client,
-        &servarr_resources::common::app_namespace(app),
-        app.spec
-            .admin_credentials
-            .as_ref()
-            .map(|ac| ac.secret_name.as_str())
-            .unwrap_or_default(),
-    )
-    .await?;
+    let ns = servarr_resources::common::app_namespace(app);
+    let account = read_account(client, &ns, admin_secret).await?;
     let boot = CleanuparrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
     let key = obtain_key(client, app, &boot, &account).await?;
     store_key(client, app, key_secret, &stored, &key).await?;

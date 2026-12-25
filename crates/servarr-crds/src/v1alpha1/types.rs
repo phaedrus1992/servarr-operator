@@ -709,7 +709,9 @@ pub struct HoundarrSyncSpec {
     /// Take over Houndarr instances that exist by name but that the operator did not
     /// create (#924). When false, such instances stay unmanaged and the operator
     /// reports `ExistingRegistrationUnmanaged`. Adoption also needs an exact
-    /// name/type/URL match and a unique upstream instance ID.
+    /// name/type/URL match and a unique upstream instance ID. An instance of a
+    /// registration that the operator started and did not record is adopted also
+    /// when false, unless Houndarr refused that registration.
     #[serde(default)]
     pub adopt_existing_registrations: bool,
 }
