@@ -7,10 +7,10 @@ use super::types::default_true;
 use super::{CleanuparrArrStrikes, CleanuparrDownloadCleaner, CleanuparrQueueCleaner};
 
 /// The strict Cleanuparr blocklist. It is the default of `blocklistUrl`.
-pub const CLEANUPARR_BLOCKLIST_STRICT: &str =
+pub(crate) const CLEANUPARR_BLOCKLIST_STRICT: &str =
     "https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist";
 /// The permissive Cleanuparr blocklist.
-pub const CLEANUPARR_BLOCKLIST_PERMISSIVE: &str =
+pub(crate) const CLEANUPARR_BLOCKLIST_PERMISSIVE: &str =
     "https://raw.githubusercontent.com/Cleanuparr/Cleanuparr/refs/heads/main/blacklist_permissive";
 
 /// Cleanuparr rejects an hour count above the largest 32-bit signed integer.

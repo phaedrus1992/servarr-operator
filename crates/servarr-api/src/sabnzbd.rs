@@ -16,12 +16,12 @@ pub struct SabnzbdClient {
 // --- Response types ---
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct VersionResponse {
+pub(crate) struct VersionResponse {
     pub(crate) version: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct QueueResponse {
+pub(crate) struct QueueResponse {
     pub(crate) queue: QueueStatus,
 }
 
