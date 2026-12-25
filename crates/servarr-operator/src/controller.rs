@@ -292,7 +292,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     info!(name = %pass.name, ns = %pass.ns, %app_type, "reconciling");
     let start_time = std::time::Instant::now();
 
-    if let Some(action) = finalizers::reconcile(&pass).await? {
+    let finalized = finalizers::reconcile(&pass).await?;
+    if let Some(action) = finalized.done {
         return Ok(action);
     }
     let restore = restore_requested(&pass).await;
@@ -301,10 +302,13 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         .map_err(Error::AppDefaults)?;
     advisories::publish(&pass).await;
     if let Some(action) = workload::apply(&pass, &deployment).await? {
-        return Ok(action);
+        return finalized.list_failure.map_or(Ok(action), Err);
     }
     let config_storage = children::apply(&pass).await?;
     let pending = report::update(&pass, restore, config_storage).await?;
+    if let Some(error) = finalized.list_failure {
+        return Err(error);
+    }
 
     info!(name = %pass.name, "reconciliation complete");
     record_success(&pass, start_time.elapsed().as_secs_f64()).await;
@@ -495,6 +499,8 @@ mod api_key_need_tests;
 
 #[cfg(test)]
 mod tests {
+    mod plex_token;
+
     use super::cleanup::{
         SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
         seerr_remove_server,
@@ -2940,6 +2946,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             result,
             "should return true when Prowlarr with sync.enabled exists"
@@ -2976,6 +2983,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when no Prowlarr exists");
     }
 
@@ -3014,6 +3022,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             !result,
             "should return false when Prowlarr sync is disabled"
@@ -3043,7 +3052,7 @@ mod tests {
             .await;
 
         let result = prowlarr_sync_exists(&client, "test").await;
-        assert!(!result, "should return false on API error");
+        assert!(result.is_err(), "a failed list is an error");
     }
 
     // ---- Error display format ----
@@ -5446,45 +5455,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_maintainerr_no_plex_token_secret_skips_plex() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-        let m_server = MockServer::start().await;
-
-        let maintainerr = maintainerr_app_with_plex_sync(None);
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
-        mount_servarrapps_list(&mock_server, json!([plex_app_json("my-plex")])).await;
-        mount_maintainerr_list_mocks(&m_server).await;
-
-        // No plex-token-secret mock mounted, and no Plex endpoints mounted on
-        // m_server: reading the secret and calling Plex endpoints must never be
-        // attempted when plex_token_secret is None.
-        let result =
-            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-        assert!(result.is_ok(), "expected Ok, got {result:?}");
-    }
-
-    #[tokio::test]
-    async fn sync_maintainerr_missing_plex_token_key_skips_plex_without_failure() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-        let m_server = MockServer::start().await;
-
-        let maintainerr = maintainerr_app_with_plex_sync(Some("plex-token-secret"));
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
-        // Secret exists but lacks the plex-token key.
-        mount_secret_mock(&mock_server, "test", "plex-token-secret", json!({})).await;
-        mount_servarrapps_list(&mock_server, json!([plex_app_json("my-plex")])).await;
-        mount_maintainerr_list_mocks(&m_server).await;
-
-        // A missing key is logged and treated as "Plex not configured", not a
-        // sync failure — matches the read_secret_key contract used everywhere else.
-        let result =
-            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-        assert!(result.is_ok(), "expected Ok, got {result:?}");
-    }
-
-    #[tokio::test]
     async fn sync_maintainerr_names_an_app_whose_key_cannot_be_read() {
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -5515,39 +5485,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_maintainerr_plex_token_secret_api_error_counts_as_failure() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-        let m_server = MockServer::start().await;
-
-        let maintainerr = maintainerr_app_with_plex_sync(Some("plex-token-secret"));
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
-        // Secret read fails with a non-404 K8s API error (e.g. RBAC denial).
-        Mock::given(method("GET"))
-            .and(path("/api/v1/namespaces/test/secrets/plex-token-secret"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-                "apiVersion": "v1",
-                "kind": "Status",
-                "metadata": {},
-                "status": "Failure",
-                "message": "secrets \"plex-token-secret\" is forbidden",
-                "reason": "Forbidden",
-                "code": 403
-            })))
-            .mount(&mock_server)
-            .await;
-        mount_servarrapps_list(&mock_server, json!([plex_app_json("my-plex")])).await;
-        mount_maintainerr_list_mocks(&m_server).await;
-
-        // A non-404 Kubernetes API error (permission denied, transient failure) is an
-        // infrastructure problem, not an intentional skip — it must count as a sync
-        // failure so the controller retries with backoff (#253).
-        let result =
-            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-        assert!(result.is_err(), "expected Err, got {result:?}");
-    }
-
-    #[tokio::test]
     async fn sync_maintainerr_no_plex_servarrapp_skips_plex() {
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -5570,38 +5507,6 @@ mod tests {
         let result =
             sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
         assert!(result.is_ok(), "expected Ok, got {result:?}");
-    }
-
-    #[tokio::test]
-    async fn sync_maintainerr_set_plex_token_failure_counts_as_sync_failure() {
-        let mock_server = MockServer::start().await;
-        let client = build_mock_client(&mock_server.uri()).await;
-        let m_server = MockServer::start().await;
-
-        let maintainerr = maintainerr_app_with_plex_sync(Some("plex-token-secret"));
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
-        mount_secret_mock(
-            &mock_server,
-            "test",
-            "plex-token-secret",
-            json!({ "plex-token": "bXktcGxleC10b2tlbg==" }),
-        )
-        .await;
-        mount_servarrapps_list(&mock_server, json!([plex_app_json("my-plex")])).await;
-        mount_maintainerr_list_mocks(&m_server).await;
-
-        Mock::given(method("POST"))
-            .and(path("/api/settings/plex/token"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&m_server)
-            .await;
-
-        let result =
-            sync_maintainerr_servers(&client, &maintainerr, "test", Some(&m_server.uri())).await;
-        assert!(
-            result.is_err(),
-            "a failed Plex token call must surface as a sync failure"
-        );
     }
 
     // ---- sync_subgen_jellyfin tests ----
@@ -7359,6 +7264,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(
             result,
             "should return true when Seerr with sync.enabled exists"
@@ -7397,6 +7303,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when no Seerr exists");
     }
 
@@ -7435,6 +7342,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
+        let result = result.expect("list");
         assert!(!result, "should return false when Seerr sync is disabled");
     }
 
@@ -7463,7 +7371,7 @@ mod tests {
             .await;
 
         let result = seerr_sync_exists(&client, "test").await;
-        assert!(!result, "should return false on API error");
+        assert!(result.is_err(), "a failed list is an error");
     }
 
     // ---- maybe_restore_backup ----

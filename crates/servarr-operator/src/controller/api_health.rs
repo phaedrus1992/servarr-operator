@@ -79,7 +79,9 @@ pub(super) async fn check_api_health(
         Ok(url) => url,
         Err(e) => {
             warn!(error = %e, "check_api_health: failed to load app defaults");
-            return (Some(unknown("DefaultsLoadError", e, &now)), None);
+            // The error names only the app type and the built-in defaults file.
+            let message = TenantSafeMessage::new(e);
+            return (Some(unknown("DefaultsLoadError", message, &now)), None);
         }
     };
     let target = Target {
@@ -129,14 +131,8 @@ fn throttled(
     Some((health.cloned(), update.cloned()))
 }
 
-fn unknown(reason: &str, message: String, now: &str) -> Condition {
-    // Each caller passes sanitizer output (`log_summary` or `public_summary`).
-    Condition::unknown(
-        condition_types::APP_HEALTHY,
-        reason,
-        TenantSafeMessage::new(message),
-        now,
-    )
+fn unknown(reason: &str, message: TenantSafeMessage, now: &str) -> Condition {
+    Condition::unknown(condition_types::APP_HEALTHY, reason, message, now)
 }
 
 fn health_condition(
@@ -158,7 +154,8 @@ fn health_condition(
             TenantSafeMessage::new("API responded unhealthy"),
             now,
         ),
-        Err(message) => unknown("ApiError", message, now),
+        // Each probe error is a `log_summary` or a fixed text.
+        Err(message) => unknown("ApiError", TenantSafeMessage::new(message), now),
     };
     let unused = match transmission_access {
         Some(Ok(access)) if app.spec.app == AppType::Transmission => {
@@ -388,6 +385,32 @@ pub(super) async fn check_update_available(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unused_transmission_account_is_named() {
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": "Transmission" }
+        }))
+        .expect("app");
+        let access = Ok(TransmissionAccess {
+            client: servarr_api::TransmissionClient::new("http://localhost:1", None)
+                .expect("client"),
+            credentials_incomplete: true,
+            credentials_error: Some("Key password not found".to_string()),
+        });
+
+        let condition = health_condition(&app, Ok(true), Some(&access), "2026-01-01T00:00:00Z");
+
+        assert!(
+            condition
+                .message
+                .ends_with("without the admin credentials: Key password not found"),
+            "{}",
+            condition.message
+        );
+    }
 
     #[test]
     fn each_probe_result_has_its_status() {

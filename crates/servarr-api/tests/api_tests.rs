@@ -1674,3 +1674,59 @@ async fn read_secret_keys_names_the_missing_key() {
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn an_empty_secret_value_is_refused() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "account", "namespace": "media" },
+                "data": { "username": "YQ==", "password": "" }
+            })),
+        )
+        .mount(&server)
+        .await;
+    let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+    let client = kube::Client::try_from(config).expect("client");
+
+    let result =
+        servarr_api::read_secret_keys(&client, "media", "account", ["username", "password"]).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(servarr_api::SecretError::EmptyValue { key, .. }) if key == "password"
+        ),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_blank_secret_value_is_refused() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "account", "namespace": "media" },
+                "data": { "username": "YQ==", "password": "ICAg" }
+            })),
+        )
+        .mount(&server)
+        .await;
+    let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+    let client = kube::Client::try_from(config).expect("client");
+
+    let result =
+        servarr_api::read_secret_keys(&client, "media", "account", ["username", "password"]).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(servarr_api::SecretError::EmptyValue { key, .. }) if key == "password"
+        ),
+        "{result:?}"
+    );
+}

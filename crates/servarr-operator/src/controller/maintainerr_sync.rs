@@ -53,7 +53,7 @@ pub(super) async fn sync_maintainerr_servers(
     };
 
     let registered = target.registered().await?;
-    let mut counts = target.register(&found.apps, &registered, &mut failed).await;
+    let counts = target.register(&found.apps, &registered, &mut failed).await;
     let plex_configured = match plex {
         Some((plex, token)) => target.set_plex(&plex, &token, &mut failed).await,
         None => false,
@@ -63,13 +63,22 @@ pub(super) async fn sync_maintainerr_servers(
     info!(maintainerr = %name, failures, sonarr = counts.sonarr, radarr = counts.radarr,
         plex_configured, skipped = ?counts.skipped, "Maintainerr sync complete");
     if failures > 0 {
-        let mut message = cross_app::failure_message(failures, "Maintainerr", &failed);
-        if !counts.skipped.is_empty() {
-            message = format!("{message}. Skipped: {}", counts.skipped.join(", "));
-        }
-        return Err(TenantSafeMessage::new(message));
+        return Err(TenantSafeMessage::new(failure_text(
+            failures,
+            &failed,
+            &counts.skipped,
+        )));
     }
-    Ok(std::mem::take(&mut counts.skipped))
+    Ok(counts.skipped)
+}
+
+/// The failed steps, then the instances that Maintainerr cannot hold.
+fn failure_text(failures: u32, failed: &[String], skipped: &[String]) -> String {
+    let message = cross_app::failure_message(failures, "Maintainerr", failed);
+    if skipped.is_empty() {
+        return message;
+    }
+    format!("{message}. Skipped: {}", skipped.join(", "))
 }
 
 /// A client with the operator-managed API key of Maintainerr.
@@ -115,8 +124,8 @@ async fn maintainerr_client(
 
 /// The token of `plexTokenSecret`. A missing Secret means that the user does not use Plex.
 ///
-/// A Kubernetes error fails the sync. A Secret without a usable key only logs, because a retry
-/// does not add the key.
+/// A Kubernetes error, an empty token or a token that is not UTF-8 fails the sync. A Secret
+/// without the key only logs, because a retry does not add the key.
 async fn plex_token(
     client: &Client,
     maintainerr: &ServarrApp,
@@ -136,14 +145,19 @@ async fn plex_token(
             debug!(maintainerr = %name, %secret, namespace = %ns,
                 "Plex token secret not found; Plex will not be configured");
         }
-        Err(SecretError::Kube(e)) => {
-            warn!(maintainerr = %name, %secret, namespace = %ns, error = %kube_err_summary(&e),
-                "failed to read Plex token secret due to Kubernetes API error");
-            failed.push("plex token: cannot read the Secret".to_string());
-        }
         Err(e) => {
-            warn!(maintainerr = %name, %secret, namespace = %ns, error = %e,
+            warn!(maintainerr = %name, %secret, namespace = %ns, error = %e.log_summary(),
                 "failed to read Plex token secret; Plex will not be configured");
+            match e {
+                SecretError::Kube(_) => failed.push(format!(
+                    "plex token: cannot read the Secret {secret}: {}",
+                    e.public_summary()
+                )),
+                SecretError::EmptyValue { .. } | SecretError::InvalidUtf8 { .. } => {
+                    failed.push(format!("plex token: {}", e.public_summary()));
+                }
+                SecretError::NoData { .. } | SecretError::KeyNotFound { .. } => {}
+            }
         }
     }
     None
@@ -334,6 +348,15 @@ mod tests {
             api_key: "k".to_string(),
             instance: None,
         }
+    }
+
+    #[test]
+    fn a_failure_still_names_the_skipped_instances() {
+        let failed = ["radarr movies: refused".to_string()];
+        let skipped = ["seerr seerr-b".to_string()];
+
+        assert!(failure_text(1, &failed, &skipped).ends_with(". Skipped: seerr seerr-b"));
+        assert!(!failure_text(1, &failed, &[]).contains("Skipped"));
     }
 
     #[tokio::test]

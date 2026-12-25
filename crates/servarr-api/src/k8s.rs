@@ -12,6 +12,8 @@ pub enum SecretError {
     KeyNotFound { name: String, key: String },
     #[error("Value for key {key} in secret {name} is not valid UTF-8")]
     InvalidUtf8 { name: String, key: String },
+    #[error("Value for key {key} in secret {name} is empty")]
+    EmptyValue { name: String, key: String },
 }
 
 impl SecretError {
@@ -168,6 +170,12 @@ pub async fn read_secret_keys<const N: usize>(
             name: secret_name.to_string(),
             key: key.to_string(),
         })?;
+        if value.trim().is_empty() {
+            return Err(SecretError::EmptyValue {
+                name: secret_name.to_string(),
+                key: key.to_string(),
+            });
+        }
     }
     Ok(values)
 }

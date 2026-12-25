@@ -57,6 +57,14 @@ Verify the ClusterRoleBinding references the correct ServiceAccount name and nam
 **`StaleNetworkPolicyNotDeleted` Warning Event:** an app turned `networkPolicy` off, and the operator cannot delete the old policy.
 Upgrade the Helm chart, which grants `get` and `delete` on NetworkPolicies, or delete the policy by hand.
 
+**`CleanupFinalizerNotAdded` Warning Event:** the operator cannot list the ServarrApps, so an app can miss its Prowlarr or Seerr cleanup finalizer.
+Grant the operator `list` on `servarrapps`, or correct the fault that the operator log names.
+The next reconcile tries again.
+
+**`CredentialsRolloutSkipped` Warning Event:** the operator cannot read the admin credentials Secret, so the pods do not roll when it changes.
+Grant the operator `get` on Secrets, or correct the fault that the message names.
+The next reconcile tries again.
+
 **CRD not installed:** The operator does not install or register the CRD itself -- it only reads the installed CRD at startup to warn if it looks stale relative to the operator build. Install (or upgrade) the CRD manually:
 
 ```bash

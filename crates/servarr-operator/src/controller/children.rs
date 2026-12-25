@@ -121,7 +121,16 @@ async fn apply_secrets(pass: &Pass<'_>) -> Result<(), Error> {
     if rolls && let Some(ref credentials) = pass.app.spec.admin_credentials {
         let secret_name = &credentials.secret_name;
         tracing::debug!(name = %pass.name, %secret_name, "patching admin credentials checksum");
-        patch_admin_credentials_checksum(pass.client, pass.app, secret_name).await?;
+        let skipped = patch_admin_credentials_checksum(pass.client, pass.app, secret_name).await?;
+        if let Some(note) = skipped {
+            pass.publish(TenantEvent {
+                type_: EventType::Warning,
+                reason: "CredentialsRolloutSkipped",
+                note,
+                action: "RolloutCheck",
+            })
+            .await;
+        }
     }
     Ok(())
 }

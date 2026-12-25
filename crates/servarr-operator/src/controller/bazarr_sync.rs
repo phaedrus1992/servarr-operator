@@ -76,17 +76,8 @@ async fn bazarr_client(
                 e.public_summary()
             ))
         })?;
-    let url = match base_url_override {
-        Some(url) => url.to_owned(),
-        None => {
-            let defaults = servarr_crds::AppDefaults::try_for_app(&bazarr.spec.app)
-                .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
-            let service = bazarr.spec.service.as_ref().unwrap_or(&defaults.service);
-            let port = service.ports.first().map_or(80, |p| p.port);
-            let name = servarr_resources::common::service_name(bazarr);
-            format!("http://{name}.{ns}.svc:{port}")
-        }
-    };
+    let url = resolve_service_base_url(bazarr, &ns, base_url_override)
+        .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
     BazarrClient::new(&url, &key).map_err(|e| {
         TenantSafeMessage::new(format!(
             "failed to create Bazarr client: {}",
@@ -101,27 +92,25 @@ async fn configure(
     app: &DiscoveredApp,
     errors: &mut FirstError,
 ) {
-    let step = match app.app_type {
-        AppType::Sonarr => "configure_sonarr",
-        AppType::Radarr => "configure_radarr",
+    if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
+        return;
+    }
+    let (host, port, key) = (&app.host, app.port, &app.api_key);
+    info!(bazarr = %bazarr_name, app = %app.name, app_type = %app.app_type,
+        "syncing an app into Bazarr");
+    let (step, result) = match app.app_type {
+        AppType::Sonarr => (
+            "configure_sonarr",
+            bazarr.configure_sonarr(host, port, key).await,
+        ),
+        AppType::Radarr => (
+            "configure_radarr",
+            bazarr.configure_radarr(host, port, key).await,
+        ),
         _ => return,
     };
-    info!(bazarr = %bazarr_name, app = %app.name, step, "syncing an app into Bazarr");
-    let result = if app.app_type == AppType::Sonarr {
-        bazarr
-            .configure_sonarr(&app.host, app.port, &app.api_key)
-            .await
-    } else {
-        bazarr
-            .configure_radarr(&app.host, app.port, &app.api_key)
-            .await
-    };
-    if let Err(e) = result {
-        let summary = e.log_summary();
-        warn!(bazarr = %bazarr_name, app = %app.name, step, error = %summary,
-            "failed to configure an app in Bazarr");
-        errors.keep(format!("{step}({}) failed: {summary}", app.name));
-    }
+    let step = format!("{step}({})", app.name);
+    keep_failure(result, &step, bazarr_name, errors);
 }
 
 /// Whether the namespace has an app of this kind, with or without a readable API key.
@@ -166,7 +155,7 @@ fn keep_failure(
 ) {
     if let Err(e) = result {
         let summary = e.log_summary();
-        warn!(bazarr = %bazarr_name, step, error = %summary, "failed to turn off an app in Bazarr");
+        warn!(bazarr = %bazarr_name, step, error = %summary, "failed to write an app to Bazarr");
         errors.keep(format!("{step} failed: {summary}"));
     }
 }
@@ -175,17 +164,69 @@ fn keep_failure(
 mod tests {
     use super::*;
 
-    fn nothing() -> Discovery {
-        Discovery {
-            apps: Vec::new(),
-            unreadable: Vec::new(),
-            keyless: Vec::new(),
-        }
+    #[tokio::test]
+    async fn each_app_is_written_as_its_own_kind() {
+        assert_written_as(AppType::Radarr, "radarr", "sonarr").await;
+        assert_written_as(AppType::Sonarr, "sonarr", "radarr").await;
+    }
+
+    async fn assert_written_as(kind: AppType, expected: &str, other: &str) {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let client = BazarrClient::new(&server.uri(), "key").expect("client");
+        let app = DiscoveredApp {
+            name: "movies".to_string(),
+            uid: "u".to_string(),
+            app_type: kind,
+            host: "movies.test.svc".to_string(),
+            port: 7878,
+            api_key: "k".to_string(),
+            instance: None,
+        };
+        let mut errors = FirstError::default();
+
+        configure(&client, "bazarr", &app, &mut errors).await;
+
+        assert!(errors.into_result().is_ok());
+        let requests = server.received_requests().await.expect("requests");
+        let body = String::from_utf8_lossy(&requests[0].body);
+        assert!(body.contains(expected) && !body.contains(other), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_write_names_the_step_and_the_app() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let client = BazarrClient::new(&server.uri(), "key").expect("client");
+        let app = DiscoveredApp {
+            name: "movies".to_string(),
+            uid: "u".to_string(),
+            app_type: AppType::Sonarr,
+            host: "movies.test.svc".to_string(),
+            port: 8989,
+            api_key: "k".to_string(),
+            instance: None,
+        };
+        let mut errors = FirstError::default();
+
+        configure(&client, "bazarr", &app, &mut errors).await;
+
+        let error = errors.into_result().expect_err("refused write");
+        assert!(
+            format!("{error:?}").contains("configure_sonarr(movies)"),
+            "{error:?}"
+        );
     }
 
     #[test]
     fn an_app_without_a_usable_key_keeps_its_integration() {
-        let mut found = nothing();
+        let mut found = Discovery::default();
         assert!(!exists(&found, AppType::Sonarr));
         found.keyless.push((AppType::Sonarr, "a".to_string()));
         assert!(exists(&found, AppType::Sonarr));
@@ -197,7 +238,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_arr_secret_is_an_error() {
-        let mut found = nothing();
+        let mut found = Discovery::default();
         found
             .unreadable
             .push((AppType::Seerr, "s".to_string(), "denied".to_string()));
