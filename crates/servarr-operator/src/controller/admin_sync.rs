@@ -85,7 +85,11 @@ pub(super) async fn patch_admin_credentials_checksum(
     let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
     let secret = match secret_api.get(secret_name).await {
         Ok(s) => s,
-        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(None),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => {
+            debug!(app = %app.name_any(), secret = %secret_name,
+                "admin-credentials: no Secret, so there is no checksum");
+            return Ok(None);
+        }
         Err(e) => {
             warn!(
                 app = %app.name_any(),

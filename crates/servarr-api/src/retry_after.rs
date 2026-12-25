@@ -43,6 +43,14 @@ mod tests {
 
     proptest! {
         #[test]
+        fn a_value_with_a_non_digit_is_refused(
+            text in "[0-9]{0,3}[^0-9 \t\r\n]{1}[0-9]{0,3}",
+        ) {
+            prop_assume!(text.trim().bytes().any(|b| !b.is_ascii_digit()));
+            prop_assert_eq!(parse_retry_after(&text), None);
+        }
+
+        #[test]
         fn a_sign_is_always_refused(secs: u64) {
             prop_assert_eq!(parse_retry_after(&format!("+{secs}")), None);
         }

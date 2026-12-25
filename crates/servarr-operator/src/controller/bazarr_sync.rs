@@ -92,6 +92,9 @@ async fn configure(
     app: &DiscoveredApp,
     errors: &mut FirstError,
 ) {
+    if !matches!(app.app_type, AppType::Sonarr | AppType::Radarr) {
+        return;
+    }
     let (host, port, key) = (&app.host, app.port, &app.api_key);
     info!(bazarr = %bazarr_name, app = %app.name, app_type = %app.app_type,
         "syncing an app into Bazarr");
@@ -162,7 +165,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_radarr_app_is_written_as_radarr() {
+    async fn each_app_is_written_as_its_own_kind() {
+        assert_written_as(AppType::Radarr, "radarr", "sonarr").await;
+        assert_written_as(AppType::Sonarr, "sonarr", "radarr").await;
+    }
+
+    async fn assert_written_as(kind: AppType, expected: &str, other: &str) {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::any())
             .respond_with(wiremock::ResponseTemplate::new(204))
@@ -172,7 +180,7 @@ mod tests {
         let app = DiscoveredApp {
             name: "movies".to_string(),
             uid: "u".to_string(),
-            app_type: AppType::Radarr,
+            app_type: kind,
             host: "movies.test.svc".to_string(),
             port: 7878,
             api_key: "k".to_string(),
@@ -185,10 +193,7 @@ mod tests {
         assert!(errors.into_result().is_ok());
         let requests = server.received_requests().await.expect("requests");
         let body = String::from_utf8_lossy(&requests[0].body);
-        assert!(
-            body.contains("radarr") && !body.contains("sonarr"),
-            "{body}"
-        );
+        assert!(body.contains(expected) && !body.contains(other), "{body}");
     }
 
     #[test]

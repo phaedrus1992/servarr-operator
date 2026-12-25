@@ -75,6 +75,18 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     if finalizers.len() != pass.app.finalizers().len() {
         patch_finalizers(pass, &finalizers).await?;
     }
+    if list_failure.is_some() {
+        pass.publish(TenantEvent {
+            type_: EventType::Warning,
+            reason: "CleanupFinalizerNotAdded",
+            note: TenantSafeMessage::new(
+                "Cannot list the ServarrApps, so a cleanup finalizer can be missing. A delete \
+                 before the next pass can leave a Prowlarr or Seerr registration.",
+            ),
+            action: "AddFinalizer",
+        })
+        .await;
+    }
     Ok(list_failure)
 }
 
@@ -285,7 +297,7 @@ mod tests {
         let finalized = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
 
         assert!(finalized.done.is_none());
-        assert!(finalized.list_failure.is_some());
+        assert!(matches!(finalized.list_failure, Some(Error::Kube(_))));
     }
 
     async fn assert_both_after_one_pass(present: &[&str]) {

@@ -4479,3 +4479,31 @@ async fn test_media_stack_nfs_external_does_not_create_in_cluster_resources() {
     );
     // _ss_mock drop verifies expect(0)
 }
+
+/// The list failure of the finalizer step is the result of the pass, after the other steps.
+#[tokio::test]
+async fn a_failed_app_list_fails_the_pass_after_the_other_steps() {
+    let mock_server = MockServer::start().await;
+    mount_common_mocks(&mock_server, "test-sonarr", "test", "Sonarr").await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+        ))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&mock_server)
+        .await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let app = Arc::new(make_sonarr_app("test-sonarr", "test"));
+
+    let result = servarr_operator::controller::reconcile(app, ctx).await;
+
+    assert!(result.is_err(), "{result:?}");
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.url.path().ends_with("/test-sonarr/status")),
+        "the status update must still run"
+    );
+}
