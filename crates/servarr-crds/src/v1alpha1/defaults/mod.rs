@@ -48,6 +48,7 @@ impl AppDefaults {
             "linuxserver" => Self::linuxserver_base(img.port, img.downloads, img.probe_path),
             "nonroot" => Self::nonroot_base(img.port, img.downloads, img.probe_path),
             "sshd" => Self::sshd_base(img.port),
+            "file-server" => Self::file_server_base(img.port),
             other => {
                 return Err(format!(
                     "unknown security profile in image-defaults.toml: {other}"
@@ -325,6 +326,21 @@ impl AppDefaults {
     }
 }
 
+impl AppDefaults {
+    /// The file server runs `sshd` as the bastion does, with one port for each protocol.
+    fn file_server_base(rsync_port: i32) -> Self {
+        let mut defaults = Self::sshd_base(rsync_port);
+        defaults.service.ports = vec![
+            sport("rsync", rsync_port),
+            sport("sftp", FILE_SERVER_SFTP_PORT),
+        ];
+        defaults
+    }
+}
+
+/// The SFTP port of the file server. The rsync port comes from `image-defaults.toml`.
+pub const FILE_SERVER_SFTP_PORT: i32 = 2223;
+
 /// Mount paths the operator injects outside `PersistenceSpec` for certain app
 /// types — see `servarr_resources::deployment::build_volume_mounts`, which
 /// must inject exactly these paths (plus per-user ones this function
@@ -332,7 +348,7 @@ impl AppDefaults {
 /// collide with these either, even though they never appear in
 /// `PersistenceSpec` (#402). Scoped to the fixed, non-per-user mounts a real
 /// override could plausibly name; per-user paths (SSH bastion's
-/// `/home/<user>/.ssh`, restricted-rsync scripts) are parameterized by user
+/// `/home/<user>/.ssh`) are parameterized by user
 /// name and not sensible collision targets for a persistence override.
 ///
 /// `servarr-crds` has no compile-time link to `servarr-resources` (the
@@ -358,24 +374,20 @@ pub fn operator_reserved_mounts(spec: &super::ServarrAppSpec) -> Vec<(&'static s
     {
         reserved.push(("/config/Definitions/Custom", "prowlarr-definitions"));
     }
+    if matches!(spec.app, super::AppType::FileServer) {
+        reserved.push((
+            "/etc/ssh/sshd_config.d/10-servarr-files.conf",
+            "file-server-config",
+        ));
+    }
     if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| !u.public_keys.is_empty())
+        && sc
+            .users
+            .iter()
+            .any(|u| u.mode == super::SshMode::Shell && !u.public_keys.is_empty())
     {
         reserved.push(("/etc/authorized_keys.src", "authorized-keys-src"));
         reserved.push(("/etc/authorized_keys", "authorized-keys"));
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| {
-            matches!(
-                u.mode,
-                super::SshMode::Rsync | super::SshMode::RestrictedRsync
-            )
-        })
-    {
-        reserved.push((
-            "/etc/ssh/sshd_config.d/10-servarr-rsync.conf",
-            "restricted-rsync",
-        ));
     }
     reserved
 }
@@ -384,8 +396,7 @@ pub fn operator_reserved_mounts(spec: &super::ServarrAppSpec) -> Vec<(&'static s
 /// that `operator_reserved_mounts` above doesn't cover — either because the volume has no
 /// `PersistenceSpec`-relevant mount path at all (a ConfigMap/Secret mounted only inside an
 /// init container, e.g. Bazarr's init-script/api-key volumes), because its mount path is
-/// per-user while its *name* is fixed (e.g. SSH bastion's `restricted-rsync` ConfigMap, whose
-/// path/subPath are per-user but whose volume name is the fixed literal `"restricted-rsync"`),
+/// per-user while its *name* is fixed (e.g. the file server's `authorized-keys`),
 /// or because the volume itself is unconditional while its *mount path* is only conditionally
 /// injected (Transmission's `"scripts"` ConfigMap volume always exists, but the mount at
 /// `/custom-cont-init.d/99-transmission-auth.sh` — the only path `operator_reserved_mounts`
@@ -412,6 +423,9 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
     if matches!(spec.app, super::AppType::Unpackerr) {
         reserved.push("unpackerr-init-scripts");
     }
+    if matches!(spec.app, super::AppType::FileServer) {
+        reserved.push("authorized-keys");
+    }
     if let Some(super::AppConfig::Sabnzbd(sc)) = &spec.app_config {
         if sc.tar_unpack {
             reserved.push("tar-unpack-scripts");
@@ -419,16 +433,6 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
         if !sc.host_whitelist.is_empty() {
             reserved.push("sabnzbd-scripts");
         }
-    }
-    if let Some(super::AppConfig::SshBastion(sc)) = &spec.app_config
-        && sc.users.iter().any(|u| {
-            matches!(
-                u.mode,
-                super::SshMode::RestrictedRsync | super::SshMode::Rsync
-            )
-        })
-    {
-        reserved.push("restricted-rsync");
     }
     reserved
 }

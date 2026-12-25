@@ -1,0 +1,35 @@
+# Read-only file server: each user syncs only the folders listed for them.
+# A folder is the name of a volume or NFS mount, with an optional path below it.
+apiVersion: servarr.dev/v1alpha1
+kind: ServarrApp
+metadata:
+  name: file-server
+spec:
+  app: FileServer
+  persistence:
+    nfsMounts:
+      - name: movies
+        server: nas.example.internal
+        path: /volume1/movies
+        mountPath: /movies
+        readOnly: true
+      - name: tv
+        server: nas.example.internal
+        path: /volume1/tv
+        mountPath: /tv
+        readOnly: true
+  appConfig:
+    fileServer:
+      users:
+        - name: alice
+          uid: 1000
+          gid: 1000
+          folders: [movies, tv/Taskmaster]
+          publicKeys: |
+            ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample alice@example.com
+        - name: bob
+          uid: 1001
+          gid: 1001
+          allFolders: true
+          publicKeys: |
+            ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample bob@example.com

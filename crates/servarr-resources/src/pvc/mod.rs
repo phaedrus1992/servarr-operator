@@ -7,7 +7,7 @@ use k8s_openapi::api::core::v1::{
     PersistentVolumeClaim, PersistentVolumeClaimSpec, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
-use servarr_crds::{AppConfig, AppDefaults, ServarrApp, SshMode};
+use servarr_crds::{AppConfig, AppDefaults, ServarrApp};
 use std::collections::BTreeMap;
 
 use crate::common;
@@ -41,13 +41,11 @@ pub fn build_all(app: &ServarrApp, default_storage_class: Option<&str>) -> Resul
 
     let mut plan = plan::plan_for(app, &persistence.volumes, default_storage_class);
 
-    // Shell mode: one read-write PVC per user for persistent ~/.ssh state
+    // One read-write PVC per user for persistent ~/.ssh state
     // (known_hosts, config, identity files).
     if let Some(AppConfig::SshBastion(ref sc)) = app.spec.app_config {
-        for user in &sc.users {
-            if user.mode == SshMode::Shell {
-                plan.claims.push(build_ssh_home_pvc(app, &user.name));
-            }
+        for user in crate::ssh_bastion::shell_users(&sc.users).0 {
+            plan.claims.push(build_ssh_home_pvc(app, &user.name));
         }
     }
 

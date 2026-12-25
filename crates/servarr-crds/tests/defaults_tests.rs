@@ -797,6 +797,7 @@ fn resolve_persistence_mount_path_collisions() {
     fn with_ssh_bastion_authorized_key(app: &mut ServarrApp) {
         app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
             users: vec![SshUser {
+                restricted_rsync: None,
                 name: "alice".into(),
                 uid: 1000,
                 gid: 1000,
@@ -1001,23 +1002,6 @@ fn resolve_persistence_errors_on_reserved_volume_names_missing_fixed_path() {
                 }));
             },
             "sabnzbd-scripts",
-        ),
-        (
-            AppType::SshBastion,
-            |app| {
-                app.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig {
-                    users: vec![SshUser {
-                        name: "alice".into(),
-                        uid: 1000,
-                        gid: 1000,
-                        mode: SshMode::RestrictedRsync,
-                        public_keys: "ssh-ed25519 AAAA".into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }));
-            },
-            "restricted-rsync",
         ),
     ];
 
@@ -1256,4 +1240,35 @@ fn houndarr_config_volume_mounts_at_data() {
         .find(|v| v.name == "config")
         .expect("houndarr defaults must have a config volume");
     assert_eq!(config_vol.mount_path, "/data");
+}
+
+// ---------------------------------------------------------------------------
+// File server defaults
+// ---------------------------------------------------------------------------
+
+#[test]
+fn file_server_defaults_expose_two_ports_and_keep_host_keys() {
+    let defaults = AppDefaults::try_for_app(&AppType::FileServer).unwrap();
+    let ports: Vec<(&str, i32)> = defaults
+        .service
+        .ports
+        .iter()
+        .map(|p| (p.name.as_str(), p.port))
+        .collect();
+    assert_eq!(ports, [("rsync", 2222), ("sftp", 2223)]);
+    let volumes: Vec<(&str, &str, &str)> = defaults
+        .persistence
+        .volumes
+        .iter()
+        .map(|v| (v.name.as_str(), v.mount_path.as_str(), v.size.as_str()))
+        .collect();
+    assert_eq!(volumes, [("host-keys", "/etc/ssh/keys", "10Mi")]);
+}
+
+#[test]
+fn file_user_without_folders_has_none() {
+    let user: FileUser =
+        serde_json::from_value(serde_json::json!({"name": "a", "uid": 1000, "gid": 1000})).unwrap();
+    assert!(user.folders.is_empty());
+    assert!(!user.all_folders);
 }

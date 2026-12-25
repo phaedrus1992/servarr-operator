@@ -64,10 +64,10 @@ repos:
         name: hadolint (Dockerfile lint)
         # DL3008 (pin apt versions) is ignored: the builder stage installs musl-tools
         # from the rust image's apt repo, which does not carry stable version numbers.
-        entry: bash -c 'hadolint --ignore DL3008 Dockerfile'
+        entry: bash -c 'hadolint --ignore DL3008 Dockerfile images/file-server/Dockerfile'
         language: system
         pass_filenames: false
-        files: ^Dockerfile$
+        files: ^(images/file-server/)?Dockerfile$
         stages: [pre-push]
 
       # ── Stage 2: analysis ─────────────────────────────────────────────────

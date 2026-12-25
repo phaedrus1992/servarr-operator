@@ -198,12 +198,12 @@ To use different mount paths for the 4K instances, add explicit overrides via
 
 ## Apps that need explicit mounts
 
-Apps outside the auto-injection list (Maintainerr, SshBastion, etc.) need
+Apps outside the auto-injection list (Tautulli, Bazarr, etc.) need
 explicit `persistence.nfsMounts` entries.  Use the in-cluster server's DNS
 name: `<stack-name>-nfs-server.<namespace>.svc.cluster.local`.
 
 ```yaml
-- app: SshBastion
+- app: Tautulli
   persistence:
     nfsMounts:
       - name: movies

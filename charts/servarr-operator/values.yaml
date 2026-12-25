@@ -135,6 +135,9 @@ defaultImages:
   plex:
     repository: linuxserver/plex
     tag: "1.43.5"
+  file-server:
+    repository: ghcr.io/phaedrus1992/servarr-file-server
+    tag: "1.10.0-r1"
   ssh-bastion:
     repository: quay.io/panubo/sshd
     tag: "1.10.0"

@@ -424,7 +424,7 @@ fn inject_nfs_mounts(
             make("movies", &nfs.movies_path, &nfs.movies_path.clone()),
             make("tv", &nfs.tv_path, &nfs.tv_path.clone()),
         ],
-        AppType::SshBastion => vec![
+        AppType::FileServer => vec![
             make("movies", &nfs.movies_path, &nfs.movies_path.clone()),
             make("tv", &nfs.tv_path, &nfs.tv_path.clone()),
             make("music", &nfs.music_path, &nfs.music_path.clone()),

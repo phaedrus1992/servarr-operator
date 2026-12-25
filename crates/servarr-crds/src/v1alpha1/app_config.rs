@@ -8,6 +8,7 @@ pub enum AppConfig {
     Sabnzbd(SabnzbdConfig),
     Prowlarr(ProwlarrConfig),
     SshBastion(SshBastionConfig),
+    FileServer(super::FileServerConfig),
     #[serde(alias = "overseerr")]
     Seerr(Box<SeerrConfig>),
     Lidarr(LidarrConfig),
@@ -148,10 +149,6 @@ pub struct SshBastionConfig {
     #[serde(default)]
     pub enable_password_auth: bool,
 
-    /// Whether to allow TCP forwarding (default: false).
-    #[serde(default)]
-    pub tcp_forwarding: bool,
-
     /// Whether to allow gateway ports (default: false).
     #[serde(default)]
     pub gateway_ports: bool,
@@ -159,18 +156,6 @@ pub struct SshBastionConfig {
     /// Message of the day shown on login.
     #[serde(default)]
     pub motd: String,
-
-    /// Disable SFTP subsystem (default: false).
-    #[serde(default)]
-    pub disable_sftp: bool,
-
-    /// SFTP chroot directory (default: "%h" for user home).
-    #[serde(default = "default_sftp_chroot")]
-    pub sftp_chroot: String,
-}
-
-fn default_sftp_chroot() -> String {
-    "%h".to_string()
 }
 
 /// An SSH user to provision on the bastion.
@@ -183,12 +168,13 @@ pub struct SshUser {
     pub uid: i64,
     /// Group ID.
     pub gid: i64,
-    /// SSH access mode for this user: shell, sftp, scp, rsync, or restricted-rsync.
+    /// Only `shell` is accepted. The other values stay so that stored objects still load;
+    /// a user with one gets no account. Move such a user to a `FileServer`.
     #[serde(default)]
     pub mode: SshMode,
-    /// Restricted rsync configuration (only applies when mode is restricted-rsync).
-    #[serde(default)]
-    pub restricted_rsync: Option<RestrictedRsyncConfig>,
+    /// Ignored since 2.0.0. See `RestrictedRsyncConfig`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_rsync: Option<super::RestrictedRsyncConfig>,
     /// Override login shell (only applies when mode is shell; default: /bin/sh).
     #[serde(default)]
     pub shell: Option<String>,
@@ -212,17 +198,6 @@ pub enum SshMode {
     Rsync,
     /// Restricted rsync with path and read-only controls.
     RestrictedRsync,
-}
-
-/// Configuration for restricted-rsync mode.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RestrictedRsyncConfig {
-    /// Paths that users are allowed to rsync from. Each path is absolute, with no
-    /// empty, `.`, or `..` segment. The bastion does not use `rrsync`. Its own
-    /// wrapper script checks each requested source path against this list.
-    #[serde(default)]
-    pub allowed_paths: Vec<String>,
 }
 
 // --- Seerr ---
@@ -325,15 +300,6 @@ mod tests {
             serde_json::from_value(json!({"port": 8080})).expect("port provided");
         assert_eq!(config.random_low, 49152, "random_low default drifted");
         assert_eq!(config.random_high, 65535, "random_high default drifted");
-    }
-
-    #[test]
-    fn ssh_bastion_config_defaults_sftp_chroot_to_user_home() {
-        let config: SshBastionConfig = serde_json::from_value(json!({})).expect("empty object");
-        assert_eq!(
-            config.sftp_chroot, "%h",
-            "sftp_chroot must default to %h (user home)"
-        );
     }
 
     /// The `settings` field uses a custom schema that marks the object as preserving unknown
