@@ -103,7 +103,7 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` on invalid credentials (401),
+    /// Returns `ApiError::Rejected` on invalid credentials (401),
     /// rate limiting (429), or if the login response is missing either
     /// expected cookie. Returns `ApiError::ApiResponse` for any other
     /// non-redirect status. See [`ApiError`] for other failure modes.
@@ -124,14 +124,14 @@ impl HoundarrClient {
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login rejected: invalid credentials".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr login rejected: invalid credentials".into(),
+            ));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login rate-limited; retry later".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr login rate-limited; retry later".into(),
+            ));
         }
         if !status.is_redirection() {
             return Err(response_error(resp).await);
@@ -151,14 +151,10 @@ impl HoundarrClient {
             })
             .collect();
         let session = extract_cookie_value(&set_cookie, SESSION_COOKIE_NAME).ok_or_else(|| {
-            ApiError::OperationFailed {
-                message: "Houndarr login succeeded but set no session cookie".to_string(),
-            }
+            ApiError::Rejected("Houndarr login succeeded but set no session cookie".into())
         })?;
         let csrf = extract_cookie_value(&set_cookie, CSRF_COOKIE_NAME).ok_or_else(|| {
-            ApiError::OperationFailed {
-                message: "Houndarr login succeeded but set no CSRF cookie".to_string(),
-            }
+            ApiError::Rejected("Houndarr login succeeded but set no CSRF cookie".into())
         })?;
 
         Ok(Self {
@@ -197,9 +193,9 @@ impl HoundarrClient {
         if SUPPORTED_KINDS.contains(&kind) {
             Ok(())
         } else {
-            Err(ApiError::OperationFailed {
-                message: format!("Houndarr does not support *arr kind: {kind}"),
-            })
+            Err(ApiError::Rejected(
+                format!("Houndarr does not support *arr kind: {kind}").into(),
+            ))
         }
     }
 }
@@ -225,7 +221,7 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
             .is_some_and(|location| location_is_path(location, "/login"));
     if redirects_to_login {
         return Err(ApiError::Rejected(
-            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".into(),
         ));
     }
     Ok(())
@@ -234,7 +230,7 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
 impl CrossAppSync for HoundarrClient {
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
+    /// Returns `ApiError::Rejected` if `kind` is not one Houndarr
     /// supports. See [`ApiError`] for other failure modes.
     async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
         Self::validate_kind(kind)?;
@@ -249,7 +245,7 @@ impl CrossAppSync for HoundarrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr supports,
+    /// Returns `ApiError::Rejected` if `kind` is not one Houndarr supports,
     /// [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no instance,
     /// [`ApiError::ApiResponse`] for a failure status of the create form, and
     /// [`ApiError::Transport`] when the read-back fails. See [`ApiError`] for other modes.
@@ -395,10 +391,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("invalid credentials"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -415,10 +411,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("rate-limited"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -439,10 +435,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session cookie"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -484,8 +480,8 @@ mod tests {
             .unwrap();
         let err = client.list_registered("plex").await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -774,8 +770,8 @@ mod tests {
         };
         let err = client.register("plex", &instance).await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -1088,10 +1084,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("still reports"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 

@@ -30,10 +30,10 @@ pub enum ApiError {
     #[error("{0}")]
     UnexpectedPage(String),
 
-    /// The server answered and refused the request or did not do the write. This crate
-    /// writes the text, so it is safe to log.
+    /// The server answered and refused the request or did not do the write. The operator
+    /// writes the text, with no response content, so it is safe to log.
     #[error("{0}")]
-    Rejected(&'static str),
+    Rejected(std::borrow::Cow<'static, str>),
     /// The request got no usable answer, or the read-back of a sent registration failed.
     /// There is no HTTP status.
     #[error("{kind}: {detail}")]
@@ -62,7 +62,7 @@ impl ApiError {
     pub fn is_redirect_refused(&self) -> bool {
         match self {
             Self::Request(e) => e.is_redirect(),
-            Self::Transport { kind, .. } => *kind == REDIRECT_REFUSED,
+            Self::Transport { kind, .. } => kind.starts_with(REDIRECT_REFUSED),
             _ => false,
         }
     }
@@ -88,7 +88,7 @@ impl ApiError {
             Self::Request(e) => format!(
                 "HTTP request failed ({})",
                 if e.is_redirect() {
-                    REDIRECT_REFUSED
+                    crate::redirect::reason_of(e)
                 } else if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
@@ -110,7 +110,7 @@ impl ApiError {
             }
             Self::Transport { kind, .. } => (*kind).to_string(),
             Self::UnexpectedPage(detail) => detail.clone(),
-            Self::Rejected(reason) => (*reason).to_string(),
+            Self::Rejected(reason) => reason.to_string(),
         }
     }
 }

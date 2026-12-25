@@ -120,6 +120,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Say why a Houndarr call failed, in the log and the status condition. It said "operation rejected by API" for a refused login, a rate limit or a failed search-mode change (#1025, #1056).
+- Say why a redirect was refused: another server, a status other than 307 or 308, or too many redirects (#1033).
+- Mark a Houndarr registration as refused when no connection was made. Do not mark it when an earlier call for the app got no answer, because that call can still create the instance (#1055).
 - Refuse a claim size that is empty, not a quantity, or not above zero, on a `ServarrApp` and on a `MediaStack`. A `MediaStack` now has its own admission check of its quantities (#1084).
 - Refuse an empty, `.` or `..` part in an NFS mount path and in `ignoredRootDirs`. An NFS mount path must be absolute. `ignoredRootDirs` must not hold the root `/`. An object that is stored with such a path is refused at its next spec change, also a change that the operator makes. A stored `ignoredRootDirs` entry that breaks this rule stops the Cleanuparr settings sync at once (#1062).
 - Remove only the owner reference of the removed app when a `MediaStack` detaches a claim. It removed every owner of the claim (#1120).

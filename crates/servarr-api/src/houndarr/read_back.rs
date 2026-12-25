@@ -30,7 +30,7 @@ impl HoundarrClient {
                 "Houndarr accepted the form but created no instance"
             );
             Err(ApiError::Rejected(
-                "Houndarr accepted the form but did not create the instance",
+                "Houndarr accepted the form but did not create the instance".into(),
             ))
         }
     }
@@ -49,11 +49,9 @@ impl HoundarrClient {
         let instance = instances
             .into_iter()
             .find(|i| i.id == instance_id)
-            .ok_or_else(|| ApiError::OperationFailed {
-                message: format!(
+            .ok_or_else(|| ApiError::Rejected(format!(
                     "Houndarr accepted the update but instance {instance_id} is gone from /api/status"
-                ),
-            })?;
+                ).into()))?;
         let actual = SearchModeFlags {
             missing: instance.missing_enabled,
             cutoff: instance.cutoff_enabled,
@@ -66,11 +64,9 @@ impl HoundarrClient {
                 instance_id,
                 "Houndarr accepted the update but the search modes did not change"
             );
-            Err(ApiError::OperationFailed {
-                message: format!(
+            Err(ApiError::Rejected(format!(
                     "Houndarr accepted the update but instance {instance_id} still reports different search modes"
-                ),
-            })
+                ).into()))
         }
     }
 }

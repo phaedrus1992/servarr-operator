@@ -161,10 +161,13 @@ impl SyncContext<'_> {
             self.update_modes(app, instance_id).await;
             return false;
         }
+        let id_exists = instances.iter().any(|i| i.id == instance_id);
         tracing::warn!(
             app = %app.name,
             instance_id,
-            "a Houndarr mapping no longer matches an instance"
+            id_exists,
+            named_elsewhere,
+            "removing a Houndarr mapping: no instance has this ID, name, kind and URL together"
         );
         // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
         // belong to an unrelated instance of a reset Houndarr database.
@@ -251,6 +254,9 @@ impl SyncContext<'_> {
             base_url: app.base_url(),
             api_key: app.api_key.clone(),
         };
+        // An earlier call with no answer can still commit, so a later refusal proves nothing.
+        let earlier_lost =
+            self.map.pending.contains(&app.uid) && !self.map.refused.contains(&app.uid);
         // Saved before the create call, so a lost read-back or write is recovered.
         // A retry after a refusal stays marked until the create call returns (#1055).
         self.map.pending.insert(app.uid.clone());
@@ -259,7 +265,7 @@ impl SyncContext<'_> {
             return;
         }
         if let Err(e) = self.houndarr.register(kind, &instance).await {
-            let refused = is_rejection(&e);
+            let refused = is_rejection(&e) && !earlier_lost;
             record_failure(&mut self.failed, "register", &app.name, Some(e));
             self.mark_refused(app, kind, refused).await;
             return;
@@ -341,9 +347,9 @@ impl SyncContext<'_> {
         match matches.len() {
             0 => Ok(None),
             1 => Ok(Some(matches[0])),
-            _ => Err(ApiError::OperationFailed {
-                message: format!("Houndarr reports {name} more than once"),
-            }),
+            _ => Err(ApiError::Rejected(
+                format!("Houndarr reports {name} more than once").into(),
+            )),
         }
     }
 }
@@ -408,6 +414,8 @@ pub(super) async fn adopt_existing(
 fn is_rejection(error: &ApiError) -> bool {
     match error {
         ApiError::Rejected(_) => true,
+        // No request reached Houndarr.
+        ApiError::Request(error) => error.is_connect(),
         ApiError::ApiResponse { status, .. } => (400..500).contains(status) && *status != 408,
         _ => false,
     }

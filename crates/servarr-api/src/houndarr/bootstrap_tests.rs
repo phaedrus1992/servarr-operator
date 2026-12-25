@@ -180,10 +180,10 @@ async fn login_fails_when_session_cookie_is_missing() {
     let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
     let err = bootstrap.login("admin", "password123").await.unwrap_err();
     match err {
-        ApiError::OperationFailed { message } => {
+        ApiError::Rejected(message) => {
             assert!(message.contains("session or CSRF cookie"), "got: {message}");
         }
-        other => panic!("expected OperationFailed, got: {other}"),
+        other => panic!("expected Rejected, got: {other}"),
     }
 }
 
@@ -204,10 +204,10 @@ async fn login_fails_when_session_cookie_is_cleared() {
     let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
     let err = bootstrap.login("admin", "password123").await.unwrap_err();
     match err {
-        ApiError::OperationFailed { message } => {
+        ApiError::Rejected(message) => {
             assert!(message.contains("session or CSRF cookie"), "got: {message}");
         }
-        other => panic!("expected OperationFailed, got: {other}"),
+        other => panic!("expected Rejected, got: {other}"),
     }
 }
 
