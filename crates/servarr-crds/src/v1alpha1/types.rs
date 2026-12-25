@@ -639,7 +639,8 @@ pub struct SubgenSyncSpec {
     /// Enable Subgen cross-app sync with Jellyfin.
     #[serde(default)]
     pub enabled: bool,
-    /// Namespace to discover Jellyfin in. Defaults to Subgen's own namespace.
+    /// The operator refuses a namespace other than the one of Subgen, because the pod reads the
+    /// Jellyfin API key from a Secret of its own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
 }

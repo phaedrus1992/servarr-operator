@@ -10,6 +10,7 @@ use servarr_api::{
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
+use super::admin_account;
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
     Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, note_held_route, read_account, stop,
@@ -288,15 +289,21 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     })
 }
 
-/// The operator never completes the setup of an account that it did not make. The one
-/// exception is an account that an earlier pass made with a definite 201 answer and then
-/// failed to close; the condition `BootstrapCompleteFailed` records that pass.
+/// An unknown account is completed only when an earlier pass made it with a definite 201
+/// answer and then failed to close it. `BootstrapCompleteFailed` or the condition
+/// `AdminAccountCreated` records that pass.
 async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status.setup_completed {
         return Ok(());
     }
-    if previous_reason(app).as_deref() == Some("BootstrapCompleteFailed") {
+    let failed_last = previous_reason(app).as_deref() == Some("BootstrapCompleteFailed");
+    let recorded = admin_account::account_created(app);
+    if failed_last || recorded {
+        if !failed_last {
+            tracing::warn!(app = %app.name_any(),
+                "completing the setup of an account on the record AdminAccountCreated");
+        }
         return complete_setup(boot).await;
     }
     Err(stop(

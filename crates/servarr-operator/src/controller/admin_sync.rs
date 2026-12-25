@@ -357,14 +357,36 @@ impl Account<'_> {
     /// A 401 means that authentication is on and the operator holds no valid API key, for
     /// example after a configuration outside the operator. A later pass tries again.
     async fn servarr(&self) -> Result<(), Failure> {
-        let api_key = self.api_key().await?.unwrap_or_default();
+        // A first run takes the call with no key, so the request goes out either way.
+        let key = self.api_key().await?;
+        let keyless = key.is_none();
+        let api_key = key.unwrap_or_default();
         let kind = app_type_to_kind(&self.app.spec.app).ok_or(Failure::Silent)?;
         let client =
             servarr_api::ServarrClient::new(&self.base_url, &api_key, kind).map_err(sync_failed)?;
         match client.configure_admin(&self.username, &self.password).await {
             Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                warn!(app = %self.app.name_any(), "admin-credentials: configure_admin returned 401 — auth already active, no api key");
-                Err(Failure::Silent)
+                let (reason, message) = if keyless {
+                    (
+                        "NoApiKey",
+                        "The app has authentication on. Set spec.apiKeySecret to a Secret that \
+                         holds the key of the app as api-key",
+                    )
+                } else {
+                    (
+                        "ApiKeyRejected",
+                        "The app refuses the key in apiKeySecret. Set api-key to the key of \
+                         the app",
+                    )
+                };
+                warn!(app = %self.app.name_any(), reason,
+                    "admin-credentials: configure_admin returned 401");
+                Err(Failure::Report(Box::new(Condition::fail(
+                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                    reason,
+                    TenantSafeMessage::new(message),
+                    self.now,
+                ))))
             }
             other => other.map_err(sync_failed),
         }

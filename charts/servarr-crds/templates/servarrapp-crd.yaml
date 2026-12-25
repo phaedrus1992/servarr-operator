@@ -1677,7 +1677,9 @@ spec:
                     description: Enable Subgen cross-app sync with Jellyfin.
                     type: boolean
                   namespaceScope:
-                    description: Namespace to discover Jellyfin in. Defaults to Subgen's own namespace.
+                    description: |-
+                      The operator refuses a namespace other than the one of Subgen, because the pod reads the
+                      Jellyfin API key from a Secret of its own namespace.
                     nullable: true
                     type: string
                 type: object

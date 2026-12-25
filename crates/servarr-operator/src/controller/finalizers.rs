@@ -1,6 +1,6 @@
 //! The Prowlarr and Seerr cleanup finalizers of the Servarr v3 apps.
 
-use super::sync_instances::{Scope, syncing_instances};
+use super::sync_instances::{Scope, syncing_instances, syncs, visible_apps};
 use super::*;
 
 /// What the finalizer step leaves for the rest of the pass.
@@ -63,22 +63,31 @@ async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), 
 
 /// One patch adds every missing finalizer, because a merge patch replaces the whole list.
 ///
-/// Returns the error of a failed list, after the other finalizer is added.
+/// Returns the error of a failed list.
 async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     let mut finalizers = pass.app.finalizers().to_vec();
     let mut list_failure = None;
-    if !has_finalizer(pass.app, PROWLARR_FINALIZER) {
-        match prowlarr_sync_exists(pass.client, scope(pass)).await {
-            Ok(true) => finalizers.push(PROWLARR_FINALIZER.to_string()),
-            Ok(false) => {}
-            Err(e) => list_failure = Some(e),
-        }
-    }
-    if !has_finalizer(pass.app, SEERR_FINALIZER) {
-        match seerr_sync_exists(pass.client, scope(pass)).await {
-            Ok(true) => finalizers.push(SEERR_FINALIZER.to_string()),
-            Ok(false) => {}
-            Err(e) => list_failure = Some(e),
+    let missing: Vec<_> = [
+        (PROWLARR_FINALIZER, AppType::Prowlarr),
+        (SEERR_FINALIZER, AppType::Seerr),
+    ]
+    .into_iter()
+    .filter(|(finalizer, _)| !has_finalizer(pass.app, finalizer))
+    .collect();
+    if !missing.is_empty() {
+        match visible_apps(pass.client, scope(pass)).await {
+            Ok(apps) => finalizers.extend(
+                missing
+                    .into_iter()
+                    .filter(|(_, kind)| apps.iter().any(|a| syncs(a, &pass.ns, kind)))
+                    .map(|(finalizer, _)| finalizer.to_string()),
+            ),
+            Err(e) => {
+                warn!(error = %kube_err_summary(&e), namespace = %pass.ns,
+                    cluster_wide = scope(pass).cluster_wide,
+                    "failed to list ServarrApps for the finalizers; the pass runs again");
+                list_failure = Some(e);
+            }
         }
     }
     if finalizers.len() != pass.app.finalizers().len() {
@@ -183,37 +192,6 @@ async fn warn_if_unmatched(pass: &Pass<'_>, finalizer: &str, kind: AppType) {
         action: "Finalize",
     })
     .await;
-}
-
-/// Check if any Prowlarr instance syncs the namespace.
-pub(super) async fn prowlarr_sync_exists(
-    client: &Client,
-    scope: impl Into<Scope<'_>>,
-) -> Result<bool, kube::Error> {
-    sync_exists(client, scope.into(), AppType::Prowlarr).await
-}
-
-/// Check if any Seerr instance syncs the namespace.
-pub(super) async fn seerr_sync_exists(
-    client: &Client,
-    scope: impl Into<Scope<'_>>,
-) -> Result<bool, kube::Error> {
-    sync_exists(client, scope.into(), AppType::Seerr).await
-}
-
-async fn sync_exists(
-    client: &Client,
-    scope: Scope<'_>,
-    kind: AppType,
-) -> Result<bool, kube::Error> {
-    let instances = syncing_instances(client, scope, kind.clone())
-        .await
-        .inspect_err(|e| {
-            warn!(error = %kube_err_summary(e), namespace = %scope.namespace, %kind,
-                cluster_wide = scope.cluster_wide,
-                "failed to list ServarrApps for the sync check; the pass runs again");
-        })?;
-    Ok(!instances.is_empty())
 }
 
 #[cfg(test)]
@@ -321,46 +299,6 @@ mod tests {
             .filter(|r| r.method.as_str() == "PATCH")
             .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
             .collect()
-    }
-
-    #[tokio::test]
-    async fn one_failed_list_does_not_stop_the_other_finalizer() {
-        let server = MockServer::start().await;
-        let prowlarr = app(
-            "prowlarr",
-            serde_json::json!({"app": "Prowlarr", "prowlarrSync": {"enabled": true}}),
-        );
-        Mock::given(wiremock::matchers::method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
-                "metadata": {}, "items": [prowlarr]
-            })))
-            .up_to_n_times(1)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(wiremock::matchers::method("PATCH"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(app("sonarr", serde_json::json!({"app": "Sonarr"}))),
-            )
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(wiremock::matchers::any())
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
-        let (sonarr, ctx) = sonarr_app(&server, serde_json::json!({})).await;
-
-        let finalized = reconcile(&Pass::new(&sonarr, &ctx)).await.expect("pass");
-
-        assert!(matches!(finalized.list_failure, Some(Error::Kube(_))));
-        let patches = patches(&server).await;
-        assert_eq!(
-            patches[0]["metadata"]["finalizers"],
-            serde_json::json!([PROWLARR_FINALIZER])
-        );
     }
 
     #[tokio::test]

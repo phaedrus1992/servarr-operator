@@ -1062,11 +1062,15 @@ An existing route stays in place.
 The first-run setup routes of Cleanuparr need no login.
 The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#973).
 The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+The `AdminAccountCreated` condition records that the operator made the account and has not seen its setup closed.
+It names no account, so remove the status condition if you reset the Cleanuparr data while it is present.
 If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
 In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
+When a NetworkPolicy of another owner has the name of the app, the Event is `FirstRunRoutesUnknown`.
+When the operator cannot check or delete the old policy, the `StaleNetworkPolicyNotDeleted` Event names the risk.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1353,6 +1357,12 @@ spec:
     enabled: true
 ```
 
+Subgen reads the Jellyfin API key from a Secret of its own namespace.
+The operator refuses a `namespaceScope` that names another namespace.
+When you turn `subgenSync` off, the operator removes the Jellyfin variables that the sync set.
+A `JELLYFIN_SERVER` or `JELLYFIN_TOKEN` entry in `spec.env` wins over the sync.
+The sync then does not set that variable, and the message of `SubgenSyncReady` names it.
+
 ---
 
 ### `maintainerrSync`
@@ -1543,6 +1553,8 @@ The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward AP
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
 In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
+When a NetworkPolicy of another owner has the name of the app, the Event is `FirstRunRoutesUnknown`.
+When the operator cannot check or delete the old policy, the `StaleNetworkPolicyNotDeleted` Event names the risk.
 
 The reasons of `BootstrapReady` when it is `False`:
 

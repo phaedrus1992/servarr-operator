@@ -213,9 +213,12 @@ pub(super) async fn update_status(
         &houndarr_bootstrap_condition,
     ];
     let admin_account = admin_account::verified_condition(app, bootstraps, &now);
+    let account_created =
+        admin_account::created_condition(app, &cleanuparr_bootstrap_condition, &now);
     for cond in [
         ssh_users::skipped_condition(app, &now),
         admin_account,
+        account_created,
         rpc_auth,
         transmission_settings,
         health_condition,

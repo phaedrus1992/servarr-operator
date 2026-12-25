@@ -26,6 +26,56 @@ pub(super) fn verified_condition(
     })
 }
 
+/// Each `BootstrapReady` reason that the bootstrap reaches only after the setup is closed.
+const SETUP_CLOSED: [&str; 8] = [
+    "BootstrapCredentialsRejected",
+    "BootstrapMfaRequired",
+    "BootstrapOidcOnly",
+    "BootstrapRateLimited",
+    "BootstrapKeyUnavailable",
+    "BootstrapVerifyFailed",
+    "ApiKeySecretConflict",
+    "ApiKeySecretWriteFailed",
+];
+
+/// The `AdminAccountCreated` condition, while the setup of an account that the operator made
+/// is open. A later failed pass changes the `BootstrapReady` reason, so the fact needs its own
+/// condition. It ends when the setup closes, or when the app turns the bootstrap off.
+///
+/// The record names no account. A reset of the Cleanuparr data while it stays leaves it in
+/// place.
+pub(super) fn created_condition(
+    app: &ServarrApp,
+    cleanuparr: &Option<Condition>,
+    now: &str,
+) -> Option<Condition> {
+    let outcome = cleanuparr.as_ref()?;
+    if outcome.status == "True" || SETUP_CLOSED.contains(&outcome.reason.as_str()) {
+        return None;
+    }
+    let failed_now = outcome.reason == "BootstrapCompleteFailed";
+    (failed_now || account_created(app)).then(|| {
+        Condition::ok(
+            condition_types::ADMIN_ACCOUNT_CREATED,
+            "SetupOpen",
+            TenantSafeMessage::new(
+                "The operator made the account and has not seen its setup closed",
+            ),
+            now,
+        )
+    })
+}
+
+/// Whether an earlier pass recorded that the operator made the account.
+pub(super) fn account_created(app: &ServarrApp) -> bool {
+    app.status.as_ref().is_some_and(|status| {
+        status
+            .conditions
+            .iter()
+            .any(|c| c.condition_type == condition_types::ADMIN_ACCOUNT_CREATED)
+    })
+}
+
 /// The Warning Event for a pending first-run bootstrap whose routes stay open (#1000).
 /// `None` when nothing is pending or the NetworkPolicy restricts the routes.
 pub(super) fn open_first_run_warning(
@@ -56,6 +106,38 @@ pub(super) fn open_first_run_warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed(reason: &str) -> Option<Condition> {
+        Some(Condition::fail(
+            condition_types::BOOTSTRAP_READY,
+            reason,
+            TenantSafeMessage::new("no"),
+            "t",
+        ))
+    }
+
+    #[test]
+    fn the_made_account_is_remembered_until_the_bootstrap_passes() {
+        let mut app = ServarrApp::new("cleanuparr", Default::default());
+        assert!(created_condition(&app, &failed("Unreachable"), "t").is_none());
+
+        let made = created_condition(&app, &failed("BootstrapCompleteFailed"), "t")
+            .expect("the account was made on this pass");
+        app.status = Some(servarr_crds::ServarrAppStatus {
+            conditions: vec![made],
+            ..Default::default()
+        });
+
+        assert!(created_condition(&app, &failed("Unreachable"), "t").is_some());
+        assert!(created_condition(&app, &bootstrap(true), "t").is_none());
+        assert!(created_condition(&app, &None, "t").is_none());
+        for reason in SETUP_CLOSED {
+            assert!(
+                created_condition(&app, &failed(reason), "t").is_none(),
+                "{reason}"
+            );
+        }
+    }
 
     fn bootstrap(passed: bool) -> Option<Condition> {
         let kind = condition_types::BOOTSTRAP_READY;
@@ -115,5 +197,28 @@ mod tests {
         app.status = Some(status);
 
         assert!(verified_condition(&app, [&None, &bootstrap(false)], "t").is_some());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_closed_setup_is_never_recorded_again_without_a_failed_close(
+            steps in proptest::collection::vec(0..10usize, 0..12),
+        ) {
+            let mut app = ServarrApp::new("cleanuparr", Default::default());
+            for step in steps {
+                let outcome = match SETUP_CLOSED.get(step) {
+                    Some(reason) => failed(reason),
+                    None if step == SETUP_CLOSED.len() => bootstrap(true),
+                    None => failed("Unreachable"),
+                };
+                let before = account_created(&app);
+                let made = created_condition(&app, &outcome, "t");
+                proptest::prop_assert_eq!(made.is_some(), before && step > SETUP_CLOSED.len());
+                app.status = Some(servarr_crds::ServarrAppStatus {
+                    conditions: made.into_iter().collect(),
+                    ..Default::default()
+                });
+            }
+        }
     }
 }

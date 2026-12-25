@@ -79,7 +79,7 @@ async fn a_policy_of_someone_else_is_kept() {
 
     let reasons = run(&server, &app(false), Some("ops")).await;
 
-    assert_eq!(reasons, ["FirstRunRoutesOpen"]);
+    assert_eq!(reasons, ["FirstRunRoutesUnknown"]);
 }
 
 #[tokio::test]
@@ -115,4 +115,34 @@ async fn the_warning_is_silent_only_when_the_policy_restricts_the_routes() {
             .contains("servarr-operator");
         assert_eq!(reasons.is_empty(), restricted, "{namespace:?}");
     }
+}
+
+#[test]
+fn a_stale_policy_names_the_first_run_risk_only_while_the_first_run_is_pending() {
+    let pending = stale_policy_event("houndarr", true).note.to_string();
+    let done = stale_policy_event("houndarr", false).note.to_string();
+
+    assert!(
+        pending.contains("first-run routes can be open"),
+        "{pending}"
+    );
+    assert!(!done.contains("first-run"), "{done}");
+}
+
+#[tokio::test]
+async fn a_policy_of_someone_else_gives_no_event_after_the_first_login() {
+    let server = MockServer::start().await;
+    answer(&server, "GET", 200, policy("another"), 1).await;
+    let mut verified = app(false);
+    verified.status = Some(
+        serde_json::from_value(json!({ "conditions": [{
+            "conditionType": "AdminAccountVerified", "status": "True", "reason": "LoginSeen",
+            "message": "x", "lastTransitionTime": "2026-01-01T00:00:00Z"
+        }] }))
+        .expect("status"),
+    );
+
+    let reasons = run(&server, &verified, Some("ops")).await;
+
+    assert!(reasons.is_empty(), "{reasons:?}");
 }
