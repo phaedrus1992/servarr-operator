@@ -82,14 +82,18 @@ fn drift(name: &str, desired: &Deployment, live: &Deployment) -> Drift {
     let (Some(desired), Some(live)) = (desired.spec.as_ref(), live.spec.as_ref()) else {
         return Drift::None;
     };
-    let templates = serde_json::to_value(&desired.template)
-        .and_then(|d| Ok((d, serde_json::to_value(&live.template)?)));
-    let (desired, live) = match templates {
-        Ok(templates) => templates,
-        Err(e) => {
-            warn!(%name, error = %e, "drift check: failed to serialize a template, skipping");
-            return Drift::Unknown;
-        }
+    let value = |side: &str, template| {
+        serde_json::to_value(template)
+            .inspect_err(|e| {
+                warn!(%name, %side, error = %e, "drift check: failed to serialize a template");
+            })
+            .ok()
+    };
+    let (Some(desired), Some(live)) = (
+        value("desired", &desired.template),
+        value("live", &live.template),
+    ) else {
+        return Drift::Unknown;
     };
     if json_is_subset(&desired, &live) {
         return Drift::None;

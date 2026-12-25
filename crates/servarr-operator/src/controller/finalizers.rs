@@ -22,8 +22,12 @@ fn has_finalizer(app: &ServarrApp, finalizer: &str) -> bool {
 }
 
 async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), Error> {
+    // With the resourceVersion, a stale list gets a 409 and the pass runs again.
     let patch = serde_json::json!({
-        "metadata": { "finalizers": finalizers }
+        "metadata": {
+            "finalizers": finalizers,
+            "resourceVersion": pass.app.metadata.resource_version,
+        }
     });
     Api::<ServarrApp>::namespaced(pass.client.clone(), &pass.ns)
         .patch(&pass.name, &PatchParams::default(), &Patch::Merge(patch))
@@ -47,6 +51,17 @@ async fn add_missing(pass: &Pass<'_>) -> Result<(), Error> {
         return Ok(());
     }
     patch_finalizers(pass, &finalizers).await
+}
+
+/// The finalizers that stay after the cleanup attempts of a deleted app.
+fn kept(existing: &[String], prowlarr_done: bool, seerr_done: bool) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|x| {
+            !(prowlarr_done && *x == PROWLARR_FINALIZER || seerr_done && *x == SEERR_FINALIZER)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Remove the registrations of a deleted app, then the finalizers whose cleanup finished.
@@ -81,14 +96,7 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     }
 
     let existing = pass.app.finalizers();
-    let finalizers: Vec<String> = existing
-        .iter()
-        .filter(|x| {
-            !(prowlarr.is_ok() && *x == PROWLARR_FINALIZER
-                || seerr.is_ok() && *x == SEERR_FINALIZER)
-        })
-        .cloned()
-        .collect();
+    let finalizers = kept(existing, prowlarr.is_ok(), seerr.is_ok());
     if finalizers != existing {
         patch_finalizers(pass, &finalizers).await?;
     }
@@ -147,8 +155,45 @@ mod tests {
         })
     }
 
+    proptest::proptest! {
+        #[test]
+        fn a_cleanup_drops_only_its_own_finished_finalizer(
+            existing in proptest::collection::vec(
+                proptest::prop_oneof![
+                    proptest::strategy::Just(PROWLARR_FINALIZER.to_string()),
+                    proptest::strategy::Just(SEERR_FINALIZER.to_string()),
+                    "[a-z]{1,8}/[a-z]{1,8}",
+                ],
+                0..6,
+            ),
+            prowlarr_done: bool,
+            seerr_done: bool,
+        ) {
+            let kept = kept(&existing, prowlarr_done, seerr_done);
+            let expected: Vec<String> = existing
+                .iter()
+                .filter(|f| match f.as_str() {
+                    PROWLARR_FINALIZER => !prowlarr_done,
+                    SEERR_FINALIZER => !seerr_done,
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            proptest::prop_assert_eq!(kept, expected);
+        }
+    }
+
     #[tokio::test]
     async fn one_pass_keeps_both_missing_finalizers() {
+        assert_both_after_one_pass(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn a_present_finalizer_stays_once() {
+        assert_both_after_one_pass(&[PROWLARR_FINALIZER]).await;
+    }
+
+    async fn assert_both_after_one_pass(present: &[&str]) {
         let server = MockServer::start().await;
         let base = "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps";
         let list = serde_json::json!({
@@ -165,7 +210,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(list))
             .mount(&server)
             .await;
-        let sonarr = app("sonarr", serde_json::json!({"app": "Sonarr"}));
+        let mut sonarr = app("sonarr", serde_json::json!({"app": "Sonarr"}));
+        sonarr["metadata"]["finalizers"] = serde_json::json!(present);
         Mock::given(method("PATCH"))
             .and(path(format!("{base}/sonarr")))
             .respond_with(ResponseTemplate::new(200).set_body_json(&sonarr))

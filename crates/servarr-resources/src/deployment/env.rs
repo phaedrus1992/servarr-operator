@@ -4,7 +4,7 @@ use k8s_openapi::api::core::v1::{EnvVar, EnvVarSource, SecretKeySelector};
 use kube::ResourceExt;
 use servarr_crds::*;
 
-/// Env var names that the operator sets for SSH bastion security. `spec.env` cannot set them.
+/// Env var names that are reserved for the operator on an SSH bastion. `spec.env` cannot set them.
 const SSH_MANAGED_ENV: &[&str] = &[
     "SSH_USERS",
     "SSH_ENABLE_PASSWORD_AUTH",
@@ -140,8 +140,7 @@ fn api_key_env(env: &mut Vec<EnvVar>, app: &ServarrApp) {
 /// `adminCredentials` outranks the legacy `appConfig.transmission.auth` block. Both at once give
 /// duplicate `USER` and `PASS` variables, and the API server rejects the apply (#542).
 fn transmission_auth_env(env: &mut Vec<EnvVar>, app: &ServarrApp) {
-    // Both blocks check the app type, so a CR whose `app` and `appConfig` disagree, which only a
-    // cluster without the webhook accepts, keeps one of them.
+    // `appConfig.transmission.auth` has no effect on another app type.
     if !matches!(app.spec.app, AppType::Transmission) {
         return;
     }

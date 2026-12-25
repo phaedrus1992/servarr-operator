@@ -1,4 +1,4 @@
-//! The child objects of an app, in the order that a new pod needs them.
+//! The child objects of an app, before and after its Deployment.
 
 use super::*;
 
@@ -41,13 +41,7 @@ pub(super) async fn apply(pass: &Pass<'_>) -> Result<Option<Condition>, Error> {
 /// The Service name differs from the app name when `service_name` is set.
 async fn apply_service(pass: &Pass<'_>) -> Result<(), Error> {
     let service = servarr_resources::service::build(pass.app).map_err(Error::AppDefaults)?;
-    let name = servarr_resources::common::service_name(pass.app);
-    tracing::debug!(%name, "SSA: applying Service");
-    Api::<Service>::namespaced(pass.client.clone(), &pass.ns)
-        .patch(&name, &pass.pp, &Patch::Apply(&service))
-        .await
-        .map_err(Error::Kube)?;
-    Ok(())
+    pass.apply(Some(service), "Service").await
 }
 
 /// The PVCs use get-or-create, because most of their fields are immutable.

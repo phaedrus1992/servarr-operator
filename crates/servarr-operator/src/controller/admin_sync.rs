@@ -4,10 +4,9 @@ use super::*;
 
 /// Create the API key Secret the first time `apiKeySecret` is reconciled.
 ///
-/// A random 32-byte (64-char hex) key is generated and stored as `api-key`
-/// in the Secret.  For .NET-based apps (Sonarr, Radarr, Lidarr, Prowlarr)
-/// the deployment builder injects the value as the `APP__AUTH__APIKEY` env
-/// var so the app uses the operator-managed key from first startup.
+/// A random 32-character alphanumeric key is generated and stored as `api-key` in the Secret.
+/// For Sonarr, Radarr, Lidarr and Prowlarr the deployment builder sets it as the
+/// `<APP>__AUTH__APIKEY` variable, so the app uses the operator-managed key from its first start.
 ///
 /// The Secret is owned by the ServarrApp so it is garbage-collected when the
 /// ServarrApp is deleted.  An existing Secret is never touched.
@@ -65,11 +64,10 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
     Ok(())
 }
 
-/// Patch a SHA-256 checksum of the admin credentials onto the pod template annotation.
+/// Patch a hash of the admin Secret's `resourceVersion` onto the pod template.
 ///
-/// When the referenced Secret rotates, the annotation changes, which causes
-/// Kubernetes to perform a rolling update of the Deployment so pods restart
-/// with the new `secretKeyRef` env var values.
+/// When the Secret changes, the pods roll, and the next pass writes the account over the API of
+/// the app.
 pub(super) async fn patch_admin_credentials_checksum(
     client: &Client,
     app: &ServarrApp,
@@ -139,11 +137,9 @@ pub(super) async fn patch_admin_credentials_checksum(
     Ok(())
 }
 
-/// Sync admin credentials to apps that support live credential updates.
+/// Write the admin account of `app` over the API of the app.
 ///
-/// Servarr v3 apps (Sonarr/Radarr/Lidarr/Prowlarr) receive credentials via env
-/// vars at startup — handled by the deployment builder and checksum annotation.
-/// This function handles the remaining apps via their respective APIs.
+/// The Servarr v3 apps also get it here. Their checksum annotation only rolls the pods.
 ///
 /// This is idempotent and safe to call on every reconcile cycle. It does not limit how often the
 /// Transmission check runs, because a limit hides a pod restart without authentication (#517).
@@ -488,6 +484,60 @@ mod tests {
             let (status, why) = reason(sync(app_type, account, 500).await);
             assert_eq!((status.as_str(), why.as_str()), expected, "{app_type}");
         }
+    }
+
+    /// The annotation patches that one checksum call makes.
+    async fn checksum_patches(resource_version: Option<&str>) -> Vec<serde_json::Value> {
+        let server = MockServer::start().await;
+        let mut secret = serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": "admin", "namespace": "test" }
+        });
+        if let Some(version) = resource_version {
+            secret["metadata"]["resourceVersion"] = version.into();
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/admin")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(secret))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "Deployment", "metadata": { "name": "app" }
+            })))
+            .mount(&server)
+            .await;
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test" },
+            "spec": { "app": "Sonarr" }
+        }))
+        .expect("app");
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        patch_admin_credentials_checksum(&client, &app, "admin")
+            .await
+            .expect("checksum");
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .filter(|r| r.method.as_str() == "PATCH")
+            .map(|r| serde_json::from_slice(&r.body).expect("patch body"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_checksum_follows_the_resource_version_of_the_secret() {
+        let annotation = |patches: Vec<serde_json::Value>| {
+            patches[0]["spec"]["template"]["metadata"]["annotations"]
+                ["servarr.dev/admin-credentials-checksum"]
+                .clone()
+        };
+        let first = annotation(checksum_patches(Some("1")).await);
+        assert_ne!(first, annotation(checksum_patches(Some("2")).await));
+        assert!(checksum_patches(None).await.is_empty());
     }
 
     #[tokio::test]
