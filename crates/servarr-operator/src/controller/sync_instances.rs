@@ -12,7 +12,8 @@ pub(super) struct Scope<'a> {
     pub(super) cluster_wide: bool,
 }
 
-/// One namespace only.
+/// One namespace only, for the tests. Production code states the watch mode.
+#[cfg(test)]
 impl<'a> From<&'a str> for Scope<'a> {
     fn from(namespace: &'a str) -> Self {
         Self {
@@ -22,21 +23,21 @@ impl<'a> From<&'a str> for Scope<'a> {
     }
 }
 
-/// The namespace that this instance syncs, or `None` when its sync is off.
+/// The namespace that this instance syncs, or `None` when its sync or `autoRemove` is off.
 fn sync_target(app: &ServarrApp) -> Option<String> {
     let scope = match app.spec.app {
         AppType::Prowlarr => app
             .spec
             .prowlarr_sync
             .as_ref()
-            .filter(|s| s.enabled)?
+            .filter(|s| s.enabled && s.auto_remove)?
             .namespace_scope
             .clone(),
         AppType::Seerr => app
             .spec
             .seerr_sync
             .as_ref()
-            .filter(|s| s.enabled)?
+            .filter(|s| s.enabled && s.auto_remove)?
             .namespace_scope
             .clone(),
         _ => return None,
@@ -113,6 +114,11 @@ mod tests {
             prowlarr("local", "media", own.clone()),
             prowlarr("elsewhere", "infra", own),
             prowlarr("off", "media", serde_json::json!({ "enabled": false })),
+            prowlarr(
+                "kept",
+                "media",
+                serde_json::json!({ "enabled": true, "autoRemove": false })
+            ),
         ]);
         mount(&server, CLUSTER, items).await;
 
@@ -144,6 +150,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        assert!(names(&server, true).await.is_err());
+        let error = names(&server, true).await.expect_err("a refused list");
+
+        assert!(
+            matches!(&error, kube::Error::Api(status) if status.code == 403),
+            "{error}"
+        );
     }
 }

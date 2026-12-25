@@ -1265,6 +1265,8 @@ When `autoRemove` is true, apps are removed from Prowlarr when their correspondi
 
 A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
 
 ```yaml
 spec:
@@ -1293,6 +1295,8 @@ When `autoRemove` is true, servers are removed from Seerr when their correspondi
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
 
 ```yaml
 spec:

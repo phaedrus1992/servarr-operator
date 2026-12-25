@@ -210,3 +210,53 @@ async fn a_prowlarr_with_no_key_secret_does_not_stop_the_others() {
         crate::controller::cleanup_classify::CleanupSeverity::Terminal
     );
 }
+
+#[tokio::test]
+async fn a_prowlarr_of_another_namespace_is_cleaned_and_named_with_it() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    mount_event_post_mock(&mock_server).await;
+    let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+    let mut far = app_json(
+        "far",
+        json!({ "app": "Prowlarr", "apiKeySecret": "gone",
+            "prowlarrSync": { "enabled": true, "namespaceScope": "test" } }),
+    );
+    far["metadata"]["namespace"] = "infra".into();
+    Mock::given(method("GET"))
+        .and(path("/apis/servarr.dev/v1alpha1/servarrapps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
+            "metadata": {}, "items": [far]
+        })))
+        .mount(&mock_server)
+        .await;
+    mount_kube_status_error(
+        &mock_server,
+        "/api/v1/namespaces/infra/secrets/gone",
+        403,
+        "seed",
+    )
+    .await;
+
+    let recorder = Recorder::new(client.clone(), "test".into());
+    let scope = crate::controller::sync_instances::Scope {
+        namespace: "test",
+        cluster_wide: true,
+    };
+    let failure = crate::controller::cleanup::cleanup_prowlarr_registration_body(
+        &client,
+        &app,
+        scope,
+        &recorder,
+        &app.object_ref(&()),
+        None,
+    )
+    .await
+    .expect_err("the key of the other namespace is refused");
+
+    assert_eq!(
+        failure.tenant_msg.to_string(),
+        "infra/far: cannot read its API key"
+    );
+}

@@ -117,6 +117,12 @@ fn kept(existing: &[String], prowlarr_done: bool, seerr_done: bool) -> Vec<Strin
 /// failure keeps its finalizer, and the returned error makes `error_policy` requeue. A finalizer
 /// that was never present does not block, even when its cleanup failed.
 async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
+    for (finalizer, kind) in [
+        (PROWLARR_FINALIZER, AppType::Prowlarr),
+        (SEERR_FINALIZER, AppType::Seerr),
+    ] {
+        warn_if_unmatched(pass, finalizer, kind).await;
+    }
     let prowlarr = cleanup_prowlarr_registration(
         pass.client,
         pass.app,
@@ -156,6 +162,29 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     Ok(Action::await_change())
 }
 
+/// Say so when a finalizer is present and no instance syncs the namespace now, because the
+/// finalizer goes with no registration removed. A failed list is left to the cleanup.
+async fn warn_if_unmatched(pass: &Pass<'_>, finalizer: &str, kind: AppType) {
+    if !has_finalizer(pass.app, finalizer) {
+        return;
+    }
+    let found = syncing_instances(pass.client, scope(pass), kind.clone()).await;
+    if !found.is_ok_and(|instances| instances.is_empty()) {
+        return;
+    }
+    warn!(name = %pass.name, %kind, "no instance syncs the namespace; nothing to clean up");
+    pass.publish(TenantEvent {
+        type_: EventType::Warning,
+        reason: "CleanupSkipped",
+        note: TenantSafeMessage::new(format!(
+            "No {kind} with autoRemove syncs this namespace, so none was changed. Remove the \
+             entry for this app by hand if one is left"
+        )),
+        action: "Finalize",
+    })
+    .await;
+}
+
 /// Check if any Prowlarr instance syncs the namespace.
 pub(super) async fn prowlarr_sync_exists(
     client: &Client,
@@ -181,6 +210,7 @@ async fn sync_exists(
         .await
         .inspect_err(|e| {
             warn!(error = %kube_err_summary(e), namespace = %scope.namespace, %kind,
+                cluster_wide = scope.cluster_wide,
                 "failed to list ServarrApps for the sync check; the pass runs again");
         })?;
     Ok(!instances.is_empty())
