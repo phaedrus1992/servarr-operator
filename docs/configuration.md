@@ -536,6 +536,8 @@ Simple toggle to create a NetworkPolicy for the app. When `true`, the operator g
 
 For fine-grained control, use `networkPolicyConfig` instead (it takes precedence over this field).
 
+When an app turns its NetworkPolicy off, the operator deletes the policy that it made.
+
 ```yaml
 spec:
   networkPolicy: true
@@ -1061,6 +1063,7 @@ If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1082,6 +1085,13 @@ The reasons of `BootstrapReady` when it is `False`:
 | `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
 | `ApiKeySecretConflict` | Another writer changed the Secret. The operator tries again. |
 | `CleanuparrUnreachable` | Cleanuparr gives no answer. |
+| `CleanuparrUnexpectedResponse` | Cleanuparr gives an answer that the operator cannot use. |
+| `ServiceUnavailable` | The operator cannot build the Cleanuparr Service URL. |
+| `ApiKeySecretUnreadable` | The operator cannot read the Secret of `apiKeySecret`. |
+| `BootstrapStatusWriteFailed` | The operator cannot record the bootstrap step in the status. |
+| `BootstrapCreateRejected` | Cleanuparr refused to make the account. Check the `adminCredentials` values. |
+| `BootstrapKeyUnavailable` | The operator logged in but cannot read the API key. |
+| `BootstrapVerifyFailed` | Cleanuparr rejects the key that it just returned. |
 
 ---
 
@@ -1517,6 +1527,7 @@ If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
 
 The reasons of `BootstrapReady` when it is `False`:
 

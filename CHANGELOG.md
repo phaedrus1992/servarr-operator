@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator records the rules that it makes, and turns a rule off when it leaves the spec. It reports a rule of yours with the same name and does not change it, and it never deletes a rule (#971, #979).
 - Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
 - Set up the Houndarr admin account. With `adminCredentials` on a Houndarr app, the operator makes the account on first run and logs in to verify it. The `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#786).
+- Publish a `FirstRunRoutesOpen` Warning Event when a Cleanuparr or Houndarr app with `adminCredentials` has no verified login and no NetworkPolicy restriction applies (#1000).
 - Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
 - Add `tagDetectedItems` to `downloadLoopDetection`. When `true`, the operator adds a `looping` tag to the parent entity of each detected item. Sonarr tags the series, Radarr the movie, and Lidarr the artist. The operator keeps every existing tag and never removes one. A tag write failure is visible and does not remove the detection result (#933).
@@ -118,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Delete the NetworkPolicy of an app that turns `networkPolicy` off. The old policy stayed in the cluster and kept restricting the app. Upgrade the Helm chart too, because the delete needs new RBAC verbs (#1000).
 - Read a user name and a password from one Secret with one request, so a rotation during a reconcile cannot mix an old value with a new one (#1027).
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
 - Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
