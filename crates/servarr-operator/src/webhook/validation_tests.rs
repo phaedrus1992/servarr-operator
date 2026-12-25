@@ -202,3 +202,32 @@ async fn validate_spec_checks_a_deleting_object_with_no_old_object() {
     let message = result.expect_err("without an old object the delete skip does not apply");
     assert!(message.contains("cpu"), "{message}");
 }
+
+#[test]
+fn a_media_stack_names_each_bad_quantity() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "storageSize": "lots" },
+            "apps": [{
+                "app": "Sonarr",
+                "resources": { "limits": { "cpu": "fast" } }
+            }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("two bad quantities");
+
+    assert!(message.contains("nfs.storageSize (lots)"), "{message}");
+    assert!(message.contains("resources.limits.cpu (fast)"), "{message}");
+}
+
+#[test]
+fn a_media_stack_with_good_quantities_passes() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Sonarr" }] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}

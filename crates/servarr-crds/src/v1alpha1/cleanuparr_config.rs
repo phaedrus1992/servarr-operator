@@ -194,7 +194,7 @@ impl CleanuparrOrphanedFiles {
 }
 
 /// A directory must be absolute, hold no `.` or `..` part, and not be the root.
-fn check_directory(dir: &str) -> Result<(), &'static str> {
+pub(crate) fn check_directory(dir: &str) -> Result<(), &'static str> {
     let Some(rest) = dir.strip_prefix('/') else {
         return Err("the path must be absolute");
     };

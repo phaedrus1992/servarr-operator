@@ -25,6 +25,7 @@ pub async fn run(client: kube::Client, config: WebhookConfig) -> anyhow::Result<
     let state = Arc::new(WebhookState { client });
     let app = Router::new()
         .route("/validate-servarrapp", post(validate_handler))
+        .route("/validate-mediastack", post(validate_handler))
         .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

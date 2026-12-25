@@ -6,6 +6,7 @@ use tracing::{debug, warn};
 
 use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
+use servarr_crds::MediaStackSpec;
 use settings::{
     validate_admin_credentials, validate_admin_secret_not_derived, validate_app_config_match,
     validate_backup_retention, validate_backup_schedule, validate_cleanuparr_config,
@@ -13,7 +14,10 @@ use settings::{
     validate_indexer_definition_names, validate_seerr_migration, validate_transmission_settings,
 };
 use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
-use storage::{validate_persistence_collisions, validate_removed_default_volumes};
+use storage::{
+    check_size, validate_nfs_paths, validate_persistence_collisions,
+    validate_removed_default_volumes, validate_volume_sizes,
+};
 
 mod file_server;
 mod quantity;
@@ -23,6 +27,57 @@ mod ssh;
 mod storage;
 
 /// Validate a ServarrApp spec. Returns `Ok(())` on success or `Err(message)`.
+/// Check the quantities of a `MediaStack` through the apps that it makes (#1084).
+pub(super) fn validate_media_stack(
+    object: &serde_json::Value,
+    old_object: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    if is_unchanged_delete(object, old_object) {
+        return Ok(());
+    }
+    let spec = object
+        .get("spec")
+        .ok_or_else(|| "missing spec field".to_string())?;
+    let stack: MediaStackSpec =
+        serde_json::from_value(spec.clone()).map_err(|e| format!("invalid spec: {e}"))?;
+
+    let mut errors = Vec::new();
+    if let Some(ref nfs) = stack.nfs {
+        check_size("nfs.storageSize", &nfs.storage_size, &mut errors);
+    }
+    for app in &stack.apps {
+        let children = app
+            .expand(
+                "stack",
+                "default",
+                stack.defaults.as_ref(),
+                stack.nfs.as_ref(),
+            )
+            .map_err(|e| format!("invalid spec: {e}"))?;
+        for (name, child) in children {
+            let mut found = Vec::new();
+            validate_resource_bounds(&child, &mut found);
+            validate_volume_sizes(child.persistence.as_ref(), &mut found);
+            validate_nfs_paths(child.persistence.as_ref(), &mut found);
+            errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// A rule that a stored object breaks must not block the removal of its finalizer. Only an
+/// unchanged spec passes, so a delete cannot smuggle in a refused one.
+fn is_unchanged_delete(object: &serde_json::Value, old_object: Option<&serde_json::Value>) -> bool {
+    object
+        .pointer("/metadata/deletionTimestamp")
+        .is_some_and(serde_json::Value::is_string)
+        && old_object.is_some_and(|old| old.get("spec") == object.get("spec"))
+}
+
 pub(super) async fn validate_spec(
     object: &serde_json::Value,
     old_object: Option<&serde_json::Value>,
@@ -30,13 +85,7 @@ pub(super) async fn validate_spec(
     namespace: &str,
     client: &Client,
 ) -> Result<(), String> {
-    // A rule that a stored object breaks must not block the removal of its finalizer.
-    // Only an unchanged spec passes, so a delete cannot smuggle in a refused one.
-    if object
-        .pointer("/metadata/deletionTimestamp")
-        .is_some_and(serde_json::Value::is_string)
-        && old_object.is_some_and(|old| old.get("spec") == object.get("spec"))
-    {
+    if is_unchanged_delete(object, old_object) {
         debug!(
             operation,
             namespace, "object is being deleted; spec is unchanged"
@@ -79,6 +128,9 @@ pub(super) async fn validate_spec(
     // names/paths, same-list duplicate names, and non-canonical '..' mountPaths) — the same
     // checks AppDefaults::resolve_persistence runs at reconcile time (#486)
     validate_persistence_collisions(&parsed, &mut errors);
+
+    validate_nfs_paths(parsed.persistence.as_ref(), &mut errors);
+    validate_volume_sizes(parsed.persistence.as_ref(), &mut errors);
 
     // Rule 5b: removedDefaultVolumes must name an actual default volume
     validate_removed_default_volumes(&parsed, &mut errors);

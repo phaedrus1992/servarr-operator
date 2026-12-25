@@ -33,4 +33,26 @@ webhooks:
         - key: kubernetes.io/metadata.name
           operator: NotIn
           values: ["kube-system"]
+  - name: validate.mediastack.servarr.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    rules:
+      - apiGroups: ["servarr.dev"]
+        apiVersions: ["v1alpha1"]
+        resources: ["mediastacks"]
+        operations: ["CREATE", "UPDATE"]
+        scope: Namespaced
+    clientConfig:
+      service:
+        name: servarr-operator-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-mediastack
+        port: 443
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system"]
 {{- end }}

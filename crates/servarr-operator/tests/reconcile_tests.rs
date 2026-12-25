@@ -2530,10 +2530,10 @@ async fn test_media_stack_reconcile_orphan_cleanup_runs_before_apply() {
     let strip_body: serde_json::Value = requests[strip_pvc_owner_idx]
         .body_json()
         .expect("PVC patch body should be valid JSON");
-    assert!(
-        strip_body["metadata"]["ownerReferences"].is_null(),
-        "PVC patch must null out ownerReferences to detach it from the deleted child, got: \
-         {strip_body}"
+    assert_eq!(
+        strip_body["metadata"]["ownerReferences"],
+        serde_json::json!([{ "$patch": "delete", "uid": "sa-uid-orphan" }]),
+        "the patch must remove the reference of the deleted child only, got: {strip_body}"
     );
 
     let delete_body: serde_json::Value = requests[delete_orphan_idx]

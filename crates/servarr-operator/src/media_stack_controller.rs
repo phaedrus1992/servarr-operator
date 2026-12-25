@@ -695,13 +695,17 @@ async fn detach_pvc_owner_refs<'a>(
     pvc_api: &Api<PersistentVolumeClaim>,
     name: &str,
     child_name: &str,
+    child_uid: Option<&str>,
     pvc_names: impl Iterator<Item = &'a str>,
 ) -> Option<DetachFailureCause> {
     let mut detach_failure: Option<DetachFailureCause> = None;
     for pvc_name in pvc_names {
-        let detach = serde_json::json!({ "metadata": { "ownerReferences": null } });
+        // `ownerReferences` merges by UID, so the other owners of the PVC stay.
+        let detach = serde_json::json!({ "metadata": { "ownerReferences": [
+            { "$patch": "delete", "uid": child_uid.unwrap_or_default() }
+        ] } });
         match pvc_api
-            .patch(pvc_name, &PatchParams::default(), &Patch::Merge(detach))
+            .patch(pvc_name, &PatchParams::default(), &Patch::Strategic(detach))
             .await
         {
             Ok(_) => {}
@@ -867,7 +871,14 @@ async fn cleanup_orphaned_children(
                 // refused config claim still detaches its ownerReference instead of being
                 // garbage-collected with the child (#820).
                 let pvc_names: Vec<&str> = plan.claim_names.iter().map(String::as_str).collect();
-                detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter()).await
+                detach_pvc_owner_refs(
+                    pvc_api,
+                    name,
+                    &child_name,
+                    child.metadata.uid.as_deref(),
+                    pvc_names.into_iter(),
+                )
+                .await
             }
             Err(e) => {
                 // Not a `kube::Error` -- `pvc::build_all` has two independent causes (see its
@@ -900,8 +911,14 @@ async fn cleanup_orphaned_children(
                             .filter(|pvc| pvc_owned_by(pvc, child_uid))
                             .filter_map(|pvc| pvc.metadata.name.as_deref())
                             .collect();
-                        detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter())
-                            .await
+                        detach_pvc_owner_refs(
+                            pvc_api,
+                            name,
+                            &child_name,
+                            child.metadata.uid.as_deref(),
+                            pvc_names.into_iter(),
+                        )
+                        .await
                     }
                     Err(list_err) => {
                         warn!(

@@ -1,3 +1,4 @@
+use servarr_crds::PersistenceSpec;
 use servarr_crds::*;
 
 use super::super::testhelpers::minimal_spec;
@@ -209,4 +210,43 @@ fn removed_default_volumes_empty_ok() {
     let mut errors = Vec::new();
     validate_removed_default_volumes(&spec, &mut errors);
     assert!(errors.is_empty());
+}
+
+#[test]
+fn a_claim_size_that_is_no_quantity_is_refused() {
+    let persistence: PersistenceSpec = serde_json::from_value(serde_json::json!({
+        "volumes": [
+            { "name": "config", "mountPath": "/config", "size": "ten" },
+            { "name": "data", "mountPath": "/data", "size": "10Gi" },
+            { "name": "unset", "mountPath": "/unset" }
+        ]
+    }))
+    .expect("persistence");
+    let mut errors = Vec::new();
+
+    validate_volume_sizes(Some(&persistence), &mut errors);
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("'config'"), "{errors:?}");
+}
+
+#[test]
+fn an_nfs_path_with_an_empty_or_dot_part_is_refused() {
+    for (path, refused) in [
+        ("/", false),
+        ("/volume1/tv/", false),
+        ("/volume1//tv", true),
+        ("/volume1/../tv", true),
+        ("/volume1/./tv", true),
+    ] {
+        let persistence: PersistenceSpec = serde_json::from_value(serde_json::json!({
+            "nfsMounts": [{ "name": "tv", "server": "nas", "path": path, "mountPath": "/tv" }]
+        }))
+        .expect("persistence");
+        let mut errors = Vec::new();
+
+        validate_nfs_paths(Some(&persistence), &mut errors);
+
+        assert_eq!(!errors.is_empty(), refused, "{path}: {errors:?}");
+    }
 }
