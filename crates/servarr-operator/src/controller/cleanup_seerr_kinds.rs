@@ -12,132 +12,85 @@ fn server_id(id: f64) -> Option<i32> {
     whole.then_some(id as i32)
 }
 
-/// Uniform view of the Seerr registered-server settings the cleanup path needs, so the
-/// Sonarr/Radarr arms share one implementation.
-///
-/// Stays `pub(super)` against `hawk::unnecessary_restricted_visibility`, which reports it as
-/// private-capable (#728). It bounds `SeerrAppKind::Server`, and that trait is `pub(super)`, so
-/// making this one private raises rustc's `private_bounds` warning instead. The two visibilities
-/// must match.
-pub(super) trait SeerrServerSettings {
-    fn hostname(&self) -> &str;
-    fn port(&self) -> f64;
-    /// `None` when the Seerr entry carries no id. A missing id must never become 0,
-    /// because a delete of id 0 addresses the wrong server (#review).
-    fn id(&self) -> Option<i32>;
+/// The server type that Seerr registers for an app.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SeerrKind {
+    Sonarr,
+    Radarr,
 }
 
-impl SeerrServerSettings for overseerr::models::SonarrSettings {
-    fn hostname(&self) -> &str {
-        &self.hostname
-    }
-    fn port(&self) -> f64 {
-        self.port
-    }
-    fn id(&self) -> Option<i32> {
-        self.id.and_then(server_id)
-    }
+/// The fields of one registered server that the cleanup reads.
+struct Server {
+    /// `None` when the entry carries no usable id. A missing id must never become 0,
+    /// because a delete of id 0 addresses the wrong server.
+    id: Option<i32>,
+    hostname: String,
+    port: f64,
 }
 
-impl SeerrServerSettings for overseerr::models::RadarrSettings {
-    fn hostname(&self) -> &str {
-        &self.hostname
+impl SeerrKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sonarr => "Sonarr",
+            Self::Radarr => "Radarr",
+        }
     }
-    fn port(&self) -> f64 {
-        self.port
-    }
-    fn id(&self) -> Option<i32> {
-        self.id.and_then(server_id)
-    }
-}
 
-/// Per-app Seerr operations (Sonarr/Radarr) so the cleanup helper is generic over the
-/// registered-server settings type.
-pub(super) trait SeerrAppKind {
-    type Server: SeerrServerSettings;
-    fn name(&self) -> &'static str;
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>>;
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
+    async fn list(
+        self,
+        client: &servarr_api::SeerrClient,
+    ) -> Result<Vec<Server>, servarr_api::ApiError> {
+        let server = |id: Option<f64>, hostname, port| Server {
+            id: id.and_then(server_id),
+            hostname,
+            port,
+        };
+        Ok(match self {
+            Self::Sonarr => client
+                .list_sonarr()
+                .await?
+                .into_iter()
+                .map(|s| server(s.id, s.hostname, s.port))
+                .collect(),
+            Self::Radarr => client
+                .list_radarr()
+                .await?
+                .into_iter()
+                .map(|s| server(s.id, s.hostname, s.port))
+                .collect(),
+        })
+    }
+
+    async fn delete(
+        self,
+        client: &servarr_api::SeerrClient,
         id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>>;
-}
-
-pub(super) struct SonarrSeerr;
-
-impl SeerrAppKind for SonarrSeerr {
-    type Server = overseerr::models::SonarrSettings;
-
-    fn name(&self) -> &'static str {
-        "Sonarr"
-    }
-
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>> {
-        Box::pin(client.list_sonarr())
-    }
-
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-        id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>> {
-        Box::pin(client.delete_sonarr(id))
-    }
-}
-
-pub(super) struct RadarrSeerr;
-
-impl SeerrAppKind for RadarrSeerr {
-    type Server = overseerr::models::RadarrSettings;
-
-    fn name(&self) -> &'static str {
-        "Radarr"
-    }
-
-    fn list<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<Self::Server>, servarr_api::ApiError>> {
-        Box::pin(client.list_radarr())
-    }
-
-    fn delete<'a>(
-        &'a self,
-        client: &'a servarr_api::SeerrClient,
-        id: i32,
-    ) -> futures::future::BoxFuture<'a, Result<(), servarr_api::ApiError>> {
-        Box::pin(client.delete_radarr(id))
+    ) -> Result<(), servarr_api::ApiError> {
+        match self {
+            Self::Sonarr => client.delete_sonarr(id).await,
+            Self::Radarr => client.delete_radarr(id).await,
+        }
     }
 }
 
 /// Remove one registered server (Sonarr or Radarr) matching `app_hostname:port` from Seerr.
 /// Returns `true` when a server was removed so the caller publishes the Normal event.
-pub(super) async fn seerr_remove_server<K>(
+pub(super) async fn seerr_remove_server(
     seerr_client: &servarr_api::SeerrClient,
     app: &ServarrApp,
     app_hostname: &str,
     port: i32,
-    kind: K,
-) -> Result<bool, CleanupFailure>
-where
-    K: SeerrAppKind,
-{
+    kind: SeerrKind,
+) -> Result<bool, CleanupFailure> {
     let existing = kind.list(seerr_client).await.cleanup_map_err_transient(
         &format!("failed to list Seerr {} servers", kind.name()),
         |e| e.log_summary(),
     )?;
     if let Some(registered) = existing
         .iter()
-        .find(|s| s.hostname() == app_hostname && s.port() == f64::from(port))
+        .find(|s| s.hostname == app_hostname && s.port == f64::from(port))
     {
-        let Some(id) = registered.id() else {
+        let Some(id) = registered.id else {
             // Deleting id 0 would address the wrong server, and the 404 that follows
             // classifies as Terminal, which would release the finalizer and leave the
             // real registration behind. Fail Transient instead.

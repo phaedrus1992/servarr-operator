@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use super::cleanup_classify::{CleanupFailure, CleanupMapErr, CleanupSeverity, cleanup_err_new};
 use super::cleanup_events::publish_cleanup_normal;
-use super::cleanup_seerr_kinds::{RadarrSeerr, SonarrSeerr, seerr_remove_server};
+use super::cleanup_seerr_kinds::{SeerrKind, seerr_remove_server};
 
 /// The deleted app, and what a cleanup call needs.
 pub(super) struct Deleted<'a> {
@@ -158,22 +158,16 @@ impl Deleted<'_> {
         port: i32,
     ) -> Result<(), CleanupFailure> {
         // Seerr holds Sonarr and Radarr servers only, so another app needs no call.
-        if !matches!(self.app.spec.app, AppType::Sonarr | AppType::Radarr) {
-            return Ok(());
-        }
+        let kind = match self.app.spec.app {
+            AppType::Sonarr => SeerrKind::Sonarr,
+            AppType::Radarr => SeerrKind::Radarr,
+            _ => return Ok(()),
+        };
         let Some((url, key)) = self.connect("Seerr", seerr).await? else {
             return Ok(());
         };
         let client = servarr_api::SeerrClient::new(&url, &key);
-        let removed = match self.app.spec.app {
-            AppType::Sonarr => {
-                seerr_remove_server(&client, self.app, hostname, port, SonarrSeerr).await
-            }
-            AppType::Radarr => {
-                seerr_remove_server(&client, self.app, hostname, port, RadarrSeerr).await
-            }
-            _ => Ok(false),
-        };
+        let removed = seerr_remove_server(&client, self.app, hostname, port, kind).await;
         if tolerate_absent(removed, &seerr.name_any())? == Some(true) {
             let from = format!("Seerr {}", seerr.name_any());
             self.publish("SeerrCleanup", &from).await;

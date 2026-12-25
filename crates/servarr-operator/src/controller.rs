@@ -72,6 +72,7 @@ mod cleanup_classify;
 mod cleanup_events;
 mod cleanup_instances;
 mod cleanup_seerr_kinds;
+mod sync_instances;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
 use download_health::check_download_client_health;
@@ -508,7 +509,7 @@ mod tests {
     mod primary_apps;
 
     use super::cleanup::{
-        SonarrSeerr, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
+        SeerrKind, cleanup_prowlarr_registration_body, cleanup_seerr_registration_body,
         seerr_remove_server,
     };
     use super::cleanup_classify::{ClassifyCleanupSeverity, CleanupSeverity, RetryOutlook};
@@ -9286,9 +9287,15 @@ mod tests {
         let seerr_client = servarr_api::SeerrClient::new(&o_server.uri(), "test-key");
         let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
 
-        let err = seerr_remove_server(&seerr_client, &app, "my-sonarr.test.svc", 8989, SonarrSeerr)
-            .await
-            .expect_err("a 404 on Seerr's Sonarr-servers LIST is transient, not proof of absence");
+        let err = seerr_remove_server(
+            &seerr_client,
+            &app,
+            "my-sonarr.test.svc",
+            8989,
+            SeerrKind::Sonarr,
+        )
+        .await
+        .expect_err("a 404 on Seerr's Sonarr-servers LIST is transient, not proof of absence");
 
         assert_eq!(
             err.severity,

@@ -1,5 +1,6 @@
 //! The Prowlarr and Seerr cleanup finalizers of the Servarr v3 apps.
 
+use super::sync_instances::syncing_instances;
 use super::*;
 
 /// What the finalizer step leaves for the rest of the pass.
@@ -147,36 +148,30 @@ async fn clean_up(pass: &Pass<'_>) -> Result<Action, Error> {
     Ok(Action::await_change())
 }
 
-/// Check if any Prowlarr instance with prowlarr_sync.enabled exists in the namespace.
+/// Check if any Prowlarr instance syncs the namespace.
 pub(super) async fn prowlarr_sync_exists(
     client: &Client,
     namespace: &str,
 ) -> Result<bool, kube::Error> {
-    use kube::api::ListParams;
-    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
-        warn!(error = %kube_err_summary(e), %namespace,
-            "failed to list ServarrApps for prowlarr-sync check; the pass runs again");
-    })?;
-    Ok(list.iter().any(|a| {
-        a.spec.app == AppType::Prowlarr && a.spec.prowlarr_sync.as_ref().is_some_and(|s| s.enabled)
-    }))
+    sync_exists(client, namespace, AppType::Prowlarr).await
 }
 
-/// Check if any Seerr instance with seerr_sync.enabled exists in the namespace.
+/// Check if any Seerr instance syncs the namespace.
 pub(super) async fn seerr_sync_exists(
     client: &Client,
     namespace: &str,
 ) -> Result<bool, kube::Error> {
-    use kube::api::ListParams;
-    let api = Api::<ServarrApp>::namespaced(client.clone(), namespace);
-    let list = api.list(&ListParams::default()).await.inspect_err(|e| {
-        warn!(error = %kube_err_summary(e), %namespace,
-            "failed to list ServarrApps for seerr-sync check; the pass runs again");
-    })?;
-    Ok(list.iter().any(|a| {
-        a.spec.app == AppType::Seerr && a.spec.seerr_sync.as_ref().is_some_and(|s| s.enabled)
-    }))
+    sync_exists(client, namespace, AppType::Seerr).await
+}
+
+async fn sync_exists(client: &Client, namespace: &str, kind: AppType) -> Result<bool, kube::Error> {
+    let instances = syncing_instances(client, namespace, kind)
+        .await
+        .inspect_err(|e| {
+            warn!(error = %kube_err_summary(e), %namespace,
+                "failed to list ServarrApps for the sync check; the pass runs again");
+        })?;
+    Ok(!instances.is_empty())
 }
 
 #[cfg(test)]
@@ -354,7 +349,7 @@ mod tests {
             ]
         });
         Mock::given(method("GET"))
-            .and(path(base))
+            .and(path("/apis/servarr.dev/v1alpha1/servarrapps"))
             .respond_with(ResponseTemplate::new(200).set_body_json(list))
             .mount(&server)
             .await;
