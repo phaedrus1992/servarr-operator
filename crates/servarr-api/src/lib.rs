@@ -36,7 +36,7 @@ pub use houndarr::{
     validate_account as validate_houndarr_account,
 };
 pub use jellyfin::JellyfinClient;
-pub use k8s::{SecretError, read_secret_key};
+pub use k8s::{SecretError, read_secret_key, read_secret_keys};
 pub use maintainerr::MaintainerrClient;
 pub use plex::PlexClient;
 pub use prowlarr::ProwlarrClient;

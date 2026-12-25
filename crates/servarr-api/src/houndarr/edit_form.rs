@@ -529,11 +529,6 @@ mod tests {
             proptest::prop_assert_eq!(form.modes(), expected);
         }
     }
-}
-
-#[cfg(test)]
-mod option_value_tests {
-    use super::*;
 
     #[test]
     fn an_empty_option_without_a_value_submits_an_empty_string() {

@@ -41,6 +41,7 @@ mod backup_schedule;
 pub(crate) use backup_schedule::normalize_backup_schedule;
 mod admin_account;
 mod backup_prune;
+mod bootstrap_requeue;
 mod cleanuparr_bootstrap;
 mod cleanuparr_downloads;
 mod cleanuparr_settings;
@@ -1257,7 +1258,7 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
     let requeue = Duration::from_secs(requeue_secs);
-    let requeue = houndarr_bootstrap::requeue_after(
+    let requeue = bootstrap_requeue::requeue_after(
         requeue,
         [cleanuparr_bootstrap.retry, houndarr_bootstrap.retry],
     );
@@ -1455,30 +1456,15 @@ async fn sync_admin_credentials(
     // #517: the Transmission check runs on each reconcile. A time limit on it would hide a
     // pod restart that brought the daemon back without authentication.
 
-    let username = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "username").await
-    {
-        Ok(v) => v,
+    // One request, so a rotation between two reads cannot mix an old and a new value.
+    let keys = ["username", "password"];
+    let read = servarr_api::read_secret_keys(client, ns, &ac.secret_name, keys).await;
+    let [username, password] = match read {
+        Ok(values) => values,
         Err(e) => {
             warn!(
                 app = %app.name_any(), error = %e.log_summary(),
-                "admin-credentials: failed to read username"
-            );
-            return Some(Condition {
-                condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
-                status: "Unknown".to_string(),
-                reason: "SecretReadError".to_string(),
-                message: e.public_summary(),
-                last_transition_time: now,
-            });
-        }
-    };
-    let password = match servarr_api::read_secret_key(client, ns, &ac.secret_name, "password").await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(
-                app = %app.name_any(), error = %e.log_summary(),
-                "admin-credentials: failed to read password"
+                "admin-credentials: failed to read the account"
             );
             return Some(Condition {
                 condition_type: condition_types::ADMIN_CREDENTIALS_CONFIGURED.to_string(),
@@ -3587,6 +3573,10 @@ fn json_is_subset(desired: &serde_json::Value, actual: &serde_json::Value) -> bo
 
 #[cfg(test)]
 mod api_key_secret_tests;
+
+#[cfg(test)]
+#[path = "controller/api_key_need_tests.rs"]
+mod api_key_need_tests;
 
 #[cfg(test)]
 mod tests {

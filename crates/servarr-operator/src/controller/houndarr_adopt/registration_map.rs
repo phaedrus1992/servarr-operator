@@ -20,7 +20,7 @@ const MAP_KEY: &str = "registrations.json";
 /// One entry per managed instance. The operator writes an entry when it
 /// registers a new instance or adopts a name-only one, and reads it to find
 /// the instance to update on a later reconcile.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct RegistrationMap {
     /// The Kubernetes UID of each source app, mapped to its Houndarr ID.
     #[serde(default)]
@@ -127,3 +127,7 @@ pub(super) async fn write_map(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "registration_map_tests.rs"]
+mod tests;
