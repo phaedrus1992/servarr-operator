@@ -938,3 +938,4 @@ to stop leaking raw upstream/Kubernetes errors into tenant-visible status and Ev
 [1.0.2]: https://github.com/phaedrus1992/servarr-operator/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/phaedrus1992/servarr-operator/compare/50a4a1eb98121d552a37ba8dcf6f38043478d8d5...v1.0.0
+\n\n### Security\n\n- Accept a cosign signature only from the refs that sign a release: a `v*` tag for the images and charts, and `main` or a release branch for the file server image (#1128).\n

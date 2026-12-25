@@ -96,4 +96,24 @@ for step in sign verify; do
   [[ "$(grep -c '^sign ' "$work/log")" -eq 3 ]] || fail "a failed $step must be tried 3 times"
 done
 
+# Each published identity pattern names the refs that sign a release (#1128).
+root="$script_dir/.."
+base=https://github.com/phaedrus1992/servarr-operator/.github/workflows
+patterns=0
+while IFS= read -r pattern; do
+  patterns=$((patterns + 1))
+  if [[ $pattern == *file-server-image* ]]; then
+    good="$base/file-server-image.yaml@refs/heads/release/2.x"
+    bad="$base/file-server-image.yaml@refs/heads/feat/x"
+  else
+    good="$base/_publish.yaml@refs/tags/v2.0.0"
+    bad="$base/_publish.yaml@refs/heads/main"
+  fi
+  [[ $good =~ $pattern ]] || fail "an identity pattern rejects $good: $pattern"
+  [[ ! $bad =~ $pattern ]] || fail "an identity pattern accepts $bad: $pattern"
+done < <(grep -ohE "'[^']*github\\\\\.com/phaedrus1992/[^']*'" "$root/scripts/push-chart.sh" \
+  "$root/.github/workflows/_publish.yaml" "$root/.github/workflows/file-server-image.yaml" \
+  "$root/docs/image-verification.md" | tr -d "'")
+[[ $patterns -eq 7 ]] || fail "expected 7 identity patterns, found $patterns"
+
 echo "push-chart.sh tests passed"

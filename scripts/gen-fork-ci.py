@@ -40,7 +40,7 @@ REPLACED_KEYS = ("name", "on", "concurrency")
 IS_FORK = "github.event.pull_request.head.repo.full_name != github.repository"
 JOB_LINE = re.compile(r"  ([A-Za-z_][A-Za-z0-9_-]*):")
 STEP_START = "      - "
-CACHE_ACTION = "uses: Swatinem/rust-cache@"
+CACHE_ACTION = "Swatinem/rust-cache@"
 # Actions that cache unless told otherwise, with the input that stops it.
 CACHE_INPUTS = {
     "astral-sh/setup-uv": "enable-cache: false",
@@ -104,12 +104,16 @@ def split_parts(lines: list[str]) -> list[list[str]]:
     """Split the lines under `jobs:` into job headers, job keys, and single steps."""
     parts: list[list[str]] = [[]]
     pending: list[str] = []
+    at_steps = False
     for line in lines:
         if is_lead_in(line):
             pending.append(line)
             continue
         if line.startswith("    - "):
             raise ValueError(f"write each step with a six-space '- ': {line!r}")
+        if at_steps and not line.startswith(STEP_START):
+            raise ValueError(f"write each step with a six-space '- ': {line!r}")
+        at_steps = line.rstrip() == "    steps:"
         if is_job(line) or is_job_key(line) or line.startswith(STEP_START):
             parts.append(pending)
         else:
@@ -120,11 +124,16 @@ def split_parts(lines: list[str]) -> list[list[str]]:
     return parts
 
 
+def is_use_of(line: str, action: str) -> bool:
+    """Tell if a line is the `uses:` key of a step, and names `action`."""
+    return line.lstrip().removeprefix("- ").startswith(f"uses: {action}")
+
+
 def disable_cache(step: list[str]) -> list[str]:
     """Add the no-cache input to a step that uses an action in CACHE_INPUTS."""
     for action, setting in CACHE_INPUTS.items():
         uses = next(
-            (i for i, line in enumerate(step) if f"uses: {action}@" in line), None
+            (i for i, line in enumerate(step) if is_use_of(line, f"{action}@")), None
         )
         if uses is None:
             continue
@@ -155,7 +164,7 @@ def convert_part(part: list[str]) -> list[str]:
         return [*part[: code[0]], *guard_job(first), *part[code[0] + 1 :]]
     if first.startswith(("    if:", "    name:")):
         raise ValueError(f"a job has its own {first.strip()!r}; the fork guard needs that key")
-    if any(CACHE_ACTION in part[i] for i in code):
+    if any(is_use_of(part[i], CACHE_ACTION) for i in code):
         return []
     return disable_cache(part)
 
