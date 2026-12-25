@@ -4,6 +4,8 @@ use servarr_api::k8s::{kube_err_public_summary, kube_err_summary};
 use servarr_crds::{ServarrApp, ServarrAppSpec};
 use tracing::{debug, warn};
 
+pub(crate) use storage::check_size;
+
 use file_server::validate_file_server;
 use resources::{validate_gateway_hosts, validate_port_ranges, validate_resource_bounds};
 use servarr_crds::MediaStackSpec;
@@ -15,8 +17,8 @@ use settings::{
 };
 use ssh::{validate_ssh_bastion_inputs, validate_ssh_security_context};
 use storage::{
-    check_size, validate_nfs_paths, validate_persistence_collisions,
-    validate_removed_default_volumes, validate_volume_sizes,
+    validate_nfs_paths, validate_persistence_collisions, validate_removed_default_volumes,
+    validate_volume_sizes,
 };
 
 mod file_server;
@@ -41,7 +43,7 @@ pub(super) fn validate_media_stack(
         serde_json::from_value(spec.clone()).map_err(|e| format!("invalid spec: {e}"))?;
 
     let mut errors = Vec::new();
-    if let Some(ref nfs) = stack.nfs {
+    if let Some(nfs) = stack.nfs.as_ref().filter(|nfs| nfs.deploy_in_cluster()) {
         check_size("nfs.storageSize", &nfs.storage_size, &mut errors);
     }
     let name = object["metadata"]["name"].as_str().unwrap_or_default();

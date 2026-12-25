@@ -4532,3 +4532,31 @@ async fn a_refused_admin_secret_publishes_the_skipped_rollout() {
         "the skipped rollout must be published"
     );
 }
+
+#[tokio::test]
+async fn test_media_stack_reports_a_bad_nfs_storage_size() {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut stack = make_media_stack("my-stack", "test");
+    stack.spec.nfs =
+        Some(serde_json::from_value(json!({ "storageSize": "0" })).expect("a valid NFS spec"));
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/mediastacks/my-stack/status",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(mediastack_response("my-stack", "test")),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let result = servarr_operator::media_stack_controller::reconcile(Arc::new(stack), ctx).await;
+
+    assert_eq!(result.ok(), Some(Action::requeue(Duration::from_secs(60))));
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    let [status] = requests.as_slice() else {
+        panic!("only the status is written, got {}", requests.len());
+    };
+    let body = String::from_utf8_lossy(&status.body);
+    assert!(body.contains("InvalidNfsStorageSize"), "{body}");
+}

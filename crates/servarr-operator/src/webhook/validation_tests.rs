@@ -157,7 +157,7 @@ async fn validate_spec_allows_an_object_that_is_being_deleted() {
 }
 
 #[tokio::test]
-async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
+async fn validate_spec_skips_only_an_unchanged_spec() {
     let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
     let object = |cpu: &str, deleted: serde_json::Value| {
         serde_json::json!({
@@ -270,4 +270,37 @@ fn a_media_stack_app_with_a_reserved_mount_path_is_refused() {
     let message = validate_media_stack(&object, None).expect_err("a reserved path");
 
     assert!(message.contains("reserved by the operator"), "{message}");
+}
+
+#[tokio::test]
+async fn validate_spec_checks_nfs_paths_and_volume_sizes() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = serde_json::json!({ "spec": { "app": "Sonarr", "persistence": {
+        "volumes": [{ "name": "scratch", "mountPath": "/scratch", "size": "0" }],
+        "nfsMounts": [{ "name": "tv", "server": "nas", "path": "tv", "mountPath": "/tv" }]
+    } } });
+
+    let result = validate_spec(&object, None, "UPDATE", "media", &client).await;
+
+    let message = result.expect_err("a bad size and a bad path");
+    assert!(message.contains("'scratch': size (0)"), "{message}");
+    assert!(message.contains("must be absolute"), "{message}");
+}
+
+#[test]
+fn a_media_stack_checks_child_paths_and_only_a_used_storage_size() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "externalServer": "nas", "storageSize": "0" },
+            "apps": [{ "app": "Sonarr", "persistence": {
+                "volumes": [{ "name": "scratch", "mountPath": "/scratch", "size": "0" }]
+            } }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a bad child size");
+
+    assert!(message.contains("'scratch': size (0)"), "{message}");
+    assert!(!message.contains("nfs.storageSize"), "{message}");
 }
