@@ -21,17 +21,21 @@ The hooks run `cargo fmt`, `actionlint`, `zizmor`, `helm lint`, `cargo clippy`, 
 `cargo hawk` (dead/unnecessary-pub lint). Each hook runs on push, except the manual smoke test.
 
 `cargo hawk` needs [cargo-hawk](https://github.com/astral-sh/hawk), which hooks compiler internals.
-cargo-hawk 0.1.18 does not compile with Rust 1.101.0, so the hook and CI both use Rust 1.100.1 ([#1076](https://github.com/phaedrus1992/servarr-operator/issues/1076)).
-Install the toolchain and the tool once:
+`scripts/hawk.sh` holds the cargo-hawk version and the Rust toolchain that it needs, and both the hook and CI call it.
+Install the pair with:
 
 ```bash
-rustup toolchain install 1.100.1 --profile minimal --component rustc-dev,llvm-tools-preview
-RUSTC_BOOTSTRAP=1 cargo +1.100.1 install --locked --force cargo-hawk --version 0.1.18
+scripts/hawk.sh install --force
 ```
 
 `RUSTC_BOOTSTRAP=1` only scopes to that one install command — it does not affect `cargo build`,
-`cargo test`, or any other command in your shell. The hook blocks a new unnecessary `pub`, as CI does.
-Restricted-visibility findings are warnings only ([#1078](https://github.com/phaedrus1992/servarr-operator/issues/1078)).
+`cargo test`, or any other command in your shell. The hook and CI fail on an unnecessary `pub` and on an unnecessary restricted visibility.
+
+The Python scripts have tests in `scripts/tests`. Run them with coverage:
+
+```bash
+uv run --locked pytest --cov
+```
 
 ## CI Jobs
 

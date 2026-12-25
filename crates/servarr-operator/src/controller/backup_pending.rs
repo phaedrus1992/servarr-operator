@@ -52,14 +52,14 @@ fn expired(previous: &BackupStatus) -> bool {
 }
 
 /// A pending backup command and what the settle step needs to know about it.
-pub(super) struct Pending<'a> {
+struct Pending<'a> {
     previous: &'a BackupStatus,
     id: i64,
     retention: u32,
 }
 
 /// The status and the command id of a backup that the app still runs.
-pub(super) fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> {
+fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> {
     let status = app.status.as_ref()?.backup_status.as_ref()?;
     Some((status, status.pending_command_id?))
 }

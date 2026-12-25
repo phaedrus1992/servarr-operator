@@ -98,7 +98,7 @@ repos:
 
       - id: cargo-hawk
         name: cargo hawk (dead/unnecessary-pub surface)
-        entry: bash scripts/hawk-hook.sh
+        entry: bash scripts/hawk.sh check
         language: system
         pass_filenames: false
         stages: [pre-push]
@@ -185,4 +185,20 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/smoke-test-local(_test)?\.sh$
+        stages: [pre-push]
+
+      - id: hawk-script-tests
+        name: tests for hawk.sh
+        entry: bash scripts/hawk_test.sh
+        language: system
+        pass_filenames: false
+        files: ^scripts/hawk(_test)?\.sh$
+        stages: [pre-push]
+
+      - id: python-script-tests
+        name: tests for the Python scripts
+        entry: uv run --locked pytest -q
+        language: system
+        pass_filenames: false
+        files: ^(scripts/.*\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci(-fork)?\.yaml)$
         stages: [pre-push]

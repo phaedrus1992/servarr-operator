@@ -134,7 +134,7 @@ pub(super) async fn validate_spec(
     }
 }
 
-pub(super) fn validate_identity_immutable(
+fn validate_identity_immutable(
     spec: &ServarrAppSpec,
     old_object: Option<&serde_json::Value>,
     errors: &mut Vec<String>,

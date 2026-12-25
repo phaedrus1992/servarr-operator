@@ -253,11 +253,7 @@ const DEAD_KEYS: &[&str] = &["targetCategory", "useTag", "maxStrikes", "categori
 const UNLINKED_KEYS: &[&str] = &["targetCategory", "useTag", "ignoredRootDirs", "categories"];
 
 /// One field of one client entry of the download cleaner document.
-pub(super) fn client_config<'a>(
-    download: &'a Value,
-    client: &str,
-    field: &str,
-) -> Option<&'a Value> {
+fn client_config<'a>(download: &'a Value, client: &str, field: &str) -> Option<&'a Value> {
     download
         .get("clients")?
         .as_array()?

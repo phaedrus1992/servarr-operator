@@ -158,7 +158,7 @@ impl Respond for ArrPut {
     }
 }
 
-pub(super) const RULE_MAP: &str = "cleanuparr-rule-ids";
+const RULE_MAP: &str = "cleanuparr-rule-ids";
 
 /// The ConfigMap list of the cluster: the stored rule record, or no item.
 struct MapList(Shared);
@@ -200,7 +200,7 @@ pub(super) struct Fake {
     pub(super) rule_status: u16,
     pub(super) ignore_puts: bool,
     /// The (kind, status) pair that makes one Arr config read fail.
-    pub(super) arr_status: Option<(&'static str, u16)>,
+    arr_status: Option<(&'static str, u16)>,
 }
 
 impl Fake {
