@@ -266,3 +266,40 @@ fn assemble(
         config_storage,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_rate_limited_login_waits_without_delaying_the_other_work() {
+        let config = kube::Config::new("http://127.0.0.1:1".parse().expect("uri"));
+        let ctx = Context::for_test(Client::try_from(config).expect("client"));
+        let mut app = ServarrApp::new("houndarr", Default::default());
+        app.spec.app = AppType::Houndarr;
+        app.metadata.uid = Some("uid-h".into());
+        let pass = Pass::new(&app, &ctx);
+        let limited = Some(Condition::fail(
+            condition_types::BOOTSTRAP_READY,
+            RATE_LIMITED,
+            servarr_api::TenantSafeMessage::new("wait"),
+            "t",
+        ));
+        let mut retry = Some(Duration::from_secs(3600));
+
+        hold_login(&pass, &limited, &mut retry);
+
+        assert_eq!(retry, Some(bootstrap_common::RETRY_LATER));
+        assert!(held_login(&pass, AppType::Cleanuparr).is_none());
+        assert!(held_login(&pass, AppType::Houndarr).is_none(), "no status");
+        let mut held = app.clone();
+        held.status = Some(servarr_crds::ServarrAppStatus {
+            conditions: limited.clone().into_iter().collect(),
+            ..Default::default()
+        });
+        let pass = Pass::new(&held, &ctx);
+        let (condition, wait) = held_login(&pass, AppType::Houndarr).expect("held");
+        assert_eq!(condition.reason, RATE_LIMITED);
+        assert_eq!(wait, bootstrap_common::RETRY_LATER);
+    }
+}
