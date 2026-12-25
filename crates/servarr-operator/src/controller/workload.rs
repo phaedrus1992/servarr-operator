@@ -14,7 +14,13 @@ pub(super) async fn apply(
     patch(pass, &api, deployment).await?;
 
     tracing::debug!(name = %pass.name, "getting Deployment for drift check");
-    let applied = api.get(&pass.name).await.map_err(Error::Kube)?;
+    let mut applied = api.get(&pass.name).await.map_err(Error::Kube)?;
+    // The Subgen sync owns two variables that the desired template never has.
+    if subgen_sync::take_sync_env(pass.app, deployment, &mut applied) {
+        subgen_sync::release_sync_env(&api, pass.app)
+            .await
+            .map_err(Error::Kube)?;
+    }
     match drift(&pass.name, deployment, &applied) {
         Drift::Unknown => return Ok(Some(Action::requeue(Duration::from_secs(300)))),
         Drift::None => {}

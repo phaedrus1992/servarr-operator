@@ -289,7 +289,7 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     })
 }
 
-/// The operator never completes the setup of an account that it did not make. The one
+/// The operator completes a setup only when it recorded that it made the account. The one
 /// exception is an account that an earlier pass made with a definite 201 answer and then
 /// failed to close; the condition `AdminAccountCreated` records that pass.
 async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -> Result<(), Stop> {

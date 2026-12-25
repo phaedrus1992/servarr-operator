@@ -365,27 +365,26 @@ impl Account<'_> {
         let client =
             servarr_api::ServarrClient::new(&self.base_url, &api_key, kind).map_err(sync_failed)?;
         match client.configure_admin(&self.username, &self.password).await {
-            Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) if keyless => {
-                Err(Failure::Report(Box::new(Condition::fail(
-                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
-                    "NoApiKey",
-                    TenantSafeMessage::new(
-                        "The app has authentication on, so the credential sync needs \
-                         apiKeySecret",
-                    ),
-                    self.now,
-                ))))
-            }
             Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) => {
-                warn!(app = %self.app.name_any(),
-                    "admin-credentials: configure_admin returned 401 with the API key");
-                Err(Failure::Report(Box::new(Condition::fail(
-                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
-                    "ApiKeyRejected",
-                    TenantSafeMessage::new(
+                let (reason, message) = if keyless {
+                    (
+                        "NoApiKey",
+                        "The app has authentication on. Set spec.apiKeySecret to a Secret that \
+                         holds the key of the app as api-key",
+                    )
+                } else {
+                    (
+                        "ApiKeyRejected",
                         "The app refuses the key in apiKeySecret. Set api-key to the key of \
                          the app",
-                    ),
+                    )
+                };
+                warn!(app = %self.app.name_any(), reason,
+                    "admin-credentials: configure_admin returned 401");
+                Err(Failure::Report(Box::new(Condition::fail(
+                    condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                    reason,
+                    TenantSafeMessage::new(message),
                     self.now,
                 ))))
             }

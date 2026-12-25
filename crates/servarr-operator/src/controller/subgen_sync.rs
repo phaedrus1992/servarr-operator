@@ -97,7 +97,7 @@ pub(super) async fn sync_subgen_jellyfin(
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), &ns);
     // A partial apply removes each field that its manager owns and omits, so this one does not
     // share the manager of the Deployment apply.
-    let pp = PatchParams::apply("servarr-operator/subgen").force();
+    let pp = PatchParams::apply(SYNC_MANAGER).force();
     let patch = serde_json::json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -137,4 +137,73 @@ pub(super) async fn sync_subgen_jellyfin(
 
     info!(subgen = %subgen_name, jellyfin = %jf_app_name, "subgen-sync: injected Jellyfin env vars");
     Ok(skipped)
+}
+
+/// The field manager of the two variables. Only the sync and its release use it.
+const SYNC_MANAGER: &str = "servarr-operator/subgen";
+const SYNC_ENV: [&str; 2] = ["JELLYFIN_SERVER", "JELLYFIN_TOKEN"];
+
+/// Whether the sync may set the variables of this app.
+fn sync_wanted(app: &ServarrApp) -> bool {
+    app.spec.subgen_sync.as_ref().is_some_and(|sync| {
+        sync.enabled
+            && sync
+                .namespace_scope
+                .as_ref()
+                .is_none_or(|scope| Some(scope) == app.namespace().as_ref())
+    })
+}
+
+/// Remove the variables of the sync from `live`, and say whether it held one. A variable that
+/// `desired` also has comes from the spec, so it stays.
+pub(super) fn take_sync_env(app: &ServarrApp, desired: &Deployment, live: &mut Deployment) -> bool {
+    if app.spec.app != AppType::Subgen {
+        return false;
+    }
+    let in_spec: Vec<&str> = desired
+        .spec
+        .iter()
+        .filter_map(|spec| spec.template.spec.as_ref())
+        .flat_map(|pod| &pod.containers)
+        .flat_map(|c| c.env.iter().flatten())
+        .map(|var| var.name.as_str())
+        .collect();
+    let Some(pod) = live.spec.as_mut().and_then(|s| s.template.spec.as_mut()) else {
+        return false;
+    };
+    let mut taken = false;
+    for env in pod.containers.iter_mut().filter_map(|c| c.env.as_mut()) {
+        let before = env.len();
+        env.retain(|var| {
+            !SYNC_ENV.contains(&var.name.as_str()) || in_spec.contains(&var.name.as_str())
+        });
+        taken |= env.len() != before;
+    }
+    taken
+}
+
+/// Remove the variables from the Deployment when the sync is off or refused.
+pub(super) async fn release_sync_env(
+    api: &Api<Deployment>,
+    app: &ServarrApp,
+) -> Result<(), kube::Error> {
+    if sync_wanted(app) {
+        return Ok(());
+    }
+    let name = app.name_any();
+    // An apply with no env releases each variable that this manager owns.
+    let patch = serde_json::json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": { "name": &name },
+        "spec": { "template": { "spec": { "containers": [{ "name": app.spec.app.as_str() }] } } }
+    });
+    info!(subgen = %name, "subgen-sync: removing the Jellyfin variables");
+    api.patch(
+        &name,
+        &PatchParams::apply(SYNC_MANAGER).force(),
+        &Patch::Apply(patch),
+    )
+    .await?;
+    Ok(())
 }

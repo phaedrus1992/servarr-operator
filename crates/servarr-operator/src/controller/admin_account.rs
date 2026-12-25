@@ -27,12 +27,15 @@ pub(super) fn verified_condition(
 }
 
 /// Each `BootstrapReady` reason that the bootstrap reaches only after the setup is closed.
-const SETUP_CLOSED: [&str; 5] = [
+const SETUP_CLOSED: [&str; 8] = [
     "BootstrapCredentialsRejected",
     "BootstrapMfaRequired",
     "BootstrapOidcOnly",
     "BootstrapRateLimited",
     "BootstrapKeyUnavailable",
+    "BootstrapVerifyFailed",
+    "ApiKeySecretConflict",
+    "ApiKeySecretWriteFailed",
 ];
 
 /// The `AdminAccountCreated` condition, while the setup of an account that the operator made

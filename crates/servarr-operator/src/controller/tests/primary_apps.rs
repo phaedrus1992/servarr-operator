@@ -301,3 +301,68 @@ async fn a_refused_api_key_is_named_apart_from_a_missing_one() {
 
     assert_eq!(condition.reason, "ApiKeyRejected");
 }
+
+fn subgen_deployment(env: &[&str]) -> Deployment {
+    let env: Vec<_> = env
+        .iter()
+        .map(|name| json!({ "name": name, "value": "x" }))
+        .collect();
+    serde_json::from_value(json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "my-subgen" },
+        "spec": { "selector": {}, "template": { "spec": { "containers": [
+            { "name": "subgen", "env": env }
+        ] } } }
+    }))
+    .expect("Deployment")
+}
+
+#[test]
+fn the_drift_check_does_not_see_the_variables_of_the_sync() {
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    let desired = subgen_deployment(&["TZ"]);
+    let mut live = subgen_deployment(&["TZ", "JELLYFIN_SERVER", "JELLYFIN_TOKEN"]);
+
+    assert!(crate::controller::subgen_sync::take_sync_env(
+        &subgen, &desired, &mut live
+    ));
+    assert_eq!(live, desired);
+}
+
+#[test]
+fn a_variable_of_the_spec_stays() {
+    let subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+    let desired = subgen_deployment(&["JELLYFIN_SERVER"]);
+    let mut live = desired.clone();
+
+    assert!(!crate::controller::subgen_sync::take_sync_env(
+        &subgen, &desired, &mut live
+    ));
+    assert_eq!(live, desired);
+}
+
+#[tokio::test]
+async fn only_a_sync_that_is_off_releases_its_variables() {
+    let mock_server = MockServer::start().await;
+    let client = build_mock_client(&mock_server.uri()).await;
+    Mock::given(method("PATCH"))
+        .and(wiremock::matchers::query_param(
+            "fieldManager",
+            "servarr-operator/subgen",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(subgen_deployment(&[])))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
+    let api = Api::<Deployment>::namespaced(client, "test");
+    let mut subgen = make_test_app("my-subgen", "test", AppType::Subgen);
+
+    crate::controller::subgen_sync::release_sync_env(&api, &subgen)
+        .await
+        .expect("release");
+    subgen.spec.subgen_sync =
+        Some(serde_json::from_value(json!({ "enabled": true })).expect("sync spec"));
+    crate::controller::subgen_sync::release_sync_env(&api, &subgen)
+        .await
+        .expect("nothing to release");
+}
