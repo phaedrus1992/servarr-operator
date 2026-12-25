@@ -1257,9 +1257,8 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
     // Use a short requeue interval when admin credential sync is still pending so
     // the operator retries quickly once the app finishes starting up.
     let requeue_secs = if admin_creds_pending { 30 } else { 300 };
-    let requeue = Duration::from_secs(requeue_secs);
     let requeue = bootstrap_requeue::requeue_after(
-        requeue,
+        Duration::from_secs(requeue_secs),
         [cleanuparr_bootstrap.retry, houndarr_bootstrap.retry],
     );
     Ok(Action::requeue(requeue))
@@ -4457,7 +4456,7 @@ mod tests {
     #[tokio::test]
     async fn check_download_client_health_fails_closed_on_total_credential_read_failure() {
         // adminCredentials is configured, but the secret doesn't exist at all (deleted,
-        // renamed, RBAC revoked) -- both username and password reads fail, landing back at
+        // renamed, RBAC revoked) -- the one Secret read fails, landing back at
         // (None, None). Must still fail closed, not be mistaken for "adminCredentials unset".
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -10763,7 +10762,7 @@ mod tests {
             secret_name: "admin-creds".into(),
         });
 
-        // Secret has "username" key but no "password" — second read_secret_key call fails
+        // Secret has "username" key but no "password", so the one read fails.
         Mock::given(method("GET"))
             .and(path("/api/v1/namespaces/test/secrets/admin-creds"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -10771,6 +10770,7 @@ mod tests {
                 "metadata": { "name": "admin-creds", "namespace": "test" },
                 "data": { "username": "dXNlcg==" }
             })))
+            .expect(1)
             .mount(&mock_server)
             .await;
 

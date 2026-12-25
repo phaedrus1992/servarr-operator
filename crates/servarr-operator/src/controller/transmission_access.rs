@@ -56,8 +56,8 @@ impl AdminCredsRead {
 #[derive(Debug)]
 pub(crate) struct TransmissionAccess {
     pub(super) client: servarr_api::TransmissionClient,
-    /// `true` when `adminCredentials` was configured but at least one of username/password
-    /// could not be read (partial or total read failure). The read-only health probe below
+    /// `true` when `adminCredentials` was configured but the username and password could not
+    /// be read. The read-only health probe below
     /// degrades to unauthenticated in this case; the destructive download-health path fails
     /// closed instead (#483 hardening) — this flag lets each caller apply its own policy
     /// against the same resolved credentials.
@@ -82,15 +82,12 @@ pub(super) async fn resolve_transmission_access(
         password: tx_pass,
         read_error: credentials_error,
     } = read_transmission_admin_creds(client, app, ns).await;
-    // Covers both a partial read (one of username/password missing) and a total read failure
-    // (both missing, e.g. the secret was deleted or renamed) -- either way adminCredentials was
-    // configured but couldn't be fully honored, so the destructive path below must not proceed
-    // unauthenticated on the strength of an unrelated coincidence (both `None`).
+    // A configured adminCredentials that cannot be read (missing Secret or key) must not look
+    // like an unset one, so the destructive path does not proceed unauthenticated.
     let credentials_incomplete =
         app.spec.admin_credentials.is_some() && !(tx_user.is_some() && tx_pass.is_some());
-    // Half-set credentials are unrepresentable: build the Basic-auth pair only when both
-    // halves are present, else degrade to an anonymous client. `credentials_incomplete`
-    // above still records the partial-read case so the destructive path can fail closed (#505).
+    // Build the Basic-auth pair only when both halves are present, else use an anonymous
+    // client. `credentials_incomplete` records a failed read for the destructive path (#505).
     let tx_credentials = match (tx_user.as_deref(), tx_pass.as_deref()) {
         (Some(u), Some(p)) => Some(servarr_api::BasicCredentials::new(u, p)),
         _ => None,
