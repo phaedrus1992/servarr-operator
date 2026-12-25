@@ -132,7 +132,11 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     info!(%name, %ns, "reconciling MediaStack");
     let start_time = std::time::Instant::now();
 
-    if let Err(refusal) = expand::check_nfs(&stack.spec) {
+    // Each refusal must come before the first write, which is the NFS server.
+    let checked = expand::check_nfs(&stack.spec).and_then(|()| {
+        expand::expand_apps(&stack.spec, &name, &ns, stack.spec.nfs.as_ref()).map(|_| ())
+    });
+    if let Err(refusal) = checked {
         return report_invalid(&stack, client, refusal).await;
     }
 

@@ -283,3 +283,14 @@ async fn bad_ids_and_kinds_are_refused_before_any_request() {
             .is_empty()
     );
 }
+
+proptest::proptest! {
+    #[test]
+    fn a_url_id_holds_only_hex_digits_and_hyphens(id in "[0-9a-fA-F/.g-]{0,70}|.{0,8}") {
+        let plain = !id.is_empty()
+            && id.len() <= 64
+            && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+
+        proptest::prop_assert_eq!(super::check_id(&id).is_ok(), plain);
+    }
+}

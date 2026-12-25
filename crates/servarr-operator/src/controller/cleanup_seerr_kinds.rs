@@ -6,6 +6,12 @@ use tracing::info;
 
 use super::cleanup_classify::{CleanupFailure, CleanupMapErr, cleanup_err_new};
 
+/// A Seerr id as an integer. A fraction or a value out of range names no server.
+fn server_id(id: f64) -> Option<i32> {
+    let whole = id.fract() == 0.0 && (0.0..=f64::from(i32::MAX)).contains(&id);
+    whole.then_some(id as i32)
+}
+
 /// Uniform view of the Seerr registered-server settings the cleanup path needs, so the
 /// Sonarr/Radarr arms share one implementation.
 ///
@@ -29,7 +35,7 @@ impl SeerrServerSettings for overseerr::models::SonarrSettings {
         self.port
     }
     fn id(&self) -> Option<i32> {
-        self.id.map(|id| id as i32)
+        self.id.and_then(server_id)
     }
 }
 
@@ -41,7 +47,7 @@ impl SeerrServerSettings for overseerr::models::RadarrSettings {
         self.port
     }
     fn id(&self) -> Option<i32> {
-        self.id.map(|id| id as i32)
+        self.id.and_then(server_id)
     }
 }
 
@@ -156,4 +162,26 @@ where
         return Ok(true);
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_id;
+
+    proptest::proptest! {
+        #[test]
+        fn only_a_whole_id_in_range_names_a_server(id in proptest::num::f64::ANY) {
+            match server_id(id) {
+                Some(whole) => proptest::prop_assert_eq!(f64::from(whole), id),
+                None => proptest::prop_assert!(
+                    id.fract() != 0.0 || !(0.0..=f64::from(i32::MAX)).contains(&id)
+                ),
+            }
+        }
+
+        #[test]
+        fn each_whole_id_is_kept(id in 0..=i32::MAX) {
+            proptest::prop_assert_eq!(server_id(f64::from(id)), Some(id));
+        }
+    }
 }

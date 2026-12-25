@@ -385,3 +385,18 @@ fn a_new_mount_path_with_an_empty_segment_is_refused() {
         assert!(message.contains("empty segment"), "{message}");
     }
 }
+
+#[test]
+fn a_stored_stack_keeps_a_mount_path_with_an_empty_segment() {
+    let stack = |port: i32| {
+        serde_json::json!({
+            "kind": "MediaStack",
+            "metadata": { "name": "media", "namespace": "test" },
+            "spec": { "apps": [{ "app": "Radarr", "service": { "ports": [
+                { "name": "http", "port": port }
+            ] }, "persistence": { "volumes": [{ "name": "extra", "mountPath": "/a//b" }] } }] }
+        })
+    };
+
+    assert_eq!(validate_media_stack(&stack(2), Some(&stack(1))), Ok(()));
+}

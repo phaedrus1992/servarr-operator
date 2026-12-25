@@ -102,6 +102,11 @@ pub(super) async fn discover_apps(
         if !primaries.iter().any(|(kind, _)| *kind == app.spec.app) {
             primaries.push((app.spec.app.clone(), app.name_any()));
         }
+        // A deleted app must not be registered again while its cleanup retries.
+        if app.metadata.deletion_timestamp.is_some() {
+            continue;
+        }
+
         // Discover Servarr apps and request coordinators that expose an
         // operator-managed API key. Plex is excluded: it uses plex.tv account
         // auth, so it has no api_key_secret and would always be skipped below.

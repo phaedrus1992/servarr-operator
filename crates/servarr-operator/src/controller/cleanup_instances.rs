@@ -1,7 +1,7 @@
 //! Remove a deleted app from one Prowlarr or Seerr.
 //!
-//! One failed instance does not stop the others. A missing API key Secret counts as complete,
-//! and each other failure keeps the finalizer.
+//! One failed instance does not stop the others. A missing API key Secret and a registration
+//! that is already absent count as complete. Each other failure keeps the finalizer.
 
 use kube::runtime::events::Recorder;
 use kube::{Client, ResourceExt};
@@ -23,23 +23,28 @@ pub(super) struct Deleted<'a> {
     pub(super) base_url_override: Option<&'a str>,
 }
 
-/// Log a failed instance, and keep the first failure that must hold the finalizer.
+/// Log a failed instance. The kept failure names each instance that must hold the finalizer.
 pub(super) fn keep_first(
     kept: &mut Option<CleanupFailure>,
     outcome: Result<(), CleanupFailure>,
     app: &ServarrApp,
     instance: &ServarrApp,
 ) {
-    let Err(failure) = outcome else {
+    let Err(mut failure) = outcome else {
         return;
     };
-    warn!(app = %app.name_any(), instance = %instance.name_any(), error = %failure.error,
+    let name = instance.name_any();
+    warn!(app = %app.name_any(), instance = %name, error = %failure.error,
         "cleanup of one instance failed");
-    if kept
-        .as_ref()
-        .is_none_or(|k| k.severity == CleanupSeverity::Terminal)
-    {
-        *kept = Some(failure);
+    failure.tenant_msg = TenantSafeMessage::new(format!("{name}: {}", failure.tenant_msg));
+    match kept {
+        None => *kept = Some(failure),
+        Some(first) if first.severity == CleanupSeverity::Terminal => *first = failure,
+        Some(first) if failure.severity == CleanupSeverity::Transient => {
+            first.tenant_msg =
+                TenantSafeMessage::new(format!("{}; {}", first.tenant_msg, failure.tenant_msg));
+        }
+        Some(_) => {}
     }
 }
 
@@ -139,7 +144,8 @@ impl Deleted<'_> {
             |e| e.log_summary(),
         );
         if tolerate_absent(deleted, &name)?.is_some() {
-            self.publish("ProwlarrCleanup", "Prowlarr").await;
+            self.publish("ProwlarrCleanup", &format!("Prowlarr {name}"))
+                .await;
         }
         Ok(())
     }
@@ -151,6 +157,10 @@ impl Deleted<'_> {
         hostname: &str,
         port: i32,
     ) -> Result<(), CleanupFailure> {
+        // Seerr holds Sonarr and Radarr servers only, so another app needs no call.
+        if !matches!(self.app.spec.app, AppType::Sonarr | AppType::Radarr) {
+            return Ok(());
+        }
         let Some((url, key)) = self.connect("Seerr", seerr).await? else {
             return Ok(());
         };
@@ -165,7 +175,8 @@ impl Deleted<'_> {
             _ => Ok(false),
         };
         if tolerate_absent(removed, &seerr.name_any())? == Some(true) {
-            self.publish("SeerrCleanup", "Seerr").await;
+            let from = format!("Seerr {}", seerr.name_any());
+            self.publish("SeerrCleanup", &from).await;
         }
         Ok(())
     }

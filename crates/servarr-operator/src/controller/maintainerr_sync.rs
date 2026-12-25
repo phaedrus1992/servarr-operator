@@ -91,7 +91,9 @@ fn with_notes(
 ) -> TenantSafeMessage {
     let mut message = error.to_string();
     if !failed.is_empty() {
-        message = format!("{message}. Failed: {}", failed.join(", "));
+        let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+        let list = cross_app::failure_message(count, "Maintainerr", failed);
+        message = format!("{message}. {list}");
     }
     TenantSafeMessage::new(with_skipped_suffix(message, skipped))
 }

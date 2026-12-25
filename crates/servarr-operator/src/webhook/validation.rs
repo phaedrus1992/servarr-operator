@@ -52,6 +52,7 @@ pub(super) fn validate_media_stack(
         .is_some_and(|nfs| check_nfs_spec(nfs, &mut errors));
     let name = object["metadata"]["name"].as_str().unwrap_or_default();
     let namespace = object["metadata"]["namespace"].as_str().unwrap_or_default();
+    let held = stored_children(old_object, name, namespace);
     // The reconciler expands the enabled apps only.
     for app in stack.apps.iter().filter(|app| app.enabled) {
         let children = app
@@ -63,9 +64,9 @@ pub(super) fn validate_media_stack(
             validate_volume_sizes(child.persistence.as_ref(), &mut found);
             if !bad_stack_path {
                 validate_nfs_paths(child.persistence.as_ref(), &mut found);
+                validate_empty_segments(&child, held.get(&name), &mut found);
             }
             validate_persistence_collisions(&child, &mut found);
-            validate_empty_segments(&child, None, &mut found);
             validate_removed_default_volumes(&child, &mut found);
             errors.extend(found.into_iter().map(|e| format!("{name}: {e}")));
         }
@@ -75,6 +76,36 @@ pub(super) fn validate_media_stack(
     } else {
         Err(errors.join("; "))
     }
+}
+
+/// The spec of the stored object, or `None` on a create.
+fn stored_spec<T: serde::de::DeserializeOwned>(
+    old_object: Option<&serde_json::Value>,
+) -> Option<T> {
+    let spec = old_object?.get("spec")?;
+    serde_json::from_value(spec.clone())
+        .inspect_err(|e| warn!(error = %e, "the stored spec does not parse, so each path is new"))
+        .ok()
+}
+
+/// The child apps of the stored stack, by name.
+fn stored_children(
+    old_object: Option<&serde_json::Value>,
+    name: &str,
+    namespace: &str,
+) -> std::collections::HashMap<String, ServarrAppSpec> {
+    let Some(stack) = stored_spec::<MediaStackSpec>(old_object) else {
+        return Default::default();
+    };
+    stack
+        .apps
+        .iter()
+        .filter_map(|app| {
+            app.expand(name, namespace, stack.defaults.as_ref(), stack.nfs.as_ref())
+                .ok()
+        })
+        .flatten()
+        .collect()
 }
 
 /// A write of metadata only, such as a finalizer, must pass for a stored spec that a newer
@@ -133,9 +164,7 @@ pub(super) async fn validate_spec(
     // names/paths, same-list duplicate names, and non-canonical '..' mountPaths) — the same
     // checks AppDefaults::resolve_persistence runs at reconcile time (#486)
     validate_persistence_collisions(&parsed, &mut errors);
-    let old = old_object
-        .and_then(|old| old.get("spec"))
-        .and_then(|spec| serde_json::from_value::<ServarrAppSpec>(spec.clone()).ok());
+    let old: Option<ServarrAppSpec> = stored_spec(old_object);
     validate_empty_segments(&parsed, old.as_ref(), &mut errors);
 
     validate_nfs_paths(parsed.persistence.as_ref(), &mut errors);
