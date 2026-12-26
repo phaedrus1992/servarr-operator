@@ -173,19 +173,6 @@ fn secret_stop(error: &SecretError) -> Stop {
     )
 }
 
-/// Why a login did not give a session.
-pub(super) enum LoginError {
-    /// The app refused it for its rate limit, with the `Retry-After` of the answer.
-    Limited(Option<Duration>),
-    Stopped(Stop),
-}
-
-impl From<Stop> for LoginError {
-    fn from(stopped: Stop) -> Self {
-        Self::Stopped(stopped)
-    }
-}
-
 /// The key of an app in the login holds.
 fn hold_key(app: &ServarrApp) -> String {
     app.metadata.uid.clone().unwrap_or_else(|| {
@@ -224,7 +211,10 @@ pub(super) fn hold_login(
     product: &str,
     retry_after: Option<Duration>,
 ) -> Stop {
-    let wait = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
+    // A changed Secret does not end a hold, so the cap bounds how long that can take.
+    let wait = retry_after
+        .unwrap_or(RETRY_LATER)
+        .clamp(RETRY_SOON, MAX_BOOTSTRAP_WAIT);
     rate_limited(product, &holds.hold(&hold_key(app), wait), wait)
 }
 

@@ -875,3 +875,21 @@ async fn a_request_that_failed_after_the_connect_is_not_a_not_sent_answer() {
         CreateAnswer::Unknown(_)
     ));
 }
+
+#[tokio::test]
+async fn a_held_cleanuparr_login_is_not_sent_again() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    mount(&server, "POST", "/api/auth/login", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = Default::default();
+
+    run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+
+    assert_eq!(count(&server, "POST", "/api/auth/login").await, 1);
+    assert_eq!(reason(&second), "BootstrapRateLimited");
+}

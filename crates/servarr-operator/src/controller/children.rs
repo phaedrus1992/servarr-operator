@@ -5,9 +5,9 @@ use super::*;
 /// The objects that exist before the Deployment.
 ///
 /// The Deployment mounts the derived rpc-password Secret (#848). A new pod mounts keys of the
-/// authorized-keys Secret, of the sshd ConfigMap and of the Transmission scripts ConfigMap with
-/// subPath, and a key that does not exist yet becomes a directory. The other ConfigMaps of the
-/// app only delay a first start (#1065).
+/// authorized-keys Secret and of the sshd ConfigMap with subPath, and a key that does not exist
+/// yet becomes a directory. A missing ConfigMap of the app holds back the start of the pod
+/// (#1065).
 pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     rpc_password::ensure_rpc_password_secret(
         pass.client,
@@ -199,7 +199,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
-    async fn the_mounted_config_maps_are_applied_before_the_deployment() {
+    async fn the_prerequisites_apply_the_scripts_config_map() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path_regex("/configmaps/"))
@@ -219,5 +219,16 @@ mod tests {
         apply_prerequisites(&Pass::new(&app, &ctx))
             .await
             .expect("prerequisites");
+
+        let scripts = servarr_resources::configmap::build(&app)
+            .and_then(|map| map.metadata.name)
+            .expect("Transmission has a scripts ConfigMap");
+        let requests = server.received_requests().await.expect("requests");
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.url.path().ends_with(&format!("/configmaps/{scripts}"))),
+            "{scripts} is not applied"
+        );
     }
 }

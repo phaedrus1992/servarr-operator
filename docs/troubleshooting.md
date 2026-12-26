@@ -922,7 +922,7 @@ The table in [Houndarr first-run setup](configuration.md#houndarr-first-run-setu
    Before the first login works, only the operator can reach the Service.
    Open the UI with `kubectl port-forward`.
 4. `BootstrapSetupRejected`: Houndarr refused the setup form. Check the Houndarr pod log.
-5. `BootstrapRateLimited`: Houndarr limits the login rate. The operator waits and tries again.
+5. `BootstrapRateLimited`: Houndarr limits the login rate. The operator logs in again at the time that the condition names. To try at once, restart the operator.
 
 ### Note
 

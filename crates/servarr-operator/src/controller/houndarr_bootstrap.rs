@@ -11,8 +11,8 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
-    Account, LoginError, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route,
-    read_account, stop, wait_condition,
+    Account, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route, read_account,
+    stop, wait_condition,
 };
 use super::chrono_now;
 use crate::login_hold::LoginHolds;
@@ -131,13 +131,7 @@ async fn drive(
     }
 
     // Verify login works with the supplied credentials
-    check_hold(holds, app, "Houndarr")?;
-    verify_login(&boot, &account)
-        .await
-        .map_err(|answer| match answer {
-            LoginError::Limited(retry_after) => hold_login(holds, app, "Houndarr", retry_after),
-            LoginError::Stopped(stopped) => stopped,
-        })
+    verify_login(&boot, &account, app, holds).await
 }
 
 /// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
@@ -177,20 +171,28 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
 }
 
 /// Verify that login works with the supplied credentials.
-async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(), LoginError> {
+async fn verify_login(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    check_hold(holds, app, "Houndarr")?;
     let outcome = boot
         .login(&account.username, &account.password)
         .await
-        .map_err(|e| LoginError::from(api_stop(&e)))?;
+        .map_err(|e| api_stop(&e))?;
 
     match outcome {
         HoundarrLoginOutcome::Success => Ok(()),
-        HoundarrLoginOutcome::InvalidCredentials => Err(LoginError::from(stop(
+        HoundarrLoginOutcome::InvalidCredentials => Err(stop(
             "BootstrapCredentialsRejected",
             "Houndarr rejects the credentials in the Secret; update the Secret or reset the account",
             RETRY_LATER,
-        ))),
-        HoundarrLoginOutcome::RateLimited { retry_after } => Err(LoginError::Limited(retry_after)),
+        )),
+        HoundarrLoginOutcome::RateLimited { retry_after } => {
+            Err(hold_login(holds, app, "Houndarr", retry_after))
+        }
     }
 }
 

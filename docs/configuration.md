@@ -1086,7 +1086,7 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
 | `BootstrapMfaRequired` | The account has a second factor. |
 | `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
-| `BootstrapRateLimited` | Cleanuparr limits the login rate. The operator waits. |
+| `BootstrapRateLimited` | Cleanuparr limits the login rate. The message names the time of the next login, at most one hour ahead. A changed Secret does not shorten the wait; a restart of the operator ends it. |
 | `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
 | `BootstrapCompleteFailed` | The account exists but the setup is open. |
 | `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
@@ -1572,7 +1572,7 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapSetupRejected` | Houndarr rejects the setup form. |
 | `BootstrapCredentialsRejected` | Houndarr rejects the credentials of an existing account. |
 | `BootstrapRecoveryRequired` | Houndarr has an account that the operator did not make. Verify the credentials or reset the account. |
-| `BootstrapRateLimited` | Houndarr limits the login rate. The operator waits. |
+| `BootstrapRateLimited` | Houndarr limits the login rate. The message names the time of the next login, at most one hour ahead. A changed Secret does not shorten the wait; a restart of the operator ends it. |
 | `HoundarrUnreachable` | Houndarr gives no answer. |
 | `HoundarrUnexpectedResponse` | Houndarr gives an answer that the operator cannot use. |
 | `ServiceUnavailable` | The operator cannot build the Houndarr Service URL. |
