@@ -3445,6 +3445,77 @@ mod tests {
         drop(status_mock);
     }
 
+    #[tokio::test]
+    async fn update_status_says_when_the_deployment_cannot_be_read() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                "metadata": { "name": "my-sonarr", "namespace": "test" },
+                "spec": { "app": "Sonarr" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let conditions = StatusConditions {
+            health: None,
+            update: None,
+            admin_creds: None,
+            bazarr_sync: None,
+            subgen_sync: None,
+            prowlarr_sync: None,
+            seerr_sync: None,
+            maintainerr_sync: None,
+            cleanuparr_sync: None,
+            cleanuparr_bootstrap: None,
+            cleanuparr_config: None,
+            houndarr_sync: Vec::new(),
+            houndarr_bootstrap: None,
+            restore: None,
+            download_data: None,
+            peer_check: PeerCheck::Clear,
+            rpc_auth: None,
+            transmission_settings: None,
+            queue_observed: None,
+            download_loops: Vec::new(),
+            health_warnings: None,
+            config_storage: None,
+        };
+        update_status(&client, &app, conditions, None)
+            .await
+            .expect("status");
+
+        let sent = servarrapp_patch_bodies(&mock_server, "my-sonarr/status").await;
+        let body = serde_json::to_string(&sent).expect("json");
+        assert!(body.contains("cannot read the Deployment"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_did_not_confirm_success_is_not_sent_again() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+        let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        app.metadata.annotations =
+            Some([("servarr.dev/restore-attempted".to_owned(), "42".to_owned())].into());
+
+        let message =
+            maybe_restore_backup(&client, &app, "42", &recorder, &app.object_ref(&()), None)
+                .await
+                .expect_err("the restore is not repeated")
+                .to_string();
+
+        assert!(message.contains("did not confirm success"), "{message}");
+        let requests = mock_server.received_requests().await.unwrap_or_default();
+        assert!(requests.is_empty(), "no call is sent");
+    }
+
     const SONARR_RADARR: &[(AppType, &str)] =
         &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
@@ -7101,12 +7172,12 @@ mod tests {
     // ---- maybe_restore_backup ----
 
     #[tokio::test]
-    async fn maybe_restore_backup_unsupported_app_type_returns_ok() {
+    async fn maybe_restore_backup_unsupported_app_type_returns_err() {
         let mock_server = wiremock::MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
         let recorder = make_recorder(&client);
 
-        // Seerr is not in Sonarr|Radarr|Lidarr|Prowlarr → returns Ok immediately
+        // Seerr is not in Sonarr|Radarr|Lidarr|Prowlarr, so no restore can run.
         let app = make_test_app("my-seerr", "test", AppType::Seerr);
         let obj_ref = app.object_ref(&());
         let mock_uri = mock_server.uri();
@@ -7114,7 +7185,8 @@ mod tests {
         let result =
             maybe_restore_backup(&client, &app, "42", &recorder, &obj_ref, Some(&mock_uri)).await;
 
-        assert!(result.is_ok(), "should return Ok for unsupported app type");
+        let message = result.expect_err("no restore ran").to_string();
+        assert!(message.contains("not supported"), "{message}");
         let requests = mock_server.received_requests().await.unwrap_or_default();
         assert!(
             requests.is_empty(),
@@ -7165,34 +7237,18 @@ mod tests {
         let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
         app.spec.api_key_secret = Some("sonarr-key".to_string());
 
-        let deploy_response = json!({
-            "apiVersion": "apps/v1", "kind": "Deployment",
-            "metadata": {
-                "name": "my-sonarr", "namespace": "test",
-                "uid": "deploy-uid", "resourceVersion": "101"
-            },
-            "spec": {
-                "selector": { "matchLabels": { "app": "my-sonarr" } },
-                "template": {
-                    "metadata": { "labels": { "app": "my-sonarr" } },
-                    "spec": { "containers": [{ "name": "sonarr", "image": "sonarr:latest" }] }
-                }
-            },
-            "status": { "readyReplicas": 0 }
-        });
-
-        // Scale down + scale up: both PATCH the same deployment path
+        // The app must run to take the call, so the Deployment is not touched.
         Mock::given(method("PATCH"))
             .and(path("/apis/apps/v1/namespaces/test/deployments/my-sonarr"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(deploy_response.clone()))
-            .expect(2)
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
             .mount(&mock_server)
             .await;
 
-        // Termination-wait GET — readyReplicas=0 breaks loop on first poll
-        Mock::given(method("GET"))
-            .and(path("/apis/apps/v1/namespaces/test/deployments/my-sonarr"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(deploy_response))
+        // The restart loads the restored database.
+        Mock::given(method("POST"))
+            .and(path("/api/v3/system/restart"))
+            .respond_with(ResponseTemplate::new(200))
             .expect(1)
             .mount(&mock_server)
             .await;
@@ -8084,6 +8140,17 @@ mod tests {
     /// not reach the Event.
     const CLEANUP_FAILED_SEED: &str = "CLEANUP-SEED-SECRET-TOKEN";
 
+    /// A registration that the operator leaves in place is reported, and nothing else is.
+    fn assert_only_skipped(events: &[serde_json::Value]) {
+        assert!(!events.is_empty(), "the tenant must be told");
+        assert!(
+            events
+                .iter()
+                .all(|event| event["reason"] == "CleanupSkipped"),
+            "{events:?}"
+        );
+    }
+
     /// Collect the bodies of all Event POSTs to the kube MockServer so tests can
     /// assert on the published Event (type, reason, note).
     async fn event_post_bodies(mock_server: &MockServer) -> Vec<serde_json::Value> {
@@ -8370,10 +8437,7 @@ mod tests {
             .await
             .expect("an Seerr with no apiKeySecret is a no-op success");
 
-        assert!(
-            event_post_bodies(&mock_server).await.is_empty(),
-            "skip path must not publish any Event"
-        );
+        assert_only_skipped(&event_post_bodies(&mock_server).await);
     }
 
     /// A sync-enabled Seerr whose registered Sonarr servers do not include this app's
@@ -8871,10 +8935,7 @@ mod tests {
                     .await
                     .expect("a secret deleted out-of-band is terminal, not a failure");
 
-                assert!(
-                    event_post_bodies(&mock_server).await.is_empty(),
-                    "terminal cleanup must not publish a CleanupFailed Event"
-                );
+                assert_only_skipped(&event_post_bodies(&mock_server).await);
             }
         };
     }
@@ -9210,10 +9271,7 @@ mod tests {
             result.is_ok(),
             "both cleanup targets already gone must be treated as complete: {result:?}"
         );
-        assert!(
-            event_post_bodies(&mock_server).await.is_empty(),
-            "terminal cleanup must not publish any CleanupFailed Event"
-        );
+        assert_only_skipped(&event_post_bodies(&mock_server).await);
 
         let patches = servarrapp_patch_bodies(&mock_server, "my-sonarr").await;
         assert_eq!(patches.len(), 1, "exactly one finalizer patch: {patches:?}");

@@ -91,6 +91,7 @@ pub(super) async fn reconcile_nfs_server(
     }
 
     // NFS disabled or external — remove any in-cluster resources.
+    let mut failed: Option<kube::Error> = None;
     for result in [
         ss_api
             .delete(&nfs_name, &DeleteParams::default())
@@ -105,7 +106,14 @@ pub(super) async fn reconcile_nfs_server(
             && !is_not_found(&e)
         {
             warn!(%name, error = %kube_err_summary(&e), "failed to delete NFS server resource");
+            failed.get_or_insert(e);
         }
+    }
+    if let Some(e) = failed {
+        return Err(Error::Delete {
+            what: format!("NFS server {nfs_name}, because NFS is off"),
+            source: Box::new(e),
+        });
     }
 
     Ok(None)

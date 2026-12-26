@@ -152,6 +152,8 @@ def disable_cache(step: list[str]) -> list[str]:
         )
         if uses is None:
             continue
+        if any(line.startswith(f"{STEP_START}with:") for line in step):
+            raise ValueError(f"put 'name:' or 'uses:' first on the step that uses {action}")
         indent = " " * len(STEP_START)
         entry = f"{indent}  {setting}"
         key = f"{indent}  {setting.partition(':')[0]}:"
@@ -173,7 +175,9 @@ def check_cache_uses(lines: list[str]) -> None:
     """Refuse a `uses` line of a CACHE_INPUTS action that `disable_cache` cannot read."""
     for line in lines:
         for action in CACHE_INPUTS:
-            named = f"{action}@" in line and ANY_USES.match(line)
+            # A `uses` key, a flow mapping, or the second line of a folded value.
+            step_text = line.lstrip().lstrip("\"'").startswith((action, "{", "- {"))
+            named = f"{action}@" in line and (ANY_USES.match(line) or step_text)
             if named and not is_use_of(line, f"{action}@"):
                 raise ValueError(f"write the step as 'uses: {action}@<ref>': {line!r}")
 

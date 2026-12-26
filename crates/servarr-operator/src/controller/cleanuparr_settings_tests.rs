@@ -428,6 +428,10 @@ async fn a_rejected_write_names_the_section_and_stops_before_enabling() {
     let message = result.expect_err("failure").message;
     assert!(message.contains("failed: [contentBlocker]"), "{message}");
     assert!(
+        message.contains("no cleaner or content blocker was turned on"),
+        "{message}"
+    );
+    assert!(
         !plan::is_enabled(&fake.queue.lock().expect("lock")),
         "enabling did not start"
     );

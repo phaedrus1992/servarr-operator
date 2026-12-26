@@ -327,6 +327,9 @@ async fn apply_batch(
     }
     if report.failed.is_empty() {
         run_writes(env.api, enable, report).await;
+    } else if !enable.is_empty() {
+        let message = "no cleaner or content blocker was turned on, because a write failed";
+        failures.push(failure("ApplyFailed", message.to_owned()));
     }
     failures
 }

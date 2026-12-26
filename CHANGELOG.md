@@ -121,6 +121,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
+- The CRD drift hook now fails when `git status` fails.
+- A variable of `spec.env` with the name of an operator credential variable no longer gives two variables of that name, which the API server refused.
+- A Sonarr or Radarr in deletion is no longer the primary of its kind for the Bazarr sync.
+- A deleted app now gets a `CleanupSkipped` Warning Event when its registration can stay in Prowlarr or Seerr.
+- A failed delete of the in-cluster NFS server now fails the MediaStack reconcile instead of only a log line.
+- A restore no longer scales the app to zero before it calls the restore API of the app, so the call can reach the app. The operator then restarts the app, and it does not repeat a restore call that did not confirm success. A `restore-from` annotation on an app type with no restore API now reports a failure.
 - Report `ApiKeyRejected` when an app refuses the admin account with a 401 and the API key. The condition disappeared before.
 - Apply the Subgen Jellyfin variables with a field manager of their own, so the patch cannot remove other fields of the Deployment. A `JELLYFIN_SERVER` or `JELLYFIN_TOKEN` in `spec.env` now wins over the sync.
 - Refuse a `subgenSync.namespaceScope` that names another namespace. The status said success, and the pod could not read the Secret (#1129).
@@ -144,6 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Remove only the owner reference of the removed app when a `MediaStack` detaches a claim. It removed every owner of the claim (#1120).
 - Name each app that a Maintainerr, Bazarr or Subgen sync skips, and why, in the status condition. The condition said that all apps were synced. Each sync now picks the instance with no `spec.instance` first, then by name, and Bazarr names its failed writes (#1122, #1123).
 - Refuse an empty `service.ports` list. A sync used port 80 for such an app without a report (#1124).
+- **Breaking:** the Helm values of Node Feature Discovery are under `nfd`, and the chart refuses the old `node-feature-discovery` key. Move each value before the upgrade.
 - Install the operator chart with `nfd.enabled=true`. The values schema refused it, and the `nfd` settings never reached the subchart. NFD now applies the documented GPU detection settings, and its resource names do not change (#1114).
 - Refuse an empty or blank value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
 - Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).

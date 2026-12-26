@@ -129,18 +129,15 @@ pub(super) async fn maybe_run_backup(
     Some(backup_run::run(&api_client, app, &trigger, recorder, obj_ref).await)
 }
 
-/// Attempt a backup restore for `app`.
+/// Attempt a backup restore for `app`, and remove the annotation after a success.
 ///
-/// Returns `Ok(())` when the restore completed and the annotation was removed.
-/// Returns `Err` when any step fails; scale-up is always attempted before returning
-/// the error so the deployment is not left at zero replicas.
+/// The app takes the restore call over its API, so it keeps running during the call.
 ///
 /// # Errors
 ///
-/// Returns `Err` on scale-down failure, API key read failure, client creation failure,
-/// restore API failure, or annotation removal failure (annotation removal failure in
-/// particular is returned as an error so the caller can surface it as a status condition,
-/// which prevents the silent re-trigger loop caused by the annotation remaining).
+/// Returns `Err` for an app type with no restore API, a bad ID, a failed API key read, client
+/// creation or restore call, and a failed annotation removal. The caller shows the error as a
+/// status condition, because a kept annotation starts the restore again.
 pub(super) async fn maybe_restore_backup(
     client: &Client,
     app: &ServarrApp,
@@ -158,94 +155,44 @@ pub(super) async fn maybe_restore_backup(
         app.spec.app,
         AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr
     ) {
-        warn!(%name, app_type = ?app.spec.app, "restore-from annotation set on unsupported app type, ignoring");
-        return Ok(());
+        return Err(TenantSafeMessage::new(format!(
+            "restore is not supported for {}; remove the servarr.dev/restore-from annotation",
+            app.spec.app.as_str()
+        )));
     }
 
-    let backup_id: i64 = restore_id.parse().map_err(|_| {
+    // The API takes a 32-bit ID, and a larger number would name another backup.
+    let backup_id: i32 = restore_id.parse().map_err(|_| {
         TenantSafeMessage::new(format!(
             "invalid restore-from value {restore_id:?}: expected integer backup ID"
         ))
     })?;
 
+    let backup_id = i64::from(backup_id);
+    if app.annotations().get(ATTEMPTED).map(String::as_str) == Some(restore_id) {
+        return Err(TenantSafeMessage::new(format!(
+            "a restore of backup {backup_id} did not confirm success; check the app, then \
+             remove the {ATTEMPTED} annotation to try again"
+        )));
+    }
+
     info!(%name, backup_id, "restore-from-backup triggered");
 
-    let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
-
-    // Step 1: Scale deployment to 0
     publish_event(
         recorder,
         obj_ref,
         TenantEvent {
             type_: EventType::Normal,
             reason: "RestoreStarted",
-            note: TenantSafeMessage::new(format!(
-                "Scaling down for restore from backup {backup_id}"
-            )),
+            note: TenantSafeMessage::new(format!("Restoring from backup {backup_id}")),
             action: "Restore",
         },
     )
     .await;
 
-    // Step 1: Scale deployment to 0 and wait for pods to terminate.
-    // Captured as a Result so scale-up (Step 3) always runs even if this fails.
-    let scale_down_outcome: Result<(), TenantSafeMessage> = async {
-        let scale_down = serde_json::json!({
-            "spec": { "replicas": 0 }
-        });
-        deploy_api
-            .patch(name, &PatchParams::default(), &Patch::Merge(scale_down))
-            .await
-            .map_err(|e| {
-                TenantSafeMessage::new(format!(
-                    "failed to scale down for restore: {}",
-                    kube_err_public_summary(&e)
-                ))
-            })?;
-
-        // Wait for pods to terminate (poll for up to 60 seconds)
-        for _ in 0..12 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            match deploy_api.get(name).await {
-                Ok(d) => {
-                    let ready = d
-                        .status
-                        .as_ref()
-                        .and_then(|s| s.ready_replicas)
-                        .unwrap_or(0);
-                    if ready == 0 {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    warn!(%name, error = %kube_err_summary(&e), "failed to check deployment status during restore");
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-    .await;
-
-    // Step 2: Build API client and call restore; always attempt scale-up on failure.
-    let restore_outcome = match scale_down_outcome {
-        Ok(()) => try_restore(client, app, backup_id, recorder, obj_ref, base_url_override).await,
-        Err(e) => {
-            warn!(%name, error = %e, "scale-down for restore failed, skipping restore attempt");
-            Err(e)
-        }
-    };
-
-    // Step 3: Scale the deployment back up (always runs, even on restore failure).
-    let scale_up = serde_json::json!({ "spec": { "replicas": 1 } });
-    if let Err(se) = deploy_api
-        .patch(name, &PatchParams::default(), &Patch::Merge(scale_up))
-        .await
-    {
-        warn!(%name, error = %kube_err_summary(&se), "failed to scale back up after restore; deployment may be at zero replicas");
-    }
-
-    restore_outcome?;
+    // The app takes the restore call, so it must run.
+    let restart_failure =
+        try_restore(client, app, backup_id, recorder, obj_ref, base_url_override).await?;
 
     // Step 4: Remove the restore-from annotation to prevent re-triggering.
     // Return Err if removal fails so the status condition reflects the failure and
@@ -254,7 +201,8 @@ pub(super) async fn maybe_restore_backup(
     let remove_annotation = serde_json::json!({
         "metadata": {
             "annotations": {
-                "servarr.dev/restore-from": null
+                "servarr.dev/restore-from": null,
+                "servarr.dev/restore-attempted": null
             }
         }
     });
@@ -273,13 +221,30 @@ pub(super) async fn maybe_restore_backup(
             ))
         })?;
 
-    Ok(())
+    restart_failure.map_or(Ok(()), Err)
 }
 
-/// Inner restore logic — performs the API call and fires events.
-///
-/// Separated from `maybe_restore_backup` so the outer function can unconditionally
-/// attempt scale-up regardless of whether this returns `Ok` or `Err`.
+/// Names the backup of a restore call with no success answer, so the call is not repeated.
+const ATTEMPTED: &str = "servarr.dev/restore-attempted";
+
+/// Record that the restore call of `backup_id` did not confirm success.
+async fn mark_attempted(client: &Client, app: &ServarrApp, backup_id: i64) {
+    let ns = servarr_resources::common::app_namespace(app);
+    let marker = serde_json::json!({
+        "metadata": { "annotations": { ATTEMPTED: backup_id.to_string() } }
+    });
+    let patch = Patch::Merge(marker);
+    if let Err(e) = Api::<ServarrApp>::namespaced(client.clone(), &ns)
+        .patch(&app.name_any(), &PatchParams::default(), &patch)
+        .await
+    {
+        warn!(app = %app.name_any(), error = %kube_err_summary(&e),
+            "cannot record the restore attempt, so the next pass sends it again");
+    }
+}
+
+/// Send the restore call, restart the app and publish the Event. The `Ok` value says that
+/// the restart call failed.
 pub(super) async fn try_restore(
     client: &Client,
     app: &ServarrApp,
@@ -287,7 +252,7 @@ pub(super) async fn try_restore(
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Option<TenantSafeMessage>, TenantSafeMessage> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
     let name = app.name_any();
@@ -349,11 +314,19 @@ pub(super) async fn try_restore(
                 },
             )
             .await;
-            Ok(())
+            // The app loads the restored database at its next start.
+            Ok(servarr_client.restart().await.err().map(|e| {
+                TenantSafeMessage::new(format!(
+                    "backup {backup_id} is restored, but the restart call failed: {}; \
+                     restart the app if it did not restart",
+                    e.log_summary()
+                ))
+            }))
         }
         Err(e) => {
             let summary = e.log_summary();
             warn!(%name, backup_id, error = %summary, "restore API call failed");
+            mark_attempted(client, app, backup_id).await;
             increment_backup_operations(app.spec.app.as_str(), "restore", "error");
             publish_event(
                 recorder,

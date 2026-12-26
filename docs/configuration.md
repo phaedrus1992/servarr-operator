@@ -42,6 +42,8 @@
 | `subgenSync` | `SubgenSyncSpec` | No | -- |
 | `maintainerrSync` | `MaintainerrSyncSpec` | No | -- |
 
+The credential variables that the operator sets, such as `USER`, `PASS` and `SONARR__AUTH__APIKEY`, win over an `env` entry of the same name.
+
 ---
 
 ## Field Details
@@ -1086,7 +1088,7 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
 | `BootstrapMfaRequired` | The account has a second factor. |
 | `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
-| `BootstrapRateLimited` | Cleanuparr limits the request rate. The message names the time of the next attempt, at most one hour ahead. A changed Secret does not shorten the wait; a restart of the operator ends it. |
+| `BootstrapRateLimited` | Cleanuparr limits the request rate. The message names the time of the next attempt, at most one hour ahead. A changed `adminCredentials` Secret does not shorten the wait; a restart of the operator ends it. |
 | `BootstrapCreateRateLimited` | Cleanuparr limits the request that makes the account. The message names the time of the next attempt. |
 | `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
 | `BootstrapCompleteFailed` | The account exists but the setup is open. |
@@ -1270,6 +1272,7 @@ When `autoRemove` is true, apps are removed from Prowlarr when their correspondi
 
 A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+An instance with no `apiKeySecret`, or with a missing Secret, can keep the registration. The deleted app gets a `CleanupSkipped` Warning Event, and the delete goes on.
 To release the app, repair that instance, or set `enabled: false` in its sync settings.
 With `autoRemove: false`, the delete of an app leaves its entry in place.
 
@@ -1300,6 +1303,7 @@ When `autoRemove` is true, servers are removed from Seerr when their correspondi
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+An instance with no `apiKeySecret`, or with a missing Secret, can keep the registration. The deleted app gets a `CleanupSkipped` Warning Event, and the delete goes on.
 To release the app, repair that instance, or set `enabled: false` in its sync settings.
 With `autoRemove: false`, the delete of an app leaves its entry in place.
 

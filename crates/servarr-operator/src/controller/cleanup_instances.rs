@@ -3,7 +3,7 @@
 //! One failed instance does not stop the others. A missing API key Secret and a registration
 //! that is already absent count as complete. Each other failure keeps the finalizer.
 
-use kube::runtime::events::Recorder;
+use kube::runtime::events::{EventType, Recorder};
 use kube::{Client, ResourceExt};
 use servarr_api::TenantSafeMessage;
 use servarr_crds::{AppDefaults, AppType, ServarrApp, ServiceSpec};
@@ -12,6 +12,7 @@ use tracing::{info, warn};
 use super::cleanup_classify::{CleanupFailure, CleanupMapErr, CleanupSeverity, cleanup_err_new};
 use super::cleanup_events::publish_cleanup_normal;
 use super::cleanup_seerr_kinds::{SeerrKind, seerr_remove_server};
+use super::{TenantEvent, publish_event};
 
 /// The deleted app, and what a cleanup call needs.
 pub(super) struct Deleted<'a> {
@@ -82,14 +83,13 @@ impl Deleted<'_> {
     ) -> Result<Option<(String, String)>, CleanupFailure> {
         let name = label(self.app, instance);
         let Some(secret) = instance.spec.api_key_secret.as_deref() else {
-            warn!(app = %self.app.name_any(), instance = %name,
-                "the instance has no apiKeySecret; remove the registration by hand");
+            self.skipped(&name, "that app has no apiKeySecret").await;
             return Ok(None);
         };
         let ns = instance
             .namespace()
             .unwrap_or_else(|| self.namespace.into());
-        let key = servarr_api::read_secret_key(self.client, &ns, secret, "api-key")
+        let read = servarr_api::read_secret_key(self.client, &ns, secret, "api-key")
             .await
             .cleanup_map_err(&format!("failed to read {kind} API key of {name}"), |e| {
                 e.log_summary()
@@ -100,7 +100,22 @@ impl Deleted<'_> {
                     failure.tenant_msg = TenantSafeMessage::new("cannot read its API key");
                 }
                 failure
-            })?;
+            });
+        let key = match read {
+            Ok(key) => key,
+            // A missing Secret does not show that the registration is gone.
+            Err(failure) if failure.severity == CleanupSeverity::Terminal => {
+                // The owner of another namespace must not learn of its Secrets.
+                let why = if instance.namespace() == self.app.namespace() {
+                    "its API key Secret does not exist"
+                } else {
+                    "its API key cannot be read"
+                };
+                self.skipped(&name, why).await;
+                return Err(failure);
+            }
+            Err(failure) => return Err(failure),
+        };
         let url = match self.base_url_override {
             Some(url) => url.to_owned(),
             None => {
@@ -110,6 +125,22 @@ impl Deleted<'_> {
             }
         };
         Ok(Some((url, key)))
+    }
+
+    /// Tell the tenant that a registration stays, because the operator cannot reach it.
+    async fn skipped(&self, instance: &str, why: &str) {
+        let app = self.app.name_any();
+        warn!(%app, %instance, why, "the registration can stay");
+        let note = TenantSafeMessage::new(format!(
+            "{app} can still be registered in {instance}, because {why}. Check it by hand."
+        ));
+        let event = TenantEvent {
+            type_: EventType::Warning,
+            reason: "CleanupSkipped",
+            note,
+            action: "Finalize",
+        };
+        publish_event(self.recorder, self.obj_ref, event).await;
     }
 
     async fn publish(&self, reason: &'static str, from: &str) {
