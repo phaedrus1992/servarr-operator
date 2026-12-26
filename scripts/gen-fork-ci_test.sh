@@ -144,7 +144,7 @@ for step in '-   uses: astral-sh/setup-uv@abc' '- {uses: astral-sh/setup-uv@abc}
 done
 
 # A step whose first key is `with:` would get a second `with:` key.
-printf 'name: CI\\n\\njobs:\\n  a:\\n    steps:\\n      - with:\\n          version: 1\\n        uses: astral-sh/setup-uv@abc\\n' >"$tmp/ci.yaml"
+printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - with:\n          version: 1\n        uses: astral-sh/setup-uv@abc\n' >"$tmp/ci.yaml"
 rejects 1 "first on the step"
 
 printf 'name: CI\n\njobs:\n    a:\n        runs-on: x\n' >"$tmp/ci.yaml"
