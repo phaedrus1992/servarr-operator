@@ -161,11 +161,20 @@ pub(super) async fn maybe_restore_backup(
         )));
     }
 
-    let backup_id: i64 = restore_id.parse().map_err(|_| {
+    // The API takes a 32-bit ID, and a larger number would name another backup.
+    let backup_id: i32 = restore_id.parse().map_err(|_| {
         TenantSafeMessage::new(format!(
             "invalid restore-from value {restore_id:?}: expected integer backup ID"
         ))
     })?;
+
+    let backup_id = i64::from(backup_id);
+    if app.annotations().get(ATTEMPTED).map(String::as_str) == Some(restore_id) {
+        return Err(TenantSafeMessage::new(format!(
+            "a restore of backup {backup_id} did not confirm success; check the app, then \
+             remove the {ATTEMPTED} annotation to try again"
+        )));
+    }
 
     info!(%name, backup_id, "restore-from-backup triggered");
 
@@ -181,8 +190,9 @@ pub(super) async fn maybe_restore_backup(
     )
     .await;
 
-    // The app takes the restore call, so it must run. It restarts itself after the restore.
-    try_restore(client, app, backup_id, recorder, obj_ref, base_url_override).await?;
+    // The app takes the restore call, so it must run.
+    let restart_failure =
+        try_restore(client, app, backup_id, recorder, obj_ref, base_url_override).await?;
 
     // Step 4: Remove the restore-from annotation to prevent re-triggering.
     // Return Err if removal fails so the status condition reflects the failure and
@@ -191,7 +201,8 @@ pub(super) async fn maybe_restore_backup(
     let remove_annotation = serde_json::json!({
         "metadata": {
             "annotations": {
-                "servarr.dev/restore-from": null
+                "servarr.dev/restore-from": null,
+                "servarr.dev/restore-attempted": null
             }
         }
     });
@@ -210,10 +221,30 @@ pub(super) async fn maybe_restore_backup(
             ))
         })?;
 
-    Ok(())
+    restart_failure.map_or(Ok(()), Err)
 }
 
-/// Send the restore call and publish its Event.
+/// Names the backup of a restore call with no success answer, so the call is not repeated.
+const ATTEMPTED: &str = "servarr.dev/restore-attempted";
+
+/// Record that the restore call of `backup_id` did not confirm success.
+async fn mark_attempted(client: &Client, app: &ServarrApp, backup_id: i64) {
+    let ns = servarr_resources::common::app_namespace(app);
+    let marker = serde_json::json!({
+        "metadata": { "annotations": { ATTEMPTED: backup_id.to_string() } }
+    });
+    let patch = Patch::Merge(marker);
+    if let Err(e) = Api::<ServarrApp>::namespaced(client.clone(), &ns)
+        .patch(&app.name_any(), &PatchParams::default(), &patch)
+        .await
+    {
+        warn!(app = %app.name_any(), error = %kube_err_summary(&e),
+            "cannot record the restore attempt, so the next pass sends it again");
+    }
+}
+
+/// Send the restore call, restart the app and publish the Event. The `Ok` value says that
+/// the restart call failed.
 pub(super) async fn try_restore(
     client: &Client,
     app: &ServarrApp,
@@ -221,7 +252,7 @@ pub(super) async fn try_restore(
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Option<TenantSafeMessage>, TenantSafeMessage> {
     let ns = app.namespace().unwrap_or_else(|| "default".into());
     let ns = ns.as_str();
     let name = app.name_any();
@@ -283,11 +314,19 @@ pub(super) async fn try_restore(
                 },
             )
             .await;
-            Ok(())
+            // The app loads the restored database at its next start.
+            Ok(servarr_client.restart().await.err().map(|e| {
+                TenantSafeMessage::new(format!(
+                    "backup {backup_id} is restored, but the restart call failed: {}; \
+                     restart the app if it did not restart",
+                    e.log_summary()
+                ))
+            }))
         }
         Err(e) => {
             let summary = e.log_summary();
             warn!(%name, backup_id, error = %summary, "restore API call failed");
+            mark_attempted(client, app, backup_id).await;
             increment_backup_operations(app.spec.app.as_str(), "restore", "error");
             publish_event(
                 recorder,

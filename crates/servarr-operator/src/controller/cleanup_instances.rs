@@ -83,7 +83,7 @@ impl Deleted<'_> {
     ) -> Result<Option<(String, String)>, CleanupFailure> {
         let name = label(self.app, instance);
         let Some(secret) = instance.spec.api_key_secret.as_deref() else {
-            self.skipped(&name, "it has no apiKeySecret").await;
+            self.skipped(&name, "that app has no apiKeySecret").await;
             return Ok(None);
         };
         let ns = instance
@@ -105,8 +105,13 @@ impl Deleted<'_> {
             Ok(key) => key,
             // A missing Secret does not show that the registration is gone.
             Err(failure) if failure.severity == CleanupSeverity::Terminal => {
-                self.skipped(&name, "its API key Secret does not exist")
-                    .await;
+                // The owner of another namespace must not learn of its Secrets.
+                let why = if instance.namespace() == self.app.namespace() {
+                    "its API key Secret does not exist"
+                } else {
+                    "its API key cannot be read"
+                };
+                self.skipped(&name, why).await;
                 return Err(failure);
             }
             Err(failure) => return Err(failure),
@@ -125,15 +130,15 @@ impl Deleted<'_> {
     /// Tell the tenant that a registration stays, because the operator cannot reach it.
     async fn skipped(&self, instance: &str, why: &str) {
         let app = self.app.name_any();
-        warn!(%app, %instance, why, "the registration stays");
+        warn!(%app, %instance, why, "the registration can stay");
         let note = TenantSafeMessage::new(format!(
-            "{app} stays registered in {instance}, because {why}. Remove it by hand."
+            "{app} can still be registered in {instance}, because {why}. Check it by hand."
         ));
         let event = TenantEvent {
             type_: EventType::Warning,
             reason: "CleanupSkipped",
             note,
-            action: "Cleanup",
+            action: "Finalize",
         };
         publish_event(self.recorder, self.obj_ref, event).await;
     }

@@ -50,6 +50,12 @@ pub enum Error {
         #[source]
         source: Box<kube::Error>,
     },
+    #[error("cannot delete {what}: {}", kube_err_summary(.source))]
+    Delete {
+        what: String,
+        #[source]
+        source: Box<kube::Error>,
+    },
     #[error("Serialization error: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("Internal error: {0}")]
@@ -118,7 +124,13 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
 
     // Reconcile in-cluster NFS server StatefulSet and Service.
     // Returns the pod IP if the server is running (used below to bypass cluster DNS).
-    let nfs_pod_ip = reconcile_nfs_server(&stack, client, &name, &ns, &pp).await?;
+    // A refused delete of the server is returned after the apps and the status are done.
+    let (nfs_pod_ip, nfs_delete_failure) =
+        match reconcile_nfs_server(&stack, client, &name, &ns, &pp).await {
+            Ok(ip) => (ip, None),
+            Err(e @ Error::Delete { .. }) => (None, Some(e)),
+            Err(e) => return Err(e),
+        };
 
     // Build an effective NfsServerSpec: for in-cluster servers override the server
     // address with the pod IP so the kubelet can resolve it without cluster DNS.
@@ -178,6 +190,9 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     let total_apps = desired_children.len() as i32;
     let status = status::rolled_out(&stack, rollout, total_apps, &stuck_orphans);
     patch_status(client, &ns, &name, &status).await?;
+    if let Some(e) = nfs_delete_failure {
+        return Err(e);
+    }
 
     // Update managed-stacks gauge
     let gauge_api = if let Some(ref ns) = ctx.watch_namespace {
@@ -827,6 +842,35 @@ mod tests {
         let result = reconcile_nfs_server(&stack, &client, "my-stack", "test", &pp).await;
         assert!(result.is_ok(), "should succeed even on 404: {result:?}");
         assert_eq!(result.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_nfs_delete_names_the_server() {
+        use servarr_crds::MediaStackSpec;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(2)
+            .mount(&mock_server)
+            .await;
+        let mut stack = MediaStack::new("my-stack", MediaStackSpec::default());
+        stack.metadata.namespace = Some("test".into());
+        let pp = PatchParams::apply(FIELD_MANAGER).force();
+
+        let error = reconcile_nfs_server(&stack, &client, "my-stack", "test", &pp)
+            .await
+            .expect_err("the delete is refused");
+
+        assert!(
+            error
+                .to_string()
+                .starts_with("cannot delete NFS server my-stack-nfs-server"),
+            "{error}"
+        );
     }
 
     // ------------------------------------------------------------------

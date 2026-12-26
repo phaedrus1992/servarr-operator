@@ -110,9 +110,10 @@ pub(super) async fn reconcile_nfs_server(
         }
     }
     if let Some(e) = failed {
-        return Err(stack_apply_error(format!(
-            "NFS server {nfs_name} (the delete, because NFS is off)"
-        ))(e));
+        return Err(Error::Delete {
+            what: format!("NFS server {nfs_name}, because NFS is off"),
+            source: Box::new(e),
+        });
     }
 
     Ok(None)

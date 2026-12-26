@@ -49,7 +49,11 @@ pub(super) fn pick_primary(
     apps: Vec<ServarrApp>,
     kind: AppType,
 ) -> (Option<ServarrApp>, Vec<String>) {
-    let mut found: Vec<ServarrApp> = apps.into_iter().filter(|a| a.spec.app == kind).collect();
+    // An app in deletion still has its finalizer, and it must not take new settings.
+    let mut found: Vec<ServarrApp> = apps
+        .into_iter()
+        .filter(|a| a.spec.app == kind && a.metadata.deletion_timestamp.is_none())
+        .collect();
     found.sort_by_key(primary_first);
     let mut found = found.into_iter();
     let primary = found.next();
@@ -215,5 +219,41 @@ mod tests {
                 proptest::prop_assert!(!others.contains(&primary.name_any()));
             }
         }
+    }
+
+    #[test]
+    fn an_app_in_deletion_is_not_the_primary() {
+        let mut deleted = app("a", "Sonarr", None);
+        deleted.metadata.deletion_timestamp =
+            serde_json::from_value(serde_json::json!("2026-01-01T00:00:00Z")).expect("time");
+
+        let (primary, skipped) =
+            pick_primary(vec![deleted, app("b", "Sonarr", None)], AppType::Sonarr);
+
+        assert_eq!(primary.map(|a| a.name_any()).as_deref(), Some("b"));
+        assert!(skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discovery_takes_the_next_app_when_the_first_is_in_deletion() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        let mut deleted = app("a", "Sonarr", None);
+        deleted.metadata.deletion_timestamp =
+            serde_json::from_value(serde_json::json!("2026-01-01T00:00:00Z")).expect("time");
+        let list = serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
+            "metadata": {}, "items": [deleted, app("b", "Sonarr", None)]
+        });
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .mount(&server)
+            .await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+
+        let found = discover_apps(&client, "test").await.expect("discovery");
+
+        assert_eq!(found.primaries, [(AppType::Sonarr, "b".to_owned())]);
+        assert_eq!(found.keyless, [(AppType::Sonarr, "b".to_owned())]);
     }
 }

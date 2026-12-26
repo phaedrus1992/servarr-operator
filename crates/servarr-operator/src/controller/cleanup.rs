@@ -128,7 +128,7 @@ async fn finish_cleanup(
                 app = %app.name_any(),
                 cleanup_target = %cleanup_target,
                 error = %error,
-                "cleanup target already absent, treating as complete"
+                "cleanup cannot go further, treating as complete"
             );
             Ok(())
         }

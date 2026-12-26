@@ -3445,6 +3445,77 @@ mod tests {
         drop(status_mock);
     }
 
+    #[tokio::test]
+    async fn update_status_says_when_the_deployment_cannot_be_read() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                "metadata": { "name": "my-sonarr", "namespace": "test" },
+                "spec": { "app": "Sonarr" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let conditions = StatusConditions {
+            health: None,
+            update: None,
+            admin_creds: None,
+            bazarr_sync: None,
+            subgen_sync: None,
+            prowlarr_sync: None,
+            seerr_sync: None,
+            maintainerr_sync: None,
+            cleanuparr_sync: None,
+            cleanuparr_bootstrap: None,
+            cleanuparr_config: None,
+            houndarr_sync: Vec::new(),
+            houndarr_bootstrap: None,
+            restore: None,
+            download_data: None,
+            peer_check: PeerCheck::Clear,
+            rpc_auth: None,
+            transmission_settings: None,
+            queue_observed: None,
+            download_loops: Vec::new(),
+            health_warnings: None,
+            config_storage: None,
+        };
+        update_status(&client, &app, conditions, None)
+            .await
+            .expect("status");
+
+        let sent = servarrapp_patch_bodies(&mock_server, "my-sonarr/status").await;
+        let body = serde_json::to_string(&sent).expect("json");
+        assert!(body.contains("cannot read the Deployment"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_did_not_confirm_success_is_not_sent_again() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let recorder = make_recorder(&client);
+        let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
+        app.metadata.annotations =
+            Some([("servarr.dev/restore-attempted".to_owned(), "42".to_owned())].into());
+
+        let message =
+            maybe_restore_backup(&client, &app, "42", &recorder, &app.object_ref(&()), None)
+                .await
+                .expect_err("the restore is not repeated")
+                .to_string();
+
+        assert!(message.contains("did not confirm success"), "{message}");
+        let requests = mock_server.received_requests().await.unwrap_or_default();
+        assert!(requests.is_empty(), "no call is sent");
+    }
+
     const SONARR_RADARR: &[(AppType, &str)] =
         &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
@@ -7174,6 +7245,14 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        // The restart loads the restored database.
+        Mock::given(method("POST"))
+            .and(path("/api/v3/system/restart"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
         // Secret for try_restore
         Mock::given(method("GET"))
             .and(path("/api/v1/namespaces/test/secrets/sonarr-key"))
@@ -8061,8 +8140,6 @@ mod tests {
     /// not reach the Event.
     const CLEANUP_FAILED_SEED: &str = "CLEANUP-SEED-SECRET-TOKEN";
 
-    /// Collect the bodies of all Event POSTs to the kube MockServer so tests can
-    /// assert on the published Event (type, reason, note).
     /// A registration that the operator leaves in place is reported, and nothing else is.
     fn assert_only_skipped(events: &[serde_json::Value]) {
         assert!(!events.is_empty(), "the tenant must be told");
@@ -8074,6 +8151,8 @@ mod tests {
         );
     }
 
+    /// Collect the bodies of all Event POSTs to the kube MockServer so tests can
+    /// assert on the published Event (type, reason, note).
     async fn event_post_bodies(mock_server: &MockServer) -> Vec<serde_json::Value> {
         let mut bodies = Vec::new();
         for req in mock_server.received_requests().await.unwrap_or_default() {

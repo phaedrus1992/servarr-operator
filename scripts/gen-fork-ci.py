@@ -176,7 +176,7 @@ def check_cache_uses(lines: list[str]) -> None:
     for line in lines:
         for action in CACHE_INPUTS:
             # A `uses` key, a flow mapping, or the second line of a folded value.
-            step_text = line.lstrip().startswith((action, "{", "- {"))
+            step_text = line.lstrip().lstrip("\"'").startswith((action, "{", "- {"))
             named = f"{action}@" in line and (ANY_USES.match(line) or step_text)
             if named and not is_use_of(line, f"{action}@"):
                 raise ValueError(f"write the step as 'uses: {action}@<ref>': {line!r}")
