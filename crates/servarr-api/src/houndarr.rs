@@ -129,9 +129,10 @@ impl HoundarrClient {
             ));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::Rejected(
-                "Houndarr login rate-limited; retry later".into(),
-            ));
+            return Err(ApiError::ApiResponse {
+                status: status.as_u16(),
+                body: "Houndarr login rate-limited; retry later".into(),
+            });
         }
         if !status.is_redirection() {
             return Err(response_error(resp).await);
@@ -411,10 +412,8 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::Rejected(message) => {
-                assert!(message.contains("rate-limited"), "got: {message}");
-            }
-            other => panic!("expected Rejected, got: {other}"),
+            ApiError::ApiResponse { status, .. } => assert_eq!(status, 429),
+            other => panic!("expected ApiResponse, got: {other}"),
         }
     }
 

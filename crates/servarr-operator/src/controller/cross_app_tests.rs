@@ -196,6 +196,35 @@ async fn mount_houndarr_login(server: &MockServer) {
         .await;
 }
 
+fn reach(url: &str) -> Reach<'_> {
+    Reach {
+        url: Some(url),
+        holds: Box::leak(Box::default()),
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limited_houndarr_sync_login_holds_the_next_one() {
+    let server = MockServer::start().await;
+    mount_secret(&server, "houndarr-admin").await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let url = server.uri();
+    let reach = reach(&url);
+
+    for _ in 0..2 {
+        let message = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach)
+            .await
+            .expect_err("the login is refused");
+        assert!(message.to_string().contains("login rate"), "{message}");
+    }
+}
+
 #[tokio::test]
 async fn houndarr_sync_logs_in_and_reports_no_unmanaged_apps() {
     let server = MockServer::start().await;
@@ -226,7 +255,7 @@ async fn houndarr_sync_logs_in_and_reports_no_unmanaged_apps() {
         .await;
 
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let unmanaged = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&server.uri()))
+    let unmanaged = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&server.uri()))
         .await
         .expect("sync ok");
     assert!(unmanaged.is_empty());
@@ -257,7 +286,7 @@ async fn houndarr_sync_reports_an_app_with_an_unreadable_secret() {
     mount(&server, "GET", "/api/status", json!({ "instances": [] })).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
 
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&server.uri()))
+    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&server.uri()))
         .await
         .expect_err("the Sonarr Secret is unreadable");
 
@@ -279,7 +308,7 @@ async fn houndarr_sync_reports_missing_admin_credentials() {
     });
     let client = crate::testutils::build_mock_client(&server.uri()).await;
 
-    let error = sync_houndarr_apps(&client, &app, "media", Some(&server.uri()))
+    let error = sync_houndarr_apps(&client, &app, "media", &reach(&server.uri()))
         .await
         .expect_err("no admin credentials Secret is set");
     assert!(
@@ -322,7 +351,7 @@ async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let url = server.uri();
 
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))
+    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&url))
         .await
         .expect_err("the admin Secret is absent");
     assert!(
@@ -331,7 +360,7 @@ async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
     );
 
     mount_secret(&server, "houndarr-admin").await;
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", Some(&url))
+    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&url))
         .await
         .expect_err("Houndarr refuses the login");
     assert!(error.as_ref().contains("log in to Houndarr"), "{error:?}");

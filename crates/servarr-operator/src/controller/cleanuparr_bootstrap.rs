@@ -210,7 +210,7 @@ async fn obtain_key(
 ) -> Result<String, Stop> {
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if !status.setup_completed {
-        create_account(client, app, boot, account).await?;
+        create_account(client, app, boot, account, holds).await?;
     } else if status.oidc_exclusive_mode {
         return Err(stop(
             "BootstrapOidcOnly",
@@ -228,7 +228,10 @@ async fn create_account(
     app: &ServarrApp,
     boot: &CleanuparrBootstrap,
     account: &Account,
+    holds: &LoginHolds,
 ) -> Result<(), Stop> {
+    // The account request counts toward the same rate limit as the login.
+    check_hold(holds, app, "Cleanuparr")?;
     validate_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
     persist_in_progress(client, app).await?;
@@ -243,6 +246,7 @@ async fn create_account(
             "Cleanuparr refused to make the account; check the adminCredentials values",
             RETRY_LATER,
         )),
+        CreateAnswer::Limited => Err(hold_login(holds, app, "Cleanuparr", None)),
         CreateAnswer::NotSent(error) => Err(unreachable(&error)),
         CreateAnswer::Unknown(error) => {
             tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
@@ -257,8 +261,10 @@ enum CreateAnswer {
     Made,
     /// Cleanuparr answered 409: an account exists.
     Exists,
-    /// A 4xx answer: Cleanuparr refused the request, so no account exists.
+    /// Any other 4xx answer: Cleanuparr refused the request, so no account exists.
     Refused,
+    /// Cleanuparr answered 429: it did not read the request.
+    Limited,
     /// No connection: the request did not arrive, so no account exists.
     NotSent(ApiError),
     /// A timeout or a 5xx: it is not known whether the account exists.
@@ -269,6 +275,7 @@ fn classify_create(answer: Result<CreateOutcome, ApiError>) -> CreateAnswer {
     match answer {
         Ok(CreateOutcome::Created) => CreateAnswer::Made,
         Ok(CreateOutcome::Conflict) => CreateAnswer::Exists,
+        Err(ApiError::ApiResponse { status: 429, .. }) => CreateAnswer::Limited,
         Err(ApiError::ApiResponse {
             status: 400..=499, ..
         }) => CreateAnswer::Refused,

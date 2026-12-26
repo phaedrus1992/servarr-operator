@@ -832,7 +832,15 @@ async fn each_answer_to_the_create_request_gets_its_own_class() {
         classify_create(Ok(CreateOutcome::Conflict)),
         CreateAnswer::Exists
     ));
-    for status in [400, 403, 429, 499] {
+    let limited = ApiError::ApiResponse {
+        status: 429,
+        body: String::new(),
+    };
+    assert!(matches!(
+        classify_create(Err(limited)),
+        CreateAnswer::Limited
+    ));
+    for status in [400, 403, 428, 430, 499] {
         let answer = classify_create(Err(ApiError::ApiResponse {
             status,
             body: String::new(),

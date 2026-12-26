@@ -1,5 +1,6 @@
 //! Ask the running app for its state, sync it with the other apps, and write the status.
 
+use super::houndarr_login::Reach;
 use super::*;
 
 /// What the requeue interval depends on.
@@ -145,7 +146,11 @@ async fn bootstrap_apps(pass: &Pass<'_>) -> Bootstrapped {
         sync_steps::maybe_sync_cleanuparr(client, app, ns, &cleanuparr, url).await;
     let cleanuparr_config = cleanuparr_settings::check(client, app, &cleanuparr, url).await;
     let houndarr = houndarr_bootstrap::run(client, app, url, &pass.ctx.login_holds).await;
-    let houndarr_sync = sync_steps::maybe_sync_houndarr(client, app, ns, &houndarr, url).await;
+    let reach = Reach {
+        url,
+        holds: &pass.ctx.login_holds,
+    };
+    let houndarr_sync = sync_steps::maybe_sync_houndarr(client, app, ns, &houndarr, reach).await;
     Bootstrapped {
         cleanuparr,
         cleanuparr_sync,
