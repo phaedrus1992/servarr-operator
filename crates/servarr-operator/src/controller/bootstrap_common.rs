@@ -232,6 +232,20 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    proptest! {
+        #[test]
+        fn a_hold_stays_between_the_soon_retry_and_the_cap(seconds in proptest::option::of(any::<u64>())) {
+            let holds = LoginHolds::default();
+            let app = ServarrApp::new("a", servarr_crds::ServarrAppSpec::default());
+
+            hold_login(&holds, &app, "A", seconds.map(Duration::from_secs));
+
+            let left = holds.held(&hold_key(&app)).expect("held").remaining();
+            prop_assert!(left <= MAX_BOOTSTRAP_WAIT);
+            prop_assert!(left > RETRY_SOON.saturating_sub(Duration::from_secs(1)));
+        }
+    }
+
     fn retry() -> impl Strategy<Value = Option<Duration>> {
         proptest::option::of(any::<u64>().prop_map(Duration::from_secs))
     }

@@ -231,4 +231,28 @@ mod tests {
             "{scripts} is not applied"
         );
     }
+
+    #[tokio::test]
+    async fn a_failed_config_map_fails_the_prerequisites_and_names_the_object() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("internal detail"))
+            .mount(&server)
+            .await;
+        let mut ctx = Context::for_test(crate::testutils::build_mock_client(&server.uri()).await);
+        ctx.app_api_base_override = Some(server.uri());
+        let mut app = ServarrApp::new("t", Default::default());
+        app.spec.app = AppType::Transmission;
+        app.metadata.namespace = Some("media".into());
+        app.metadata.uid = Some("uid-t".into());
+
+        let error = apply_prerequisites(&Pass::new(&app, &ctx))
+            .await
+            .expect_err("the ConfigMap is refused");
+
+        let summary = error.public_summary();
+        assert!(summary.starts_with("cannot apply "), "{summary}");
+        assert!(summary.contains("ConfigMap t"), "{summary}");
+        assert!(!summary.contains("internal detail"), "{summary}");
+    }
 }

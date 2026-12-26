@@ -893,3 +893,19 @@ async fn a_held_cleanuparr_login_is_not_sent_again() {
     assert_eq!(count(&server, "POST", "/api/auth/login").await, 1);
     assert_eq!(reason(&second), "BootstrapRateLimited");
 }
+
+#[tokio::test]
+async fn a_rate_limited_key_read_holds_the_login() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    let tokens = json!({"requiresTwoFactor": false, "tokens": {"accessToken": "tok", "refreshToken": "r", "expiresIn": 900}});
+    mount(&server, "POST", "/api/auth/login", 200, tokens).await;
+    mount(&server, "GET", "/api/account/api-key", 429, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapRateLimited");
+}

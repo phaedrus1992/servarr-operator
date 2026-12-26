@@ -330,13 +330,19 @@ async fn login_for_key(
         .await
         .map_err(|e| api_stop(&e))?;
     match outcome {
-        LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| Stop {
-            reason: "BootstrapKeyUnavailable",
-            message: TenantSafeMessage::new(format!(
-                "Cannot read the Cleanuparr API key: {}",
-                e.log_summary()
-            )),
-            retry: RETRY_SOON,
+        LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| {
+            // A retry of this read logs in again, so its rate limit holds the login too.
+            if matches!(e, ApiError::ApiResponse { status: 429, .. }) {
+                return hold_login(holds, app, "Cleanuparr", None);
+            }
+            Stop {
+                reason: "BootstrapKeyUnavailable",
+                message: TenantSafeMessage::new(format!(
+                    "Cannot read the Cleanuparr API key: {}",
+                    e.log_summary()
+                )),
+                retry: RETRY_SOON,
+            }
         }),
         LoginOutcome::InvalidCredentials => Err(stop(
             "BootstrapCredentialsRejected",
