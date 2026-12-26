@@ -99,12 +99,12 @@ pub(super) async fn discover_apps(
     let mut apps = apps.items;
     apps.sort_by_key(primary_first);
     for app in &apps {
-        if !primaries.iter().any(|(kind, _)| *kind == app.spec.app) {
-            primaries.push((app.spec.app.clone(), app.name_any()));
-        }
         // A deleted app must not be registered again while its cleanup retries.
         if app.metadata.deletion_timestamp.is_some() {
             continue;
+        }
+        if !primaries.iter().any(|(kind, _)| *kind == app.spec.app) {
+            primaries.push((app.spec.app.clone(), app.name_any()));
         }
 
         // Discover Servarr apps and request coordinators that expose an

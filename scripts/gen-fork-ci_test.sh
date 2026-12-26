@@ -138,10 +138,14 @@ rejects 1 "six-space"
 
 # A spelling that the cache step cannot read is refused.
 for step in '-   uses: astral-sh/setup-uv@abc' '- {uses: astral-sh/setup-uv@abc}' \
-  '- "uses": aquasecurity/trivy-action@abc'; do
+  '- "uses": aquasecurity/trivy-action@abc' '- {name: uv, uses: astral-sh/setup-uv@abc}'; do
   printf 'name: CI\n\njobs:\n  a:\n    steps:\n      - run: true\n      %s\n' "$step" >"$tmp/ci.yaml"
   rejects 1 "write"
 done
+
+# A step whose first key is `with:` would get a second `with:` key.
+printf 'name: CI\\n\\njobs:\\n  a:\\n    steps:\\n      - with:\\n          version: 1\\n        uses: astral-sh/setup-uv@abc\\n' >"$tmp/ci.yaml"
+rejects 1 "first on the step"
 
 printf 'name: CI\n\njobs:\n    a:\n        runs-on: x\n' >"$tmp/ci.yaml"
 rejects 1 "found no job"

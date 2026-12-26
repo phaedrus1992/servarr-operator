@@ -12,7 +12,7 @@ use crate::apply_error::apply_error;
 /// The Secret is owned by the ServarrApp so it is garbage-collected when the
 /// ServarrApp is deleted.  An existing Secret is never touched.
 pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
-    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let ns = servarr_resources::common::app_namespace(app);
     let ns = ns.as_str();
     // Cleanuparr generates its own key, so a random key made here never works. With
     // adminCredentials, the bootstrap writes the key Secret after Cleanuparr returns its key (#785).
@@ -77,7 +77,7 @@ pub(super) async fn patch_admin_credentials_checksum(
     app: &ServarrApp,
     secret_name: &str,
 ) -> Result<Option<TenantSafeMessage>, Error> {
-    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let ns = servarr_resources::common::app_namespace(app);
     let ns = ns.as_str();
     use sha2::{Digest, Sha256};
 
@@ -161,7 +161,7 @@ pub(super) async fn sync_admin_credentials(
     transmission_access: Option<&Result<TransmissionAccess, String>>,
     servarr_access: Option<&ServarrAccess>,
 ) -> Option<Condition> {
-    let ns = app.namespace().unwrap_or_else(|| "default".into());
+    let ns = servarr_resources::common::app_namespace(app);
     let secret_name = &app.spec.admin_credentials.as_ref()?.secret_name;
     let now = chrono_now();
 

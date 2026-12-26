@@ -123,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
 - The CRD drift hook now fails when `git status` fails.
+- A variable of `spec.env` with the name of an operator credential variable no longer gives two variables of that name, which the API server refused.
+- A Sonarr or Radarr in deletion is no longer the primary of its kind for the Bazarr sync.
 - A deleted app now gets a `CleanupSkipped` Warning Event when its registration stays in Prowlarr or Seerr.
 - A failed delete of the in-cluster NFS server now fails the MediaStack reconcile instead of only a log line.
 - A restore no longer scales the app to zero before it calls the restore API of the app, so the call can reach the app. A `restore-from` annotation on an app type with no restore API now reports a failure.

@@ -41,7 +41,17 @@ pub(super) fn build_env_vars(
     ssh_bastion_env(&mut env, app);
     api_key_env(&mut env, app);
     transmission_auth_env(&mut env, app);
+    keep_last_of_each_name(&mut env);
     env
+}
+
+/// The API server refuses two variables of one name (#542). The later one wins, so the
+/// credentials of the operator replace a variable of `spec.env`.
+fn keep_last_of_each_name(env: &mut Vec<EnvVar>) {
+    let mut seen = std::collections::HashSet::new();
+    env.reverse();
+    env.retain(|var| seen.insert(var.name.clone()));
+    env.reverse();
 }
 
 fn literal(name: &str, value: impl Into<String>) -> EnvVar {
@@ -167,5 +177,32 @@ fn transmission_auth_env(env: &mut Vec<EnvVar>, app: &ServarrApp) {
     } else if let Some(auth) = legacy {
         env.push(from_secret("USER", &auth.secret_name, "USER"));
         env.push(from_secret("PASS", &auth.secret_name, "PASS"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn each_name_appears_once_and_keeps_its_last_value(
+            names in proptest::collection::vec("[A-C]", 0..8),
+        ) {
+            let mut env: Vec<EnvVar> = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| literal(name, i.to_string()))
+                .collect();
+            keep_last_of_each_name(&mut env);
+
+            for var in &env {
+                let last = names.iter().rposition(|n| *n == var.name).expect("name").to_string();
+                prop_assert_eq!(var.value.as_deref(), Some(last.as_str()));
+            }
+            let unique: std::collections::HashSet<_> = names.iter().collect();
+            prop_assert_eq!(env.len(), unique.len());
+        }
     }
 }
