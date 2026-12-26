@@ -963,9 +963,14 @@ async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
     mount_status(&server, false).await;
     mount(&server, "POST", "/api/auth/setup/account", 201, json!({})).await;
     mount(&server, "POST", "/api/auth/setup/complete", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = crate::login_hold::LoginHolds::default();
 
-    let outcome = run_with(&server).await;
+    let first = run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
 
-    assert_eq!(reason(&outcome), "BootstrapCompleteFailed");
+    assert_eq!(reason(&first), "BootstrapCompleteFailed");
+    assert_eq!(reason(&second), "BootstrapCreateRateLimited");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 1);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }

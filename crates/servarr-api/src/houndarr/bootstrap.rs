@@ -171,6 +171,9 @@ impl HoundarrBootstrap {
         match response.status().as_u16() {
             303 => Ok(HoundarrCreateOutcome::Created),
             302 => Ok(HoundarrCreateOutcome::Conflict),
+            429 => Err(ApiError::RateLimited {
+                retry_after: retry_after(&response, "Houndarr"),
+            }),
             status => Err(ApiError::ApiResponse {
                 status,
                 body: String::new(),

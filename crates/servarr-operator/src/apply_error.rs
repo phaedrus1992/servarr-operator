@@ -1,4 +1,4 @@
-//! The error of a failed write, which names the object in the Event.
+//! The error of a failed write, which names the object.
 
 use crate::controller::Error;
 

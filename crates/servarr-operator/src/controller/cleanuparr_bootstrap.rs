@@ -239,8 +239,8 @@ async fn create_account(
         .create_account(&account.username, &account.password)
         .await;
     match classify_create(answer) {
-        CreateAnswer::Made => complete_setup(boot).await,
-        CreateAnswer::Exists => resolve_unknown_account(app, boot).await,
+        CreateAnswer::Made => complete_setup(boot, app, holds).await,
+        CreateAnswer::Exists => resolve_unknown_account(app, boot, holds).await,
         CreateAnswer::Refused => Err(stop(
             "BootstrapCreateRejected",
             "Cleanuparr refused to make the account; check the adminCredentials values",
@@ -255,7 +255,7 @@ async fn create_account(
         CreateAnswer::NotSent(error) => Err(unreachable(&error)),
         CreateAnswer::Unknown(error) => {
             tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
-            resolve_unknown_account(app, boot).await
+            resolve_unknown_account(app, boot, holds).await
         }
     }
 }
@@ -298,19 +298,24 @@ fn classify_create(answer: Result<CreateOutcome, ApiError>) -> CreateAnswer {
     }
 }
 
-async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
+async fn complete_setup(
+    boot: &CleanuparrBootstrap,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
     let mut last = None;
     for _ in 0..COMPLETE_ATTEMPTS {
         match boot.complete_setup().await {
             Ok(()) => return Ok(()),
-            Err(e) => {
-                // An immediate retry of a rate-limited request extends the limit.
-                let limited = matches!(e, ApiError::ApiResponse { status: 429, .. });
-                last = Some(e);
-                if limited {
-                    break;
-                }
+            // An immediate retry of a rate-limited request extends the limit. The reason
+            // stays `BootstrapCompleteFailed`, which the account record depends on.
+            Err(ApiError::RateLimited { retry_after }) => {
+                return Err(Stop {
+                    reason: "BootstrapCompleteFailed",
+                    ..hold_login(holds, app, "Cleanuparr", retry_after)
+                });
             }
+            Err(e) => last = Some(e),
         }
     }
     Err(Stop {
@@ -326,7 +331,11 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
 /// An unknown account is completed only when an earlier pass made it with a definite 201
 /// answer and then failed to close it. `BootstrapCompleteFailed` or the condition
 /// `AdminAccountCreated` records that pass.
-async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -> Result<(), Stop> {
+async fn resolve_unknown_account(
+    app: &ServarrApp,
+    boot: &CleanuparrBootstrap,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status.setup_completed {
         return Ok(());
@@ -338,7 +347,7 @@ async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -
             tracing::warn!(app = %app.name_any(),
                 "completing the setup of an account on the record AdminAccountCreated");
         }
-        return complete_setup(boot).await;
+        return complete_setup(boot, app, holds).await;
     }
     Err(stop(
         "BootstrapRecoveryRequired",

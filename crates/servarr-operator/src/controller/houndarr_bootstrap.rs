@@ -127,7 +127,7 @@ async fn drive(
     // Check whether setup is needed
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status == HoundarrSetupStatus::Uninitialized {
-        create_account(&boot, &account).await?;
+        create_account(&boot, &account, app, holds).await?;
     }
 
     // Verify login works with the supplied credentials
@@ -146,7 +146,13 @@ fn api_stop(error: &ApiError) -> Stop {
 
 /// Create the admin account. A later call to this function is safe: it ends in
 /// `BootstrapRecoveryRequired` when an account exists that this call did not make.
-async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(), Stop> {
+async fn create_account(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    check_hold(holds, app, "Houndarr")?;
     validate_houndarr_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
 
@@ -166,6 +172,9 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
             "Houndarr rejected the setup form; check the user name and password limits",
             RETRY_LATER,
         )),
+        Err(ApiError::RateLimited { retry_after }) => {
+            Err(hold_login(holds, app, "Houndarr", retry_after))
+        }
         Err(e) => Err(api_stop(&e)),
     }
 }
@@ -177,7 +186,10 @@ async fn verify_login(
     app: &ServarrApp,
     holds: &LoginHolds,
 ) -> Result<(), Stop> {
-    check_hold(holds, app, "Houndarr")?;
+    if let Err(held) = check_hold(holds, app, "Houndarr") {
+        // The sync shares the hold. Its rate limit says nothing about the account.
+        return if ready_before(app) { Ok(()) } else { Err(held) };
+    }
     let outcome = boot
         .login(&account.username, &account.password)
         .await
@@ -194,6 +206,16 @@ async fn verify_login(
             Err(hold_login(holds, app, "Houndarr", retry_after))
         }
     }
+}
+
+/// Whether the last pass verified the login of the account.
+fn ready_before(app: &ServarrApp) -> bool {
+    app.status.as_ref().is_some_and(|status| {
+        status
+            .conditions
+            .iter()
+            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
+    })
 }
 
 #[cfg(test)]

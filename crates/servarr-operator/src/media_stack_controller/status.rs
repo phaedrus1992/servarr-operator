@@ -1,6 +1,7 @@
 //! The status of a `MediaStack`.
 
 use super::*;
+use crate::apply_error::stack_apply_error;
 
 /// The phase of a stack with `total` child apps, of which `ready` are ready.
 fn phase_of(total: i32, ready: i32, was_ready: bool) -> StackPhase {
@@ -217,7 +218,7 @@ pub(super) async fn patch_status(
             &Patch::Apply(status_patch),
         )
         .await
-        .map_err(Error::Kube)?;
+        .map_err(stack_apply_error(format!("status of MediaStack {name}")))?;
     Ok(())
 }
 

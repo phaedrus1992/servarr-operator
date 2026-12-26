@@ -57,9 +57,7 @@ pub(super) async fn reconcile_nfs_server(
                 &Patch::Apply(serde_json::to_value(&statefulset).map_err(Error::Serialization)?),
             )
             .await
-            .map_err(stack_apply_error(format!(
-                "StatefulSet of the NFS server of {ns}"
-            )))?;
+            .map_err(stack_apply_error(format!("StatefulSet {nfs_name}")))?;
 
         svc_api
             .patch(
@@ -68,9 +66,7 @@ pub(super) async fn reconcile_nfs_server(
                 &Patch::Apply(serde_json::to_value(&service).map_err(Error::Serialization)?),
             )
             .await
-            .map_err(stack_apply_error(format!(
-                "Service of the NFS server of {ns}"
-            )))?;
+            .map_err(stack_apply_error(format!("Service {nfs_name}")))?;
 
         info!(%name, %ns, "applied NFS server StatefulSet and Service");
 

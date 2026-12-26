@@ -402,7 +402,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/login"))
-            .respond_with(ResponseTemplate::new(429).set_body_string("Too many attempts."))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
             .mount(&server)
             .await;
 
@@ -410,7 +410,9 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::RateLimited { retry_after } => assert_eq!(retry_after, None),
+            ApiError::RateLimited { retry_after } => {
+                assert_eq!(retry_after, Some(std::time::Duration::from_secs(60)));
+            }
             other => panic!("expected RateLimited, got: {other}"),
         }
     }

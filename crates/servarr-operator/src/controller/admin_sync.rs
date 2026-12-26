@@ -60,7 +60,7 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
     secret_api
         .create(&PostParams::default(), &secret)
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Secret {secret_name}")))?;
 
     Ok(())
 }
