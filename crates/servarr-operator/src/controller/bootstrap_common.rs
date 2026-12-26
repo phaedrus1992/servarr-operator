@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use kube::Client;
+use crate::login_hold::{Hold, LoginHolds};
+use kube::{Client, ResourceExt};
 use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{ApiError, SecretError, TenantSafeMessage, read_secret_keys};
 use servarr_crds::{Condition, ServarrApp};
@@ -172,6 +173,51 @@ fn secret_stop(error: &SecretError) -> Stop {
     )
 }
 
+/// The key of an app in the login holds.
+fn hold_key(app: &ServarrApp) -> String {
+    app.metadata.uid.clone().unwrap_or_else(|| {
+        format!(
+            "{}/{}",
+            servarr_resources::common::app_namespace(app),
+            app.name_any()
+        )
+    })
+}
+
+/// The stop of a rate-limited login. The retry is short enough for the other work of the app
+/// to run on time, and the message names a time, so it does not change on each pass.
+fn rate_limited(product: &str, hold: &Hold, wait: Duration) -> Stop {
+    stop(
+        "BootstrapRateLimited",
+        &format!(
+            "{product} limits the login rate; the operator logs in again after {}",
+            hold.retry_at
+        ),
+        wait.min(RETRY_LATER),
+    )
+}
+
+/// Refuse a login that still waits for a rate limit (#1045).
+pub(super) fn check_hold(holds: &LoginHolds, app: &ServarrApp, product: &str) -> Result<(), Stop> {
+    holds.held(&hold_key(app)).map_or(Ok(()), |hold| {
+        Err(rate_limited(product, &hold, hold.remaining()))
+    })
+}
+
+/// Start the wait of a login that `product` refused for its rate limit.
+pub(super) fn hold_login(
+    holds: &LoginHolds,
+    app: &ServarrApp,
+    product: &str,
+    retry_after: Option<Duration>,
+) -> Stop {
+    // A changed Secret does not end a hold, so the cap bounds how long that can take.
+    let wait = retry_after
+        .unwrap_or(RETRY_LATER)
+        .clamp(RETRY_SOON, MAX_BOOTSTRAP_WAIT);
+    rate_limited(product, &holds.hold(&hold_key(app), wait), wait)
+}
+
 /// The requeue wait: the shortest bootstrap retry, or `default` without one.
 pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -> Duration {
     retries
@@ -185,6 +231,20 @@ pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_hold_stays_between_the_soon_retry_and_the_cap(seconds in proptest::option::of(any::<u64>())) {
+            let holds = LoginHolds::default();
+            let app = ServarrApp::new("a", servarr_crds::ServarrAppSpec::default());
+
+            hold_login(&holds, &app, "A", seconds.map(Duration::from_secs));
+
+            let left = holds.held(&hold_key(&app)).expect("held").remaining();
+            prop_assert!(left <= MAX_BOOTSTRAP_WAIT);
+            prop_assert!(left > RETRY_SOON.saturating_sub(Duration::from_secs(1)));
+        }
+    }
 
     fn retry() -> impl Strategy<Value = Option<Duration>> {
         proptest::option::of(any::<u64>().prop_map(Duration::from_secs))

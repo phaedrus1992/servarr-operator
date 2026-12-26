@@ -6,7 +6,8 @@ use super::*;
 ///
 /// The Deployment mounts the derived rpc-password Secret (#848). A new pod mounts keys of the
 /// authorized-keys Secret and of the sshd ConfigMap with subPath, and a key that does not exist
-/// yet becomes a directory.
+/// yet becomes a directory. A missing ConfigMap of the app holds back the start of the pod
+/// (#1065).
 pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     rpc_password::ensure_rpc_password_secret(
         pass.client,
@@ -19,7 +20,8 @@ pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     let keys = servarr_resources::secret::build_authorized_keys(pass.app);
     pass.apply(keys, "authorized-keys Secret").await?;
     let sshd = servarr_resources::file_server::build_config(pass.app);
-    pass.apply(sshd, "sshd settings ConfigMap").await
+    pass.apply(sshd, "sshd settings ConfigMap").await?;
+    apply_config_maps(pass).await
 }
 
 /// The objects that follow the Deployment.
@@ -31,7 +33,6 @@ pub(super) async fn apply(pass: &Pass<'_>) -> Result<Option<Condition>, Error> {
     apply_service(pass).await?;
     let config_storage = apply_volumes(pass).await?;
     apply_network_policy(pass).await?;
-    apply_config_maps(pass).await?;
     apply_secrets(pass).await?;
     apply_routes(pass).await?;
     apply_certificate(pass).await?;
@@ -189,4 +190,69 @@ async fn apply_certificate(pass: &Pass<'_>) -> Result<(), Error> {
         plural: "certificates".into(),
     };
     pass.apply_dynamic(&api_resource, &cert).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn the_prerequisites_apply_the_scripts_config_map() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path_regex("/configmaps/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": "t" }
+            })))
+            .expect(1..)
+            .mount(&server)
+            .await;
+        let mut ctx = Context::for_test(crate::testutils::build_mock_client(&server.uri()).await);
+        ctx.app_api_base_override = Some(server.uri());
+        let mut app = ServarrApp::new("t", Default::default());
+        app.spec.app = AppType::Transmission;
+        app.metadata.namespace = Some("media".into());
+        app.metadata.uid = Some("uid-t".into());
+
+        apply_prerequisites(&Pass::new(&app, &ctx))
+            .await
+            .expect("prerequisites");
+
+        let scripts = servarr_resources::configmap::build(&app)
+            .and_then(|map| map.metadata.name)
+            .expect("Transmission has a scripts ConfigMap");
+        let requests = server.received_requests().await.expect("requests");
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.url.path().ends_with(&format!("/configmaps/{scripts}"))),
+            "{scripts} is not applied"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_config_map_fails_the_prerequisites_and_names_the_object() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("internal detail"))
+            .mount(&server)
+            .await;
+        let mut ctx = Context::for_test(crate::testutils::build_mock_client(&server.uri()).await);
+        ctx.app_api_base_override = Some(server.uri());
+        let mut app = ServarrApp::new("t", Default::default());
+        app.spec.app = AppType::Transmission;
+        app.metadata.namespace = Some("media".into());
+        app.metadata.uid = Some("uid-t".into());
+
+        let error = apply_prerequisites(&Pass::new(&app, &ctx))
+            .await
+            .expect_err("the ConfigMap is refused");
+
+        let summary = error.public_summary();
+        assert!(summary.starts_with("cannot apply "), "{summary}");
+        assert!(summary.contains("ConfigMap t"), "{summary}");
+        assert!(!summary.contains("internal detail"), "{summary}");
+    }
 }

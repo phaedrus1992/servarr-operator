@@ -140,11 +140,11 @@ async fn sync_apps(pass: &Pass<'_>) -> Syncs {
 /// The Cleanuparr settings follow the sync, which registers the *arr apps (#792).
 async fn bootstrap_apps(pass: &Pass<'_>) -> Bootstrapped {
     let (client, app, ns, url) = (pass.client, pass.app, &pass.ns, pass.base_url_override());
-    let cleanuparr = cleanuparr_bootstrap::run(client, app, url).await;
+    let cleanuparr = cleanuparr_bootstrap::run(client, app, url, &pass.ctx.login_holds).await;
     let cleanuparr_sync =
         sync_steps::maybe_sync_cleanuparr(client, app, ns, &cleanuparr, url).await;
     let cleanuparr_config = cleanuparr_settings::check(client, app, &cleanuparr, url).await;
-    let houndarr = houndarr_bootstrap::run(client, app, url).await;
+    let houndarr = houndarr_bootstrap::run(client, app, url, &pass.ctx.login_holds).await;
     let houndarr_sync = sync_steps::maybe_sync_houndarr(client, app, ns, &houndarr, url).await;
     Bootstrapped {
         cleanuparr,

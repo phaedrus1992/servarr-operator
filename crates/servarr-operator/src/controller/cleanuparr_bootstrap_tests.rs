@@ -130,7 +130,7 @@ async fn mount_login_and_key(server: &MockServer) {
 
 async fn run_with(server: &MockServer) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, &app(), Some(&server.uri())).await
+    run(&client, &app(), Some(&server.uri()), &Default::default()).await
 }
 
 async fn count(server: &MockServer, verb: &str, route: &str) -> usize {
@@ -524,7 +524,7 @@ async fn no_bootstrap_without_admin_credentials() {
     let mut plain = app();
     plain.spec.admin_credentials = None;
 
-    let outcome = run(&client, &plain, Some(&server.uri())).await;
+    let outcome = run(&client, &plain, Some(&server.uri()), &Default::default()).await;
 
     assert!(outcome.condition.is_none());
     assert!(!outcome.blocks_sync());
@@ -592,7 +592,7 @@ async fn a_refused_create_is_reported_as_such_and_does_not_ask_for_recovery() {
 
 async fn run_app(server: &MockServer, app: &ServarrApp) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, app, Some(&server.uri())).await
+    run(&client, app, Some(&server.uri()), &Default::default()).await
 }
 
 #[tokio::test]
@@ -874,4 +874,38 @@ async fn a_request_that_failed_after_the_connect_is_not_a_not_sent_answer() {
         classify_create(Err(error)),
         CreateAnswer::Unknown(_)
     ));
+}
+
+#[tokio::test]
+async fn a_held_cleanuparr_login_is_not_sent_again() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    mount(&server, "POST", "/api/auth/login", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = Default::default();
+
+    run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+
+    assert_eq!(count(&server, "POST", "/api/auth/login").await, 1);
+    assert_eq!(reason(&second), "BootstrapRateLimited");
+}
+
+#[tokio::test]
+async fn a_rate_limited_key_read_holds_the_login() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    let tokens = json!({"requiresTwoFactor": false, "tokens": {"accessToken": "tok", "refreshToken": "r", "expiresIn": 900}});
+    mount(&server, "POST", "/api/auth/login", 200, tokens).await;
+    mount(&server, "GET", "/api/account/api-key", 429, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapRateLimited");
 }

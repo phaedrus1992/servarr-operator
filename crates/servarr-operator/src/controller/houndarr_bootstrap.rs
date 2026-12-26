@@ -11,10 +11,11 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
-    Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, note_held_route, read_account, stop,
-    wait_condition,
+    Account, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route, read_account,
+    stop, wait_condition,
 };
 use super::chrono_now;
+use crate::login_hold::LoginHolds;
 
 /// The sync condition while the bootstrap is not finished. `None` when the sync may run.
 pub(super) fn sync_wait_condition(app: &ServarrApp, outcome: &Outcome) -> Option<Condition> {
@@ -68,6 +69,7 @@ pub(super) async fn run(
     client: &Client,
     app: &ServarrApp,
     base_url_override: Option<&str>,
+    holds: &LoginHolds,
 ) -> Outcome {
     let admin = app.spec.admin_credentials.as_ref();
     let Some(admin) = admin.filter(|_| app.spec.app == AppType::Houndarr) else {
@@ -75,7 +77,7 @@ pub(super) async fn run(
     };
     let now = chrono_now();
     let result = match service_url(app, base_url_override) {
-        Ok(url) => drive(client, app, &admin.secret_name, &url).await,
+        Ok(url) => drive(client, app, &admin.secret_name, &url, holds).await,
         Err(message) => Err(Stop {
             reason: "ServiceUnavailable",
             message,
@@ -116,6 +118,7 @@ async fn drive(
     app: &ServarrApp,
     admin_secret: &str,
     base_url: &str,
+    holds: &LoginHolds,
 ) -> Result<(), Stop> {
     let ns = servarr_resources::common::app_namespace(app);
     let account = read_account(client, &ns, admin_secret).await?;
@@ -128,7 +131,7 @@ async fn drive(
     }
 
     // Verify login works with the supplied credentials
-    verify_login(&boot, &account).await
+    verify_login(&boot, &account, app, holds).await
 }
 
 /// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
@@ -168,7 +171,13 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
 }
 
 /// Verify that login works with the supplied credentials.
-async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(), Stop> {
+async fn verify_login(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    check_hold(holds, app, "Houndarr")?;
     let outcome = boot
         .login(&account.username, &account.password)
         .await
@@ -182,12 +191,7 @@ async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(),
             RETRY_LATER,
         )),
         HoundarrLoginOutcome::RateLimited { retry_after } => {
-            let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
-            Err(stop(
-                "BootstrapRateLimited",
-                "Houndarr is rate-limiting login attempts; wait and try again",
-                retry,
-            ))
+            Err(hold_login(holds, app, "Houndarr", retry_after))
         }
     }
 }

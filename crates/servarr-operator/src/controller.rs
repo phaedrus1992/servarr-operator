@@ -147,6 +147,13 @@ pub enum Error {
     /// needed for logging (see [`Self::public_summary`] for the stricter tenant-facing summary).
     #[error("Kubernetes API error: {}", kube_err_summary(.0))]
     Kube(#[source] kube::Error),
+    /// A failed apply names its object, so the Event says which one to look at.
+    #[error("cannot apply {what}: {}", kube_err_summary(.source))]
+    Apply {
+        what: String,
+        #[source]
+        source: Box<kube::Error>,
+    },
     #[error("Serialization error: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("app defaults error: {0}")]
@@ -171,6 +178,9 @@ impl Error {
     pub fn public_summary(&self) -> String {
         match self {
             Self::Kube(e) => kube_err_public_summary(e),
+            Self::Apply { what, source } => {
+                format!("cannot apply {what}: {}", kube_err_public_summary(source))
+            }
             other => other.to_string(),
         }
     }
@@ -3212,6 +3222,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            login_holds: Default::default(),
             default_config_storage_class: None,
             operator_namespace: None,
         }

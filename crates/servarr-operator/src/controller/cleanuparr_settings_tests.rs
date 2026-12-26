@@ -452,7 +452,8 @@ async fn an_absent_cleanuparr_object_makes_no_request() {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let mut legacy = app(CleanuparrConfig::default());
     legacy.spec.app_config = None;
-    let bootstrap = cleanuparr_bootstrap::run(&client, &legacy, Some(&server.uri())).await;
+    let bootstrap =
+        cleanuparr_bootstrap::run(&client, &legacy, Some(&server.uri()), &Default::default()).await;
 
     let condition = check(&client, &legacy, &bootstrap, Some(&server.uri())).await;
 
