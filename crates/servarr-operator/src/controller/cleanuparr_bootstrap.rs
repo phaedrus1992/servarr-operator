@@ -303,7 +303,14 @@ async fn complete_setup(boot: &CleanuparrBootstrap) -> Result<(), Stop> {
     for _ in 0..COMPLETE_ATTEMPTS {
         match boot.complete_setup().await {
             Ok(()) => return Ok(()),
-            Err(e) => last = Some(e),
+            Err(e) => {
+                // An immediate retry of a rate-limited request extends the limit.
+                let limited = matches!(e, ApiError::ApiResponse { status: 429, .. });
+                last = Some(e);
+                if limited {
+                    break;
+                }
+            }
         }
     }
     Err(Stop {

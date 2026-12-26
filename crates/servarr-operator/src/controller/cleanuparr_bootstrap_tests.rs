@@ -953,3 +953,19 @@ async fn a_rate_limited_create_holds_the_next_request_and_keeps_the_record() {
     let held = holds.held(uid).expect("held").remaining();
     assert!(held > std::time::Duration::from_secs(600), "{held:?}");
 }
+
+#[tokio::test]
+async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 201, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 429, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapCompleteFailed");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
+}
