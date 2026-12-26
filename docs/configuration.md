@@ -42,6 +42,8 @@
 | `subgenSync` | `SubgenSyncSpec` | No | -- |
 | `maintainerrSync` | `MaintainerrSyncSpec` | No | -- |
 
+The credential variables that the operator sets, such as `USER`, `PASS` and `SONARR__AUTH__APIKEY`, win over an `env` entry of the same name.
+
 ---
 
 ## Field Details
