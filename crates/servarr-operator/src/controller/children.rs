@@ -255,4 +255,37 @@ mod tests {
         assert!(summary.contains("ConfigMap t"), "{summary}");
         assert!(!summary.contains("internal detail"), "{summary}");
     }
+
+    #[tokio::test]
+    async fn a_refused_deployment_apply_names_the_deployment() {
+        let server = MockServer::start().await;
+        let answer = |code: u16| {
+            ResponseTemplate::new(code).set_body_json(serde_json::json!({
+                "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                "reason": "x", "code": code
+            }))
+        };
+        Mock::given(method("GET"))
+            .respond_with(answer(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(answer(422))
+            .mount(&server)
+            .await;
+        let ctx = Context::for_test(crate::testutils::build_mock_client(&server.uri()).await);
+        let mut app = ServarrApp::new("t", Default::default());
+        app.metadata.namespace = Some("media".into());
+        app.metadata.uid = Some("uid-t".into());
+
+        let error = crate::controller::workload::apply(&Pass::new(&app, &ctx), &Default::default())
+            .await
+            .expect_err("the apply is refused");
+
+        let summary = error.public_summary();
+        assert!(
+            summary.starts_with("cannot apply Deployment t: "),
+            "{summary}"
+        );
+    }
 }

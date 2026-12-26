@@ -103,10 +103,10 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns `ApiError::Rejected` on invalid credentials (401),
-    /// rate limiting (429), or if the login response is missing either
-    /// expected cookie. Returns `ApiError::ApiResponse` for any other
-    /// non-redirect status. See [`ApiError`] for other failure modes.
+    /// Returns `ApiError::Rejected` on invalid credentials (401) or if the login response
+    /// is missing either expected cookie. Returns `ApiError::RateLimited` on rate limiting
+    /// (429) and `ApiError::ApiResponse` for any other non-redirect status. See [`ApiError`]
+    /// for other failure modes.
     pub async fn new(base_url: &str, username: &str, password: &str) -> Result<Self, ApiError> {
         let base_url = base_url.trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()
@@ -129,9 +129,9 @@ impl HoundarrClient {
             ));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::Rejected(
-                "Houndarr login rate-limited; retry later".into(),
-            ));
+            return Err(ApiError::RateLimited {
+                retry_after: crate::retry_after::retry_after(&resp, "Houndarr"),
+            });
         }
         if !status.is_redirection() {
             return Err(response_error(resp).await);
@@ -403,7 +403,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/login"))
-            .respond_with(ResponseTemplate::new(429).set_body_string("Too many attempts."))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
             .mount(&server)
             .await;
 
@@ -411,10 +411,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::Rejected(message) => {
-                assert!(message.contains("rate-limited"), "got: {message}");
+            ApiError::RateLimited { retry_after } => {
+                assert_eq!(retry_after, Some(std::time::Duration::from_secs(60)));
             }
-            other => panic!("expected Rejected, got: {other}"),
+            other => panic!("expected RateLimited, got: {other}"),
         }
     }
 

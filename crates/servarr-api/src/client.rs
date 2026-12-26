@@ -14,6 +14,12 @@ pub enum ApiError {
     InvalidUrl(#[from] url::ParseError),
     #[error("API returned {status}: {body}")]
     ApiResponse { status: u16, body: String },
+    /// A 429 from a route that the operator holds back. `retry_after` is the wait that the
+    /// server asks for.
+    #[error("HTTP API error (status: 429)")]
+    RateLimited {
+        retry_after: Option<std::time::Duration>,
+    },
     #[error("API key contains invalid characters (non-visible ASCII)")]
     InvalidApiKey,
     /// The API returned HTTP success but a body indicating the operation failed.
@@ -105,6 +111,7 @@ impl ApiError {
             Self::OperationFailed { .. } => "operation rejected by API".to_string(),
             Self::InvalidUrl(_) => "invalid base URL".to_string(),
             Self::InvalidApiKey => Self::InvalidApiKey.to_string(),
+            Self::RateLimited { .. } => "HTTP API error (status: 429)".to_string(),
             Self::IncompleteSnapshot(reason) => format!("incomplete snapshot: {reason}"),
             Self::Transport { kind, detail }
                 if [REGISTRATION_READ_BACK, MODE_READ_BACK, MODE_NOT_APPLIED].contains(kind) =>

@@ -2,6 +2,7 @@
 
 use super::sync_instances::{Scope, syncing_instances, syncs, visible_apps};
 use super::*;
+use crate::apply_error::apply_error;
 
 /// What the finalizer step leaves for the rest of the pass.
 #[derive(Debug, Default)]
@@ -57,7 +58,10 @@ async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), 
     Api::<ServarrApp>::namespaced(pass.client.clone(), &pass.ns)
         .patch(&pass.name, &PatchParams::default(), &Patch::Merge(patch))
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!(
+            "finalizers of ServarrApp {}",
+            pass.name
+        )))?;
     Ok(())
 }
 

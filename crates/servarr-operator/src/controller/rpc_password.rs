@@ -4,6 +4,7 @@
 //! derived Secret as `password`, so the plaintext never reaches `settings.json`.
 
 use super::*;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::ObjectReference;
 use rand::distr::{Alphanumeric, SampleString as _};
 use servarr_resources::common::{RPC_PASSWORD_SECRET_SUFFIX, metadata};
@@ -164,7 +165,7 @@ pub(super) async fn ensure_rpc_password_secret(
             &Patch::Apply(&secret),
         )
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Secret {name}")))?;
     Ok(())
 }
 
@@ -589,7 +590,7 @@ mod tests {
 
         let err = run(&client, &app).await.unwrap_err();
 
-        assert!(matches!(err, Error::Kube(_)), "got {err:?}");
+        assert!(matches!(err, Error::Apply { .. }), "got {err:?}");
     }
 
     #[tokio::test]

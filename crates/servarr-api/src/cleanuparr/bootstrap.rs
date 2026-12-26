@@ -160,6 +160,7 @@ impl CleanuparrBootstrap {
             .send()
             .await
             .map_err(ApiError::from)?;
+        let response = unlimited(response)?;
         match response.status().as_u16() {
             201 => Ok(CreateOutcome::Created),
             409 => Ok(CreateOutcome::Conflict),
@@ -177,7 +178,8 @@ impl CleanuparrBootstrap {
     /// Returns an [`ApiError`] when Cleanuparr does not answer with success.
     pub async fn complete_setup(&self) -> Result<(), ApiError> {
         let url = format!("{}/api/auth/setup/complete", self.base_url);
-        downloads::send(self.client.post(url)).await.map(drop)
+        let response = self.client.post(url).send().await.map_err(ApiError::from)?;
+        downloads::checked(unlimited(response)?).await.map(drop)
     }
 
     /// Log in with the account credentials.
@@ -220,10 +222,9 @@ impl CleanuparrBootstrap {
     /// Returns an [`ApiError`] when the request fails or the key is empty.
     pub async fn api_key(&self, session: &SessionToken) -> Result<String, ApiError> {
         let url = format!("{}/api/account/api-key", self.base_url);
-        let body: ApiKeyBody = downloads::send(self.client.get(url).bearer_auth(&session.0))
-            .await?
-            .bounded_json()
-            .await?;
+        let request = self.client.get(url).bearer_auth(&session.0);
+        let response = unlimited(request.send().await.map_err(ApiError::from)?)?;
+        let body: ApiKeyBody = downloads::checked(response).await?.bounded_json().await?;
         if body.api_key.trim().is_empty() {
             return Err(ApiError::UnexpectedPage(
                 "Cleanuparr returned an empty API key".into(),
@@ -245,6 +246,16 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
             "the Cleanuparr login answer holds no access token".into(),
         )),
     }
+}
+
+/// The answer, unless it is a 429.
+fn unlimited(response: reqwest::Response) -> Result<reqwest::Response, ApiError> {
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(ApiError::RateLimited {
+            retry_after: retry_after(&response, "Cleanuparr"),
+        });
+    }
+    Ok(response)
 }
 
 #[cfg(test)]

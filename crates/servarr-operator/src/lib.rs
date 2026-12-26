@@ -1,3 +1,4 @@
+mod apply_error;
 pub mod context;
 pub mod controller;
 pub mod crd_check;

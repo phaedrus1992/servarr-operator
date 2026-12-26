@@ -1,6 +1,7 @@
 //! Apply the child apps tier by tier.
 
 use super::*;
+use crate::apply_error::stack_apply_error;
 
 /// What one pass over the tiers saw.
 #[derive(Debug, Default)]
@@ -131,7 +132,7 @@ impl Apply<'_> {
             return Ok(None);
         };
         let Some(cause) = stack_rejects::rejection(&e) else {
-            return Err(Error::Kube(e));
+            return Err(stack_apply_error(format!("ServarrApp {child_name}"))(e));
         };
         warn!(name = %self.stack.name_any(), child = %child_name, error = %kube_err_summary(&e),
             "the API server refused a child app");

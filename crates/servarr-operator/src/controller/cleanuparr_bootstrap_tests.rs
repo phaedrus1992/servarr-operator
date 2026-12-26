@@ -832,7 +832,12 @@ async fn each_answer_to_the_create_request_gets_its_own_class() {
         classify_create(Ok(CreateOutcome::Conflict)),
         CreateAnswer::Exists
     ));
-    for status in [400, 403, 429, 499] {
+    let limited = ApiError::RateLimited { retry_after: None };
+    assert!(matches!(
+        classify_create(Err(limited)),
+        CreateAnswer::Limited(None)
+    ));
+    for status in [400, 403, 428, 430, 499] {
         let answer = classify_create(Err(ApiError::ApiResponse {
             status,
             body: String::new(),
@@ -908,4 +913,71 @@ async fn a_rate_limited_key_read_holds_the_login() {
     let outcome = run_with(&server).await;
 
     assert_eq!(reason(&outcome), "BootstrapRateLimited");
+}
+
+/// A limited account request waits as long as the server asks, sends one request, and keeps
+/// the record of an account that the operator made.
+#[tokio::test]
+async fn a_rate_limited_create_holds_the_next_request_and_keeps_the_record() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/setup/account"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "900"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let mut app = app();
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(Condition::ok(
+        condition_types::ADMIN_ACCOUNT_CREATED,
+        "SetupOpen",
+        TenantSafeMessage::new("made"),
+        "t",
+    ));
+    app.status = Some(status);
+    let holds = crate::login_hold::LoginHolds::default();
+
+    for _ in 0..2 {
+        let outcome = run(&client, &app, Some(&server.uri()), &holds).await;
+        assert_eq!(reason(&outcome), "BootstrapCreateRateLimited");
+        let record =
+            crate::controller::admin_account::created_condition(&app, &outcome.condition, "t");
+        assert!(record.is_some(), "the record must stay");
+    }
+    let uid = app.metadata.uid.as_deref().expect("uid");
+    let held = holds.held(uid).expect("held").remaining();
+    assert!(held > std::time::Duration::from_secs(880), "{held:?}");
+    assert!(held <= std::time::Duration::from_secs(900), "{held:?}");
+}
+
+#[tokio::test]
+async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 201, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = crate::login_hold::LoginHolds::default();
+
+    let mut app = app();
+    let first = run(&client, &app, Some(&server.uri()), &holds).await;
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(first.condition.clone().expect("condition"));
+    app.status = Some(status);
+    let second = run(&client, &app, Some(&server.uri()), &holds).await;
+
+    assert_eq!(reason(&first), "BootstrapCompleteFailed");
+    assert_eq!(reason(&second), "BootstrapCompleteFailed");
+    let message = second.condition.expect("condition").message;
+    assert!(message.contains("did not close the setup"), "{message}");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 1);
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }

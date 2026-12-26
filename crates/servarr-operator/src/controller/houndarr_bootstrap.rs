@@ -12,7 +12,7 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
     Account, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route, read_account,
-    stop, wait_condition,
+    ready_before, stop, wait_condition,
 };
 use super::chrono_now;
 use crate::login_hold::LoginHolds;
@@ -34,13 +34,25 @@ pub(super) fn holds_route(app: &ServarrApp) -> bool {
     if app.spec.app != AppType::Houndarr || app.spec.admin_credentials.is_none() {
         return false;
     }
-    let ready = app.status.as_ref().is_some_and(|status| {
-        status
-            .conditions
-            .iter()
-            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
-    });
-    !ready
+    !ready_before(app)
+}
+
+/// The condition of a verified account. While a rate limit holds the login, it says that
+/// the result is from an earlier pass.
+fn verified(app: &ServarrApp, holds: &LoginHolds, now: &str) -> Condition {
+    let (reason, message) = if check_hold(holds, app, "Houndarr").is_ok() {
+        (
+            "LoginVerified",
+            "The Houndarr admin account exists and login works",
+        )
+    } else {
+        (
+            "LoginCheckDeferred",
+            "An earlier login worked; the next check waits for the request rate limit",
+        )
+    };
+    let message = TenantSafeMessage::new(message);
+    Condition::ok(condition_types::BOOTSTRAP_READY, reason, message, now)
 }
 
 /// The root URL of the Houndarr Service, or the test override.
@@ -86,12 +98,7 @@ pub(super) async fn run(
     };
     match result {
         Ok(()) => Outcome {
-            condition: Some(Condition::ok(
-                condition_types::BOOTSTRAP_READY,
-                "LoginVerified",
-                TenantSafeMessage::new("The Houndarr admin account exists and login works"),
-                &now,
-            )),
+            condition: Some(verified(app, holds, &now)),
             ready: true,
             retry: None,
         },
@@ -127,7 +134,7 @@ async fn drive(
     // Check whether setup is needed
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status == HoundarrSetupStatus::Uninitialized {
-        create_account(&boot, &account).await?;
+        create_account(&boot, &account, app, holds).await?;
     }
 
     // Verify login works with the supplied credentials
@@ -146,7 +153,13 @@ fn api_stop(error: &ApiError) -> Stop {
 
 /// Create the admin account. A later call to this function is safe: it ends in
 /// `BootstrapRecoveryRequired` when an account exists that this call did not make.
-async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(), Stop> {
+async fn create_account(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    check_hold(holds, app, "Houndarr")?;
     validate_houndarr_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
 
@@ -166,6 +179,9 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
             "Houndarr rejected the setup form; check the user name and password limits",
             RETRY_LATER,
         )),
+        Err(ApiError::RateLimited { retry_after }) => {
+            Err(hold_login(holds, app, "Houndarr", retry_after))
+        }
         Err(e) => Err(api_stop(&e)),
     }
 }
@@ -177,7 +193,10 @@ async fn verify_login(
     app: &ServarrApp,
     holds: &LoginHolds,
 ) -> Result<(), Stop> {
-    check_hold(holds, app, "Houndarr")?;
+    if let Err(held) = check_hold(holds, app, "Houndarr") {
+        // The sync shares the hold. Its rate limit says nothing about the account.
+        return if ready_before(app) { Ok(()) } else { Err(held) };
+    }
     let outcome = boot
         .login(&account.username, &account.password)
         .await

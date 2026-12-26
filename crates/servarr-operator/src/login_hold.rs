@@ -1,6 +1,6 @@
 //! The apps whose login an app refused for a rate limit (#1045).
 //!
-//! The wait holds back only the login, so the other work of the reconcile runs on time. A
+//! The wait holds back only the login and the account requests, so the other work of the reconcile runs on time. A
 //! restart of the operator forgets the waits, and each app then gets one more attempt.
 
 use std::collections::HashMap;

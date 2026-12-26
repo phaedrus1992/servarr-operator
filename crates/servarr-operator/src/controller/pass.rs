@@ -1,6 +1,7 @@
 //! The values that every step of one reconcile pass shares.
 
 use super::*;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::ObjectReference;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -55,10 +56,7 @@ impl<'a> Pass<'a> {
         Api::<K>::namespaced(self.client.clone(), &self.ns)
             .patch(object_name, &self.pp, &Patch::Apply(&object))
             .await
-            .map_err(|source| Error::Apply {
-                what: format!("{what} {object_name}"),
-                source: Box::new(source),
-            })?;
+            .map_err(apply_error(format!("{what} {object_name}")))?;
         Ok(())
     }
 
@@ -77,10 +75,7 @@ impl<'a> Pass<'a> {
         tracing::debug!(name = %self.name, "SSA: applying {}", api_resource.kind);
         api.patch(&self.name, &self.pp, &Patch::Apply(data))
             .await
-            .map_err(|source| Error::Apply {
-                what: format!("{} {}", api_resource.kind, self.name),
-                source: Box::new(source),
-            })?;
+            .map_err(apply_error(format!("{} {}", api_resource.kind, self.name)))?;
         Ok(())
     }
 }

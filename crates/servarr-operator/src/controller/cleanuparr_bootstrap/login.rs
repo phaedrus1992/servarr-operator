@@ -16,8 +16,8 @@ pub(super) async fn login_for_key(
     match outcome {
         LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| {
             // A retry of this read logs in again, so its rate limit holds the login too.
-            if matches!(e, ApiError::ApiResponse { status: 429, .. }) {
-                return hold_login(holds, app, "Cleanuparr", None);
+            if let ApiError::RateLimited { retry_after } = e {
+                return hold_login(holds, app, "Cleanuparr", retry_after);
             }
             Stop {
                 reason: "BootstrapKeyUnavailable",

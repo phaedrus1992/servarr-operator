@@ -1,5 +1,6 @@
 //! Registration of *arr apps into the companion apps Cleanuparr and Houndarr (#776, #789).
 
+use super::houndarr_login::{self, Reach};
 use kube::{Client, ResourceExt};
 use servarr_api::{HoundarrSearchModes, TenantSafeMessage};
 use servarr_crds::HoundarrSonarrSearchMode;
@@ -257,7 +258,7 @@ pub(super) async fn sync_houndarr_apps(
     client: &Client,
     houndarr: &ServarrApp,
     target_ns: &str,
-    base_url_override: Option<&str>,
+    reach: &Reach<'_>,
 ) -> Result<Vec<String>, TenantSafeMessage> {
     let houndarr_name = houndarr.name_any();
     let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
@@ -269,7 +270,7 @@ pub(super) async fn sync_houndarr_apps(
         )
     })?;
     let keys = ["username", "password"];
-    let [username, password] = servarr_api::read_secret_keys(client, &ns, creds_secret, keys)
+    let account = servarr_api::read_secret_keys(client, &ns, creds_secret, keys)
         .await
         .map_err(|e| {
             TenantSafeMessage::new(format!(
@@ -287,15 +288,13 @@ pub(super) async fn sync_houndarr_apps(
             "Houndarr service spec has no ports; check spec.service or app defaults",
         )
     })?;
-    let houndarr_url = base_url_override
+    let houndarr_url = reach
+        .url
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{houndarr_app_name}.{ns}.svc:{port}"));
 
-    let houndarr_client = servarr_api::HoundarrClient::new(&houndarr_url, &username, &password)
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!("failed to log in to Houndarr: {}", e.log_summary()))
-        })?
+    let houndarr_client = houndarr_login::login(houndarr, reach.holds, &houndarr_url, &account)
+        .await?
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;

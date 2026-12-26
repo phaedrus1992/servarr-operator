@@ -90,6 +90,7 @@ mod download_loops;
 mod health_throttle;
 mod houndarr_adopt;
 mod houndarr_bootstrap;
+mod houndarr_login;
 mod loop_analysis;
 mod network_policy;
 mod observation;

@@ -587,3 +587,27 @@ async fn a_held_login_is_not_sent_again_and_keeps_its_message() {
     assert_eq!(message(&first), message(&second));
     assert_eq!(second.retry, Some(RETRY_LATER));
 }
+
+/// The sync shares the login hold, and its rate limit does not undo a verified account.
+#[tokio::test]
+async fn a_hold_of_the_sync_keeps_a_verified_account_ready() {
+    let server = MockServer::start().await;
+    mount_secret(&server, &ADMIN).await;
+    mount_initialized(&server).await;
+    mount_login_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = crate::login_hold::LoginHolds::default();
+    let mut app = app();
+    app.metadata.uid = Some("uid-h".into());
+    let first = run(&client, &app, Some(&server.uri()), &holds).await;
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(first.condition.expect("condition"));
+    app.status = Some(status);
+    holds.hold("uid-h", Duration::from_secs(600));
+
+    let second = run(&client, &app, Some(&server.uri()), &holds).await;
+
+    assert!(second.ready);
+    assert_eq!(reason(&second), "LoginCheckDeferred");
+    assert_eq!(count(&server, "POST", "/login").await, 1);
+}

@@ -160,6 +160,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             // behavior for both. Any other ApiResponse status (5xx, 429, or unmapped) is a
             // server-side condition that can plausibly clear on its own.
             Self::ApiResponse { .. }
+            | Self::RateLimited { .. }
             | Self::Request(_)
             | Self::OperationFailed { .. }
             | Self::IncompleteSnapshot(_)

@@ -1,6 +1,7 @@
 //! Status conditions of a ServarrApp.
 
 use super::*;
+use crate::apply_error::apply_error;
 
 pub(super) struct StatusConditions {
     pub(super) health: Option<Condition>,
@@ -258,7 +259,7 @@ pub(super) async fn update_status(
         &Patch::Apply(status_patch),
     )
     .await
-    .map_err(Error::Kube)?;
+    .map_err(apply_error(format!("status of ServarrApp {name}")))?;
 
     Ok(())
 }

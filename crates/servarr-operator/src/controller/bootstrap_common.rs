@@ -1,5 +1,6 @@
 //! The code that the account bootstraps share (Houndarr and Cleanuparr).
 
+use servarr_crds::condition_types;
 use std::time::Duration;
 
 use crate::login_hold::{Hold, LoginHolds};
@@ -122,6 +123,16 @@ pub(super) fn note_held_route(app: &ServarrApp, stopped: &mut Stop) {
     }
 }
 
+/// Whether the last pass finished the bootstrap.
+pub(super) fn ready_before(app: &ServarrApp) -> bool {
+    app.status.as_ref().is_some_and(|status| {
+        status
+            .conditions
+            .iter()
+            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
+    })
+}
+
 /// The admin account of a bootstrap.
 pub(super) struct Account {
     pub username: String,
@@ -190,7 +201,7 @@ fn rate_limited(product: &str, hold: &Hold, wait: Duration) -> Stop {
     stop(
         "BootstrapRateLimited",
         &format!(
-            "{product} limits the login rate; the operator logs in again after {}",
+            "{product} limits the request rate; the operator tries again after {}",
             hold.retry_at
         ),
         wait.min(RETRY_LATER),

@@ -1,6 +1,7 @@
 //! Give Subgen the address and the API key of Jellyfin.
 
 use super::*;
+use crate::apply_error::apply_error;
 
 /// Patch Jellyfin env vars onto the Subgen Deployment.
 ///
@@ -209,15 +210,12 @@ pub(super) fn take_sync_env(app: &ServarrApp, live: &mut Deployment) {
 ///
 /// This runs before the apply of the Deployment. A `value` of the spec next to the `valueFrom`
 /// of the sync makes the API server reject that apply.
-pub(super) async fn release_sync_env(
-    api: &Api<Deployment>,
-    app: &ServarrApp,
-) -> Result<(), kube::Error> {
+pub(super) async fn release_sync_env(api: &Api<Deployment>, app: &ServarrApp) -> Result<(), Error> {
     if app.spec.app != AppType::Subgen {
         return Ok(());
     }
     let name = app.name_any();
-    let Some(live) = api.get_opt(&name).await? else {
+    let Some(live) = api.get_opt(&name).await.map_err(Error::Kube)? else {
         return Ok(());
     };
     let wanted = sync_wanted(app);
@@ -242,7 +240,8 @@ pub(super) async fn release_sync_env(
     .inspect_err(|e| {
         warn!(subgen = %name, error = %kube_err_summary(e),
             "subgen-sync: cannot remove the Jellyfin variables");
-    })?;
+    })
+    .map_err(apply_error(format!("Deployment {name}")))?;
     info!(subgen = %name, "subgen-sync: removed the Jellyfin variables");
     Ok(())
 }
