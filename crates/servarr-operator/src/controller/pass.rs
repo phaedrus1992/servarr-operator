@@ -55,10 +55,7 @@ impl<'a> Pass<'a> {
         Api::<K>::namespaced(self.client.clone(), &self.ns)
             .patch(object_name, &self.pp, &Patch::Apply(&object))
             .await
-            .map_err(|source| Error::Apply {
-                what: format!("{what} {object_name}"),
-                source: Box::new(source),
-            })?;
+            .map_err(apply_error(format!("{what} {object_name}")))?;
         Ok(())
     }
 
@@ -77,10 +74,15 @@ impl<'a> Pass<'a> {
         tracing::debug!(name = %self.name, "SSA: applying {}", api_resource.kind);
         api.patch(&self.name, &self.pp, &Patch::Apply(data))
             .await
-            .map_err(|source| Error::Apply {
-                what: format!("{} {}", api_resource.kind, self.name),
-                source: Box::new(source),
-            })?;
+            .map_err(apply_error(format!("{} {}", api_resource.kind, self.name)))?;
         Ok(())
+    }
+}
+
+/// The error of a failed write, which names the object in the Event.
+pub(super) fn apply_error(what: String) -> impl FnOnce(kube::Error) -> Error {
+    move |source| Error::Apply {
+        what,
+        source: Box::new(source),
     }
 }

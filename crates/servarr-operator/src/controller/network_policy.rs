@@ -1,5 +1,6 @@
 //! The NetworkPolicy of an app: apply it, or delete it when the app turns it off.
 
+use super::pass::apply_error;
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::Client;
 use kube::api::{Api, Patch, PatchParams};
@@ -29,7 +30,7 @@ pub(super) async fn reconcile(
         tracing::debug!(%name, "SSA: applying NetworkPolicy");
         api.patch(&name, params, &Patch::Apply(&policy))
             .await
-            .map_err(Error::Kube)?;
+            .map_err(apply_error(format!("NetworkPolicy {name}")))?;
     } else {
         // A policy that stays can restrict the routes, so the open-routes warning could be
         // false. A pending first run is named either way.

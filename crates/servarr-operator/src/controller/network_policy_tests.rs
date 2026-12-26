@@ -146,3 +146,23 @@ async fn a_policy_of_someone_else_gives_no_event_after_the_first_login() {
 
     assert!(reasons.is_empty(), "{reasons:?}");
 }
+
+#[tokio::test]
+async fn a_refused_apply_names_the_policy() {
+    let server = MockServer::start().await;
+    let refusal = json!({"kind": "Status", "apiVersion": "v1", "code": 422, "reason": "Invalid"});
+    answer(&server, "PATCH", 422, refusal, 1).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let params = PatchParams::apply("test").force();
+
+    let error = reconcile(&client, &app(true), Some("ops"), &params)
+        .await
+        .err()
+        .expect("the apply is refused");
+
+    assert!(
+        error
+            .public_summary()
+            .starts_with("cannot apply NetworkPolicy houndarr: ")
+    );
+}

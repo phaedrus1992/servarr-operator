@@ -1,5 +1,6 @@
 //! Apply the TCPRoutes of an app.
 
+use super::pass::apply_error;
 use kube::Client;
 use kube::api::{Api, ApiResource, DynamicObject, Patch, PatchParams};
 use servarr_crds::{AppType, ServarrApp};
@@ -23,7 +24,7 @@ pub(super) async fn apply(
         tracing::debug!(%name, "SSA: applying TCPRoute");
         api.patch(name, params, &Patch::Apply(data))
             .await
-            .map_err(Error::Kube)?;
+            .map_err(apply_error(format!("TCPRoute {name}")))?;
     }
     Ok(!routes.is_empty())
 }

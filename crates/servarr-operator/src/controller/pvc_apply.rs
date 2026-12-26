@@ -7,6 +7,7 @@
 //! cannot. Only a protected claim is validated, because the Condition it feeds is
 //! `ConfigStorageReady`.
 
+use super::pass::apply_error;
 use k8s_openapi::api::core::v1::{ObjectReference, PersistentVolumeClaim};
 use k8s_openapi::api::storage::v1::StorageClass;
 use kube::Client;
@@ -101,7 +102,7 @@ pub(super) async fn apply(request: PvcApplyRequest<'_>) -> Result<Option<Conditi
                 pvc_api
                     .patch(pvc_name, &pp, &Patch::Apply(pvc))
                     .await
-                    .map_err(Error::Kube)?;
+                    .map_err(apply_error(format!("PersistentVolumeClaim {pvc_name}")))?;
             }
             Err(e) => return Err(Error::Kube(e)),
         }

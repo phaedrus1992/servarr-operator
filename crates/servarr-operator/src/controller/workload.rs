@@ -1,5 +1,6 @@
 //! The Deployment of an app.
 
+use super::pass::apply_error;
 use super::*;
 
 /// Apply `deployment`, and apply it again when the live pod template differs.
@@ -13,7 +14,7 @@ pub(super) async fn apply(
     delete_on_selector_change(pass, &api, deployment).await?;
     subgen_sync::release_sync_env(&api, pass.app)
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Deployment {}", pass.name)))?;
     patch(pass, &api, deployment).await?;
 
     tracing::debug!(name = %pass.name, "getting Deployment for drift check");
@@ -36,7 +37,7 @@ async fn patch(
     tracing::debug!(name = %pass.name, "SSA: applying Deployment");
     api.patch(&pass.name, &pass.pp, &Patch::Apply(deployment))
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Deployment {}", pass.name)))?;
     Ok(())
 }
 
