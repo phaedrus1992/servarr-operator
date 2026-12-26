@@ -12,7 +12,7 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
     Account, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route, read_account,
-    stop, wait_condition,
+    ready_before, stop, wait_condition,
 };
 use super::chrono_now;
 use crate::login_hold::LoginHolds;
@@ -34,13 +34,25 @@ pub(super) fn holds_route(app: &ServarrApp) -> bool {
     if app.spec.app != AppType::Houndarr || app.spec.admin_credentials.is_none() {
         return false;
     }
-    let ready = app.status.as_ref().is_some_and(|status| {
-        status
-            .conditions
-            .iter()
-            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
-    });
-    !ready
+    !ready_before(app)
+}
+
+/// The condition of a verified account. While a rate limit holds the login, it says that
+/// the result is from an earlier pass.
+fn verified(app: &ServarrApp, holds: &LoginHolds, now: &str) -> Condition {
+    let (reason, message) = if check_hold(holds, app, "Houndarr").is_ok() {
+        (
+            "LoginVerified",
+            "The Houndarr admin account exists and login works",
+        )
+    } else {
+        (
+            "LoginCheckDeferred",
+            "An earlier login worked; the next check waits for the request rate limit",
+        )
+    };
+    let message = TenantSafeMessage::new(message);
+    Condition::ok(condition_types::BOOTSTRAP_READY, reason, message, now)
 }
 
 /// The root URL of the Houndarr Service, or the test override.
@@ -86,12 +98,7 @@ pub(super) async fn run(
     };
     match result {
         Ok(()) => Outcome {
-            condition: Some(Condition::ok(
-                condition_types::BOOTSTRAP_READY,
-                "LoginVerified",
-                TenantSafeMessage::new("The Houndarr admin account exists and login works"),
-                &now,
-            )),
+            condition: Some(verified(app, holds, &now)),
             ready: true,
             retry: None,
         },
@@ -206,16 +213,6 @@ async fn verify_login(
             Err(hold_login(holds, app, "Houndarr", retry_after))
         }
     }
-}
-
-/// Whether the last pass verified the login of the account.
-fn ready_before(app: &ServarrApp) -> bool {
-    app.status.as_ref().is_some_and(|status| {
-        status
-            .conditions
-            .iter()
-            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
-    })
 }
 
 #[cfg(test)]

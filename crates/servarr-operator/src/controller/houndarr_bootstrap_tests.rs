@@ -608,5 +608,6 @@ async fn a_hold_of_the_sync_keeps_a_verified_account_ready() {
     let second = run(&client, &app, Some(&server.uri()), &holds).await;
 
     assert!(second.ready);
+    assert_eq!(reason(&second), "LoginCheckDeferred");
     assert_eq!(count(&server, "POST", "/login").await, 1);
 }

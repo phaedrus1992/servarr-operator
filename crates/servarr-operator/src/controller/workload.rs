@@ -64,7 +64,10 @@ async fn delete_on_selector_change(
         );
         api.delete(&pass.name, &DeleteParams::default())
             .await
-            .map_err(Error::Kube)?;
+            .map_err(apply_error(format!(
+                "Deployment {} (the delete for its new selector)",
+                pass.name
+            )))?;
     }
     Ok(())
 }

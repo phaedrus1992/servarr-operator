@@ -14,7 +14,7 @@ use super::admin_account;
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
     Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, check_hold, hold_login, note_held_route,
-    read_account, stop, unreachable_stop, wait_condition,
+    read_account, ready_before, stop, unreachable_stop, wait_condition,
 };
 use super::{FIELD_MANAGER, chrono_now, kube_err_public_summary};
 use crate::login_hold::LoginHolds;
@@ -47,13 +47,7 @@ pub(super) fn holds_route(app: &ServarrApp) -> bool {
     if app.spec.app != AppType::Cleanuparr || app.spec.admin_credentials.is_none() {
         return false;
     }
-    let ready = app.status.as_ref().is_some_and(|status| {
-        status
-            .conditions
-            .iter()
-            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
-    });
-    !ready
+    !ready_before(app)
 }
 
 /// The root URL of the Cleanuparr Service, or the test override.
@@ -231,7 +225,13 @@ async fn create_account(
     holds: &LoginHolds,
 ) -> Result<(), Stop> {
     // The account request counts toward the same rate limit as the login.
-    check_hold(holds, app, "Cleanuparr").map_err(before_setup)?;
+    check_hold(holds, app, "Cleanuparr").map_err(|held| {
+        if previous_reason(app).as_deref() == Some("BootstrapCompleteFailed") {
+            unclosed(held)
+        } else {
+            before_setup(held)
+        }
+    })?;
     validate_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
     persist_in_progress(client, app).await?;
@@ -265,6 +265,18 @@ async fn create_account(
 fn before_setup(stop: Stop) -> Stop {
     Stop {
         reason: "BootstrapCreateRateLimited",
+        ..stop
+    }
+}
+
+/// A rate limit that leaves the setup of a made account open.
+fn unclosed(stop: Stop) -> Stop {
+    Stop {
+        reason: "BootstrapCompleteFailed",
+        message: TenantSafeMessage::new(format!(
+            "Cleanuparr made the account but did not close the setup. {}",
+            stop.message
+        )),
         ..stop
     }
 }
@@ -310,12 +322,12 @@ async fn complete_setup(
             // An immediate retry of a rate-limited request extends the limit. The reason
             // stays `BootstrapCompleteFailed`, which the account record depends on.
             Err(ApiError::RateLimited { retry_after }) => {
-                return Err(Stop {
-                    reason: "BootstrapCompleteFailed",
-                    ..hold_login(holds, app, "Cleanuparr", retry_after)
-                });
+                return Err(unclosed(hold_login(holds, app, "Cleanuparr", retry_after)));
             }
-            Err(e) => last = Some(e),
+            Err(e) => {
+                tracing::warn!(error = %e.log_summary(), "the setup did not close");
+                last = Some(e);
+            }
         }
     }
     Err(Stop {

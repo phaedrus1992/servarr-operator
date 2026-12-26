@@ -105,7 +105,8 @@ impl HoundarrClient {
     ///
     /// Returns `ApiError::Rejected` on invalid credentials (401) or if the login response
     /// is missing either expected cookie. Returns `ApiError::RateLimited` on rate limiting
-    /// (429) and `ApiError::ApiResponse` for any other non-redirect status. See [`ApiError`] for other failure modes.
+    /// (429) and `ApiError::ApiResponse` for any other non-redirect status. See [`ApiError`]
+    /// for other failure modes.
     pub async fn new(base_url: &str, username: &str, password: &str) -> Result<Self, ApiError> {
         let base_url = base_url.trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()

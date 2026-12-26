@@ -951,7 +951,8 @@ async fn a_rate_limited_create_holds_the_next_request_and_keeps_the_record() {
     }
     let uid = app.metadata.uid.as_deref().expect("uid");
     let held = holds.held(uid).expect("held").remaining();
-    assert!(held > std::time::Duration::from_secs(600), "{held:?}");
+    assert!(held > std::time::Duration::from_secs(880), "{held:?}");
+    assert!(held <= std::time::Duration::from_secs(900), "{held:?}");
 }
 
 #[tokio::test]
@@ -966,11 +967,17 @@ async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let holds = crate::login_hold::LoginHolds::default();
 
-    let first = run(&client, &app(), Some(&server.uri()), &holds).await;
-    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+    let mut app = app();
+    let first = run(&client, &app, Some(&server.uri()), &holds).await;
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(first.condition.clone().expect("condition"));
+    app.status = Some(status);
+    let second = run(&client, &app, Some(&server.uri()), &holds).await;
 
     assert_eq!(reason(&first), "BootstrapCompleteFailed");
-    assert_eq!(reason(&second), "BootstrapCreateRateLimited");
+    assert_eq!(reason(&second), "BootstrapCompleteFailed");
+    let message = second.condition.expect("condition").message;
+    assert!(message.contains("did not close the setup"), "{message}");
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 1);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }

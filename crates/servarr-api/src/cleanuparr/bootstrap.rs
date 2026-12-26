@@ -160,10 +160,10 @@ impl CleanuparrBootstrap {
             .send()
             .await
             .map_err(ApiError::from)?;
+        let response = unlimited(response)?;
         match response.status().as_u16() {
             201 => Ok(CreateOutcome::Created),
             409 => Ok(CreateOutcome::Conflict),
-            429 => Err(rate_limited(&response)),
             status => Err(ApiError::ApiResponse {
                 status,
                 body: String::new(),
@@ -248,17 +248,12 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
     }
 }
 
-/// The error of a 429, with the wait that Cleanuparr asks for.
-fn rate_limited(response: &reqwest::Response) -> ApiError {
-    ApiError::RateLimited {
-        retry_after: retry_after(response, "Cleanuparr"),
-    }
-}
-
 /// The answer, unless it is a 429.
 fn unlimited(response: reqwest::Response) -> Result<reqwest::Response, ApiError> {
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(rate_limited(&response));
+        return Err(ApiError::RateLimited {
+            retry_after: retry_after(&response, "Cleanuparr"),
+        });
     }
     Ok(response)
 }
