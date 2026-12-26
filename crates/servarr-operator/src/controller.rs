@@ -7101,12 +7101,12 @@ mod tests {
     // ---- maybe_restore_backup ----
 
     #[tokio::test]
-    async fn maybe_restore_backup_unsupported_app_type_returns_ok() {
+    async fn maybe_restore_backup_unsupported_app_type_returns_err() {
         let mock_server = wiremock::MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
         let recorder = make_recorder(&client);
 
-        // Seerr is not in Sonarr|Radarr|Lidarr|Prowlarr → returns Ok immediately
+        // Seerr is not in Sonarr|Radarr|Lidarr|Prowlarr, so no restore can run.
         let app = make_test_app("my-seerr", "test", AppType::Seerr);
         let obj_ref = app.object_ref(&());
         let mock_uri = mock_server.uri();
@@ -7114,7 +7114,8 @@ mod tests {
         let result =
             maybe_restore_backup(&client, &app, "42", &recorder, &obj_ref, Some(&mock_uri)).await;
 
-        assert!(result.is_ok(), "should return Ok for unsupported app type");
+        let message = result.expect_err("no restore ran").to_string();
+        assert!(message.contains("not supported"), "{message}");
         let requests = mock_server.received_requests().await.unwrap_or_default();
         assert!(
             requests.is_empty(),
@@ -7165,35 +7166,11 @@ mod tests {
         let mut app = make_test_app("my-sonarr", "test", AppType::Sonarr);
         app.spec.api_key_secret = Some("sonarr-key".to_string());
 
-        let deploy_response = json!({
-            "apiVersion": "apps/v1", "kind": "Deployment",
-            "metadata": {
-                "name": "my-sonarr", "namespace": "test",
-                "uid": "deploy-uid", "resourceVersion": "101"
-            },
-            "spec": {
-                "selector": { "matchLabels": { "app": "my-sonarr" } },
-                "template": {
-                    "metadata": { "labels": { "app": "my-sonarr" } },
-                    "spec": { "containers": [{ "name": "sonarr", "image": "sonarr:latest" }] }
-                }
-            },
-            "status": { "readyReplicas": 0 }
-        });
-
-        // Scale down + scale up: both PATCH the same deployment path
+        // The app must run to take the call, so the Deployment is not touched.
         Mock::given(method("PATCH"))
             .and(path("/apis/apps/v1/namespaces/test/deployments/my-sonarr"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(deploy_response.clone()))
-            .expect(2)
-            .mount(&mock_server)
-            .await;
-
-        // Termination-wait GET — readyReplicas=0 breaks loop on first poll
-        Mock::given(method("GET"))
-            .and(path("/apis/apps/v1/namespaces/test/deployments/my-sonarr"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(deploy_response))
-            .expect(1)
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
             .mount(&mock_server)
             .await;
 

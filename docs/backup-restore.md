@@ -276,7 +276,10 @@ On the next reconciliation the operator:
 5. Records the restore result in Prometheus metrics
    (`servarr_operator_backup_operations_total` with `operation="restore"`).
 
-The app will restart automatically as part of its internal restore process.
+The app must run, because it takes the restore call over its API.
+It restarts itself as part of the restore.
+When the call fails, the annotation stays, and the operator tries again on the next reconcile.
+An app type with no restore API gets `RestoreReady=False`.
 
 ## Limitations
 
