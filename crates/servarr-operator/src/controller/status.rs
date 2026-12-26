@@ -118,20 +118,26 @@ pub(super) async fn update_status(
         transmission_settings,
     } = conditions;
     let deploy_api = Api::<Deployment>::namespaced(client.clone(), ns);
-    let (ready, ready_replicas) = match deploy_api.get(name).await {
+    let (ready, ready_replicas, unread) = match deploy_api.get(name).await {
         Ok(deploy) => {
             let replicas = deploy
                 .status
                 .as_ref()
                 .and_then(|s| s.ready_replicas)
                 .unwrap_or(0);
-            (replicas > 0, replicas)
+            (replicas > 0, replicas, None)
         }
         Err(e) => {
             warn!(%name, error = %kube_err_summary(&e), "failed to get Deployment for status check, reporting not-ready");
-            (false, 0)
+            let summary = kube_err_public_summary(&e);
+            (
+                false,
+                0,
+                Some(format!("cannot read the Deployment: {summary}")),
+            )
         }
     };
+    let replicas_note = unread.unwrap_or_else(|| format!("{ready_replicas} replica(s) ready"));
 
     let generation = app.metadata.generation.unwrap_or(0);
     let now = chrono_now();
@@ -149,14 +155,14 @@ pub(super) async fn update_status(
         status.set_condition(Condition::ok(
             condition_types::DEPLOYMENT_READY,
             "ReplicasAvailable",
-            TenantSafeMessage::new(format!("{ready_replicas} replica(s) ready")),
+            TenantSafeMessage::new(replicas_note.as_str()),
             &now,
         ));
     } else {
         status.set_condition(Condition::fail(
             condition_types::DEPLOYMENT_READY,
             "ReplicasUnavailable",
-            TenantSafeMessage::new(format!("{ready_replicas} replica(s) ready")),
+            TenantSafeMessage::new(replicas_note.as_str()),
             &now,
         ));
     }
@@ -187,14 +193,14 @@ pub(super) async fn update_status(
         Condition::ok(
             condition_types::READY,
             "DeploymentReady",
-            TenantSafeMessage::new(format!("{ready_replicas} replica(s) ready")),
+            TenantSafeMessage::new(replicas_note.as_str()),
             &now,
         )
     } else {
         Condition::fail(
             condition_types::READY,
             "DeploymentNotReady",
-            TenantSafeMessage::new(format!("{ready_replicas} replica(s) ready")),
+            TenantSafeMessage::new(replicas_note.as_str()),
             &now,
         )
     });

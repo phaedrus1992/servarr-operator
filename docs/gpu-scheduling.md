@@ -44,7 +44,7 @@ PCI class codes:
 ### GPU labels
 
 NFD does not label loaded kernel modules.
-With `nfd.gpuRules.enabled=true`, the chart installs rules that match the PCI device and the loaded module.
+With both `nfd.enabled=true` and `nfd.gpuRules.enabled=true`, the chart installs rules that match the PCI device and the loaded module.
 The rules add these labels:
 
 | GPU    | Label                                          |
