@@ -1,4 +1,5 @@
 use super::*;
+use crate::login_hold::LoginHolds;
 use serde_json::json;
 use servarr_api::{CleanuparrClient, CrossAppSync};
 use servarr_crds::HoundarrSonarrSearchMode;
@@ -196,10 +197,10 @@ async fn mount_houndarr_login(server: &MockServer) {
         .await;
 }
 
-fn reach(url: &str) -> Reach<'_> {
+fn reach<'a>(url: &'a str, holds: &'a LoginHolds) -> Reach<'a> {
     Reach {
         url: Some(url),
-        holds: Box::leak(Box::default()),
+        holds,
     }
 }
 
@@ -215,13 +216,14 @@ async fn a_rate_limited_houndarr_sync_login_holds_the_next_one() {
         .await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let url = server.uri();
-    let reach = reach(&url);
+    let holds = LoginHolds::default();
+    let reach = reach(&url, &holds);
 
     for _ in 0..2 {
         let message = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach)
             .await
             .expect_err("the login is refused");
-        assert!(message.to_string().contains("login rate"), "{message}");
+        assert!(message.to_string().contains("request rate"), "{message}");
     }
 }
 
@@ -255,9 +257,14 @@ async fn houndarr_sync_logs_in_and_reports_no_unmanaged_apps() {
         .await;
 
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let unmanaged = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&server.uri()))
-        .await
-        .expect("sync ok");
+    let unmanaged = sync_houndarr_apps(
+        &client,
+        &houndarr_app(),
+        "media",
+        &reach(&server.uri(), &LoginHolds::default()),
+    )
+    .await
+    .expect("sync ok");
     assert!(unmanaged.is_empty());
 }
 
@@ -286,9 +293,14 @@ async fn houndarr_sync_reports_an_app_with_an_unreadable_secret() {
     mount(&server, "GET", "/api/status", json!({ "instances": [] })).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
 
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&server.uri()))
-        .await
-        .expect_err("the Sonarr Secret is unreadable");
+    let error = sync_houndarr_apps(
+        &client,
+        &houndarr_app(),
+        "media",
+        &reach(&server.uri(), &LoginHolds::default()),
+    )
+    .await
+    .expect_err("the Sonarr Secret is unreadable");
 
     assert!(
         error
@@ -308,9 +320,14 @@ async fn houndarr_sync_reports_missing_admin_credentials() {
     });
     let client = crate::testutils::build_mock_client(&server.uri()).await;
 
-    let error = sync_houndarr_apps(&client, &app, "media", &reach(&server.uri()))
-        .await
-        .expect_err("no admin credentials Secret is set");
+    let error = sync_houndarr_apps(
+        &client,
+        &app,
+        "media",
+        &reach(&server.uri(), &LoginHolds::default()),
+    )
+    .await
+    .expect_err("no admin credentials Secret is set");
     assert!(
         error.as_ref().contains("admin credentials Secret"),
         "{error:?}"
@@ -351,17 +368,27 @@ async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let url = server.uri();
 
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&url))
-        .await
-        .expect_err("the admin Secret is absent");
+    let error = sync_houndarr_apps(
+        &client,
+        &houndarr_app(),
+        "media",
+        &reach(&url, &LoginHolds::default()),
+    )
+    .await
+    .expect_err("the admin Secret is absent");
     assert!(
         error.as_ref().contains("Houndarr admin account"),
         "{error:?}"
     );
 
     mount_secret(&server, "houndarr-admin").await;
-    let error = sync_houndarr_apps(&client, &houndarr_app(), "media", &reach(&url))
-        .await
-        .expect_err("Houndarr refuses the login");
+    let error = sync_houndarr_apps(
+        &client,
+        &houndarr_app(),
+        "media",
+        &reach(&url, &LoginHolds::default()),
+    )
+    .await
+    .expect_err("Houndarr refuses the login");
     assert!(error.as_ref().contains("log in to Houndarr"), "{error:?}");
 }

@@ -3,8 +3,8 @@
 //! Transmission accepts `rpc-password` in a salted form and keeps it as-is. The pod mounts the
 //! derived Secret as `password`, so the plaintext never reaches `settings.json`.
 
-use super::pass::apply_error;
 use super::*;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::ObjectReference;
 use rand::distr::{Alphanumeric, SampleString as _};
 use servarr_resources::common::{RPC_PASSWORD_SECRET_SUFFIX, metadata};

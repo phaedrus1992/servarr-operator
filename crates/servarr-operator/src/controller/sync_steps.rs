@@ -309,6 +309,7 @@ pub(super) async fn maybe_sync_houndarr(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::login_hold::LoginHolds;
     use crate::testutils::build_mock_client;
     use kube::runtime::events::Recorder;
     use servarr_crds::v1alpha1::{
@@ -335,11 +336,8 @@ mod tests {
         }
     }
 
-    fn unheld() -> Reach<'static> {
-        Reach {
-            url: None,
-            holds: Box::leak(Box::default()),
-        }
+    fn unheld(holds: &LoginHolds) -> Reach<'_> {
+        Reach { url: None, holds }
     }
 
     fn no_houndarr_bootstrap() -> houndarr_bootstrap::Outcome {
@@ -682,8 +680,14 @@ mod tests {
             },
         );
         app.spec.houndarr_sync = Some(HoundarrSyncSpec::default());
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), unheld()).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -697,8 +701,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), unheld()).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -716,8 +726,14 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), unheld()).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -897,8 +913,14 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        let conditions =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), unheld()).await;
+        let conditions = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(!conditions.is_empty(), "the sync ran");
         let condition = conditions[0].clone();
         assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);

@@ -417,7 +417,7 @@ pub(super) async fn adopt_existing(
 /// error does not, because Houndarr can still finish the request.
 fn is_rejection(error: &ApiError) -> bool {
     match error {
-        ApiError::Rejected(_) => true,
+        ApiError::Rejected(_) | ApiError::RateLimited { .. } => true,
         // No request reached Houndarr.
         ApiError::Request(error) => error.is_connect(),
         ApiError::ApiResponse { status, .. } => (400..500).contains(status) && *status != 408,

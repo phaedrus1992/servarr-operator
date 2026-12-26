@@ -1,6 +1,7 @@
 //! API key Secret and admin credential sync.
 
 use super::*;
+use crate::apply_error::apply_error;
 
 /// Create the API key Secret the first time `apiKeySecret` is reconciled.
 ///
@@ -140,7 +141,7 @@ pub(super) async fn patch_admin_credentials_checksum(
     deploy_api
         .patch(&name, &pp, &Patch::Apply(patch))
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Deployment {name}")))?;
 
     Ok(None)
 }

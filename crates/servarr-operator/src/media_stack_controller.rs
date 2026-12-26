@@ -43,6 +43,13 @@ pub enum Error {
     /// needed for logging.
     #[error("Kubernetes API error: {}", kube_err_summary(.0))]
     Kube(#[source] kube::Error),
+    /// A failed apply names its object, so the log says which one to look at.
+    #[error("cannot apply {what}: {}", kube_err_summary(.source))]
+    Apply {
+        what: String,
+        #[source]
+        source: Box<kube::Error>,
+    },
     #[error("Serialization error: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("Internal error: {0}")]

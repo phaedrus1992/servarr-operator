@@ -1,6 +1,7 @@
 //! The in-cluster NFS server of a `MediaStack`.
 
 use super::*;
+use crate::apply_error::stack_apply_error;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::{Pod, Service};
 use kube::api::DeleteParams;
@@ -56,7 +57,9 @@ pub(super) async fn reconcile_nfs_server(
                 &Patch::Apply(serde_json::to_value(&statefulset).map_err(Error::Serialization)?),
             )
             .await
-            .map_err(Error::Kube)?;
+            .map_err(stack_apply_error(format!(
+                "StatefulSet of the NFS server of {ns}"
+            )))?;
 
         svc_api
             .patch(
@@ -65,7 +68,9 @@ pub(super) async fn reconcile_nfs_server(
                 &Patch::Apply(serde_json::to_value(&service).map_err(Error::Serialization)?),
             )
             .await
-            .map_err(Error::Kube)?;
+            .map_err(stack_apply_error(format!(
+                "Service of the NFS server of {ns}"
+            )))?;
 
         info!(%name, %ns, "applied NFS server StatefulSet and Service");
 

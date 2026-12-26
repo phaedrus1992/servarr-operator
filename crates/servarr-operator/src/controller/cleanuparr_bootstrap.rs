@@ -246,7 +246,12 @@ async fn create_account(
             "Cleanuparr refused to make the account; check the adminCredentials values",
             RETRY_LATER,
         )),
-        CreateAnswer::Limited => Err(before_setup(hold_login(holds, app, "Cleanuparr", None))),
+        CreateAnswer::Limited(retry_after) => Err(before_setup(hold_login(
+            holds,
+            app,
+            "Cleanuparr",
+            retry_after,
+        ))),
         CreateAnswer::NotSent(error) => Err(unreachable(&error)),
         CreateAnswer::Unknown(error) => {
             tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
@@ -273,7 +278,7 @@ enum CreateAnswer {
     /// Any other 4xx answer: Cleanuparr refused the request, so no account exists.
     Refused,
     /// Cleanuparr answered 429: it did not read the request.
-    Limited,
+    Limited(Option<std::time::Duration>),
     /// No connection: the request did not arrive, so no account exists.
     NotSent(ApiError),
     /// A timeout or a 5xx: it is not known whether the account exists.
@@ -284,7 +289,7 @@ fn classify_create(answer: Result<CreateOutcome, ApiError>) -> CreateAnswer {
     match answer {
         Ok(CreateOutcome::Created) => CreateAnswer::Made,
         Ok(CreateOutcome::Conflict) => CreateAnswer::Exists,
-        Err(ApiError::ApiResponse { status: 429, .. }) => CreateAnswer::Limited,
+        Err(ApiError::RateLimited { retry_after }) => CreateAnswer::Limited(retry_after),
         Err(ApiError::ApiResponse {
             status: 400..=499, ..
         }) => CreateAnswer::Refused,

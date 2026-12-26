@@ -163,6 +163,9 @@ impl CleanuparrBootstrap {
         match response.status().as_u16() {
             201 => Ok(CreateOutcome::Created),
             409 => Ok(CreateOutcome::Conflict),
+            429 => Err(ApiError::RateLimited {
+                retry_after: retry_after(&response, "Cleanuparr"),
+            }),
             status => Err(ApiError::ApiResponse {
                 status,
                 body: String::new(),
@@ -220,10 +223,14 @@ impl CleanuparrBootstrap {
     /// Returns an [`ApiError`] when the request fails or the key is empty.
     pub async fn api_key(&self, session: &SessionToken) -> Result<String, ApiError> {
         let url = format!("{}/api/account/api-key", self.base_url);
-        let body: ApiKeyBody = downloads::send(self.client.get(url).bearer_auth(&session.0))
-            .await?
-            .bounded_json()
-            .await?;
+        let request = self.client.get(url).bearer_auth(&session.0);
+        let response = request.send().await.map_err(ApiError::from)?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(ApiError::RateLimited {
+                retry_after: retry_after(&response, "Cleanuparr"),
+            });
+        }
+        let body: ApiKeyBody = downloads::checked(response).await?.bounded_json().await?;
         if body.api_key.trim().is_empty() {
             return Err(ApiError::UnexpectedPage(
                 "Cleanuparr returned an empty API key".into(),

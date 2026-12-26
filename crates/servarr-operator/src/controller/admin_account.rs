@@ -117,7 +117,11 @@ mod tests {
     }
 
     /// The reasons that leave the setup open, or that do not show its state.
-    const SETUP_OPEN: [&str; 12] = [
+    const SETUP_OPEN: [&str; 16] = [
+        "AdminCredentialsIncomplete",
+        "AdminCredentialsSecretMissing",
+        "AdminCredentialsSecretUnreadable",
+        "ServiceUnavailable",
         "ApiKeyMismatch",
         "ApiKeySecretMissing",
         "ApiKeySecretUnreadable",
@@ -140,12 +144,28 @@ mod tests {
             include_str!("cleanuparr_bootstrap/secret.rs"),
             include_str!("bootstrap_common.rs"),
         ];
-        let prefixes = ["ApiKey", "Bootstrap", "Cleanuparr"];
+        let prefixes = [
+            "AdminCredentials",
+            "ApiKey",
+            "Bootstrap",
+            "Cleanuparr",
+            "ServiceUnavailable",
+        ];
         // Each second piece of a split at the quotes is the text of a string literal.
-        let unclassified: Vec<&str> = sources
+        let literals: Vec<&str> = sources
             .iter()
             .flat_map(|source| source.lines())
             .flat_map(|line| line.split('"').skip(1).step_by(2))
+            .collect();
+        let stale: Vec<&&str> = SETUP_CLOSED
+            .iter()
+            .chain(&SETUP_OPEN)
+            .filter(|reason| !literals.contains(reason))
+            .collect();
+        assert!(stale.is_empty(), "no source gives these reasons: {stale:?}");
+
+        let unclassified: Vec<&str> = literals
+            .into_iter()
             .filter(|text| prefixes.iter().any(|p| text.starts_with(p)))
             .filter(|text| text.chars().all(|c| c.is_ascii_alphabetic()))
             .filter(|text| !["ApiKey", "Bootstrap", "Cleanuparr"].contains(text))

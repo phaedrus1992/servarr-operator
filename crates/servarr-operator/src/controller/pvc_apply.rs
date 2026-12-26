@@ -7,7 +7,7 @@
 //! cannot. Only a protected claim is validated, because the Condition it feeds is
 //! `ConfigStorageReady`.
 
-use super::pass::apply_error;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::{ObjectReference, PersistentVolumeClaim};
 use k8s_openapi::api::storage::v1::StorageClass;
 use kube::Client;

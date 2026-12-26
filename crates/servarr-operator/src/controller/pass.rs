@@ -1,6 +1,7 @@
 //! The values that every step of one reconcile pass shares.
 
 use super::*;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::ObjectReference;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -76,13 +77,5 @@ impl<'a> Pass<'a> {
             .await
             .map_err(apply_error(format!("{} {}", api_resource.kind, self.name)))?;
         Ok(())
-    }
-}
-
-/// The error of a failed write, which names the object in the Event.
-pub(super) fn apply_error(what: String) -> impl FnOnce(kube::Error) -> Error {
-    move |source| Error::Apply {
-        what,
-        source: Box::new(source),
     }
 }

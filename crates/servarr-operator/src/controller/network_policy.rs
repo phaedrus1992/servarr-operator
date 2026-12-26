@@ -1,6 +1,6 @@
 //! The NetworkPolicy of an app: apply it, or delete it when the app turns it off.
 
-use super::pass::apply_error;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::Client;
 use kube::api::{Api, Patch, PatchParams};

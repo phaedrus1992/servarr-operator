@@ -1,6 +1,6 @@
 //! Apply the TCPRoutes of an app.
 
-use super::pass::apply_error;
+use crate::apply_error::apply_error;
 use kube::Client;
 use kube::api::{Api, ApiResource, DynamicObject, Patch, PatchParams};
 use servarr_crds::{AppType, ServarrApp};

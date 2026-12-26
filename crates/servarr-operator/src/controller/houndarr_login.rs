@@ -24,8 +24,8 @@ pub(super) async fn login(
     HoundarrClient::new(url, username, password)
         .await
         .map_err(|e| match e {
-            ApiError::ApiResponse { status: 429, .. } => {
-                hold_login(holds, app, "Houndarr", None).message
+            ApiError::RateLimited { retry_after } => {
+                hold_login(holds, app, "Houndarr", retry_after).message
             }
             e => {
                 TenantSafeMessage::new(format!("failed to log in to Houndarr: {}", e.log_summary()))

@@ -1,7 +1,7 @@
 //! The Deployment of an app.
 
-use super::pass::apply_error;
 use super::*;
+use crate::apply_error::apply_error;
 
 /// Apply `deployment`, and apply it again when the live pod template differs.
 ///
@@ -12,9 +12,7 @@ pub(super) async fn apply(
 ) -> Result<Option<Action>, Error> {
     let api = Api::<Deployment>::namespaced(pass.client.clone(), &pass.ns);
     delete_on_selector_change(pass, &api, deployment).await?;
-    subgen_sync::release_sync_env(&api, pass.app)
-        .await
-        .map_err(apply_error(format!("Deployment {}", pass.name)))?;
+    subgen_sync::release_sync_env(&api, pass.app).await?;
     patch(pass, &api, deployment).await?;
 
     tracing::debug!(name = %pass.name, "getting Deployment for drift check");

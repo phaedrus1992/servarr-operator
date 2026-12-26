@@ -190,7 +190,7 @@ fn rate_limited(product: &str, hold: &Hold, wait: Duration) -> Stop {
     stop(
         "BootstrapRateLimited",
         &format!(
-            "{product} limits the login rate; the operator logs in again after {}",
+            "{product} limits the request rate; the operator tries again after {}",
             hold.retry_at
         ),
         wait.min(RETRY_LATER),
