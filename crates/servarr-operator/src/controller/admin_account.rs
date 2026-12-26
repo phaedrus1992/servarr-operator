@@ -116,6 +116,48 @@ mod tests {
         ))
     }
 
+    /// The reasons that leave the setup open, or that do not show its state.
+    const SETUP_OPEN: [&str; 12] = [
+        "ApiKeyMismatch",
+        "ApiKeySecretMissing",
+        "ApiKeySecretUnreadable",
+        "BootstrapCompleteFailed",
+        "BootstrapCreateRateLimited",
+        "BootstrapCreateRejected",
+        "BootstrapCredentialsInvalid",
+        "BootstrapInProgress",
+        "BootstrapRecoveryRequired",
+        "BootstrapStatusWriteFailed",
+        "CleanuparrUnexpectedResponse",
+        "CleanuparrUnreachable",
+    ];
+
+    #[test]
+    fn each_cleanuparr_reason_says_whether_the_setup_is_closed() {
+        let sources = [
+            include_str!("cleanuparr_bootstrap.rs"),
+            include_str!("cleanuparr_bootstrap/login.rs"),
+            include_str!("cleanuparr_bootstrap/secret.rs"),
+            include_str!("bootstrap_common.rs"),
+        ];
+        let prefixes = ["ApiKey", "Bootstrap", "Cleanuparr"];
+        // Each second piece of a split at the quotes is the text of a string literal.
+        let unclassified: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.lines())
+            .flat_map(|line| line.split('"').skip(1).step_by(2))
+            .filter(|text| prefixes.iter().any(|p| text.starts_with(p)))
+            .filter(|text| text.chars().all(|c| c.is_ascii_alphabetic()))
+            .filter(|text| !["ApiKey", "Bootstrap", "Cleanuparr"].contains(text))
+            .filter(|text| !SETUP_CLOSED.contains(text) && !SETUP_OPEN.contains(text))
+            .collect();
+
+        assert!(
+            unclassified.is_empty(),
+            "add each reason to SETUP_CLOSED or SETUP_OPEN: {unclassified:?}"
+        );
+    }
+
     #[test]
     fn the_made_account_is_remembered_until_the_bootstrap_passes() {
         let mut app = ServarrApp::new("cleanuparr", Default::default());

@@ -1087,6 +1087,7 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapMfaRequired` | The account has a second factor. |
 | `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
 | `BootstrapRateLimited` | Cleanuparr limits the login rate. The message names the time of the next login, at most one hour ahead. A changed Secret does not shorten the wait; a restart of the operator ends it. |
+| `BootstrapCreateRateLimited` | Cleanuparr limits the request that makes the account. The message names the time of the next attempt. |
 | `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
 | `BootstrapCompleteFailed` | The account exists but the setup is open. |
 | `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |

@@ -231,7 +231,7 @@ async fn create_account(
     holds: &LoginHolds,
 ) -> Result<(), Stop> {
     // The account request counts toward the same rate limit as the login.
-    check_hold(holds, app, "Cleanuparr")?;
+    check_hold(holds, app, "Cleanuparr").map_err(before_setup)?;
     validate_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
     persist_in_progress(client, app).await?;
@@ -246,12 +246,21 @@ async fn create_account(
             "Cleanuparr refused to make the account; check the adminCredentials values",
             RETRY_LATER,
         )),
-        CreateAnswer::Limited => Err(hold_login(holds, app, "Cleanuparr", None)),
+        CreateAnswer::Limited => Err(before_setup(hold_login(holds, app, "Cleanuparr", None))),
         CreateAnswer::NotSent(error) => Err(unreachable(&error)),
         CreateAnswer::Unknown(error) => {
             tracing::warn!(error = %error.log_summary(), "the answer to the account request is unknown");
             resolve_unknown_account(app, boot).await
         }
+    }
+}
+
+/// A rate limit that stops the account request. The setup is still open here, so the reason
+/// must not end the record `AdminAccountCreated`.
+fn before_setup(stop: Stop) -> Stop {
+    Stop {
+        reason: "BootstrapCreateRateLimited",
+        ..stop
     }
 }
 
