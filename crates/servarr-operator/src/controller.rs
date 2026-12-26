@@ -8063,6 +8063,17 @@ mod tests {
 
     /// Collect the bodies of all Event POSTs to the kube MockServer so tests can
     /// assert on the published Event (type, reason, note).
+    /// A registration that the operator leaves in place is reported, and nothing else is.
+    fn assert_only_skipped(events: &[serde_json::Value]) {
+        assert!(!events.is_empty(), "the tenant must be told");
+        assert!(
+            events
+                .iter()
+                .all(|event| event["reason"] == "CleanupSkipped"),
+            "{events:?}"
+        );
+    }
+
     async fn event_post_bodies(mock_server: &MockServer) -> Vec<serde_json::Value> {
         let mut bodies = Vec::new();
         for req in mock_server.received_requests().await.unwrap_or_default() {
@@ -8347,10 +8358,7 @@ mod tests {
             .await
             .expect("an Seerr with no apiKeySecret is a no-op success");
 
-        assert!(
-            event_post_bodies(&mock_server).await.is_empty(),
-            "skip path must not publish any Event"
-        );
+        assert_only_skipped(&event_post_bodies(&mock_server).await);
     }
 
     /// A sync-enabled Seerr whose registered Sonarr servers do not include this app's
@@ -8848,10 +8856,7 @@ mod tests {
                     .await
                     .expect("a secret deleted out-of-band is terminal, not a failure");
 
-                assert!(
-                    event_post_bodies(&mock_server).await.is_empty(),
-                    "terminal cleanup must not publish a CleanupFailed Event"
-                );
+                assert_only_skipped(&event_post_bodies(&mock_server).await);
             }
         };
     }
@@ -9187,10 +9192,7 @@ mod tests {
             result.is_ok(),
             "both cleanup targets already gone must be treated as complete: {result:?}"
         );
-        assert!(
-            event_post_bodies(&mock_server).await.is_empty(),
-            "terminal cleanup must not publish any CleanupFailed Event"
-        );
+        assert_only_skipped(&event_post_bodies(&mock_server).await);
 
         let patches = servarrapp_patch_bodies(&mock_server, "my-sonarr").await;
         assert_eq!(patches.len(), 1, "exactly one finalizer patch: {patches:?}");
