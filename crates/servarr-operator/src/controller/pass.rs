@@ -55,6 +55,10 @@ impl<'a> Pass<'a> {
         Api::<K>::namespaced(self.client.clone(), &self.ns)
             .patch(object_name, &self.pp, &Patch::Apply(&object))
             .await
+            .inspect_err(|e| {
+                warn!(name = %self.name, object_name, error = %kube_err_summary(e),
+                    "cannot apply {what}");
+            })
             .map_err(Error::Kube)?;
         Ok(())
     }

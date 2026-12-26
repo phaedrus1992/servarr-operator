@@ -5,8 +5,9 @@ use super::*;
 /// The objects that exist before the Deployment.
 ///
 /// The Deployment mounts the derived rpc-password Secret (#848). A new pod mounts keys of the
-/// authorized-keys Secret, of the sshd ConfigMap and of the script ConfigMaps with subPath, and
-/// a key that does not exist yet becomes a directory (#1065).
+/// authorized-keys Secret, of the sshd ConfigMap and of the Transmission scripts ConfigMap with
+/// subPath, and a key that does not exist yet becomes a directory. The other ConfigMaps of the
+/// app only delay a first start (#1065).
 pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
     rpc_password::ensure_rpc_password_secret(
         pass.client,
@@ -189,4 +190,34 @@ async fn apply_certificate(pass: &Pass<'_>) -> Result<(), Error> {
         plural: "certificates".into(),
     };
     pass.apply_dynamic(&api_resource, &cert).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn the_mounted_config_maps_are_applied_before_the_deployment() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path_regex("/configmaps/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": "t" }
+            })))
+            .expect(1..)
+            .mount(&server)
+            .await;
+        let mut ctx = Context::for_test(crate::testutils::build_mock_client(&server.uri()).await);
+        ctx.app_api_base_override = Some(server.uri());
+        let mut app = ServarrApp::new("t", Default::default());
+        app.spec.app = AppType::Transmission;
+        app.metadata.namespace = Some("media".into());
+        app.metadata.uid = Some("uid-t".into());
+
+        apply_prerequisites(&Pass::new(&app, &ctx))
+            .await
+            .expect("prerequisites");
+    }
 }

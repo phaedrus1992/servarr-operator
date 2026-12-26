@@ -130,7 +130,7 @@ async fn mount_login_and_key(server: &MockServer) {
 
 async fn run_with(server: &MockServer) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, &app(), Some(&server.uri())).await
+    run(&client, &app(), Some(&server.uri()), &Default::default()).await
 }
 
 async fn count(server: &MockServer, verb: &str, route: &str) -> usize {
@@ -524,7 +524,7 @@ async fn no_bootstrap_without_admin_credentials() {
     let mut plain = app();
     plain.spec.admin_credentials = None;
 
-    let outcome = run(&client, &plain, Some(&server.uri())).await;
+    let outcome = run(&client, &plain, Some(&server.uri()), &Default::default()).await;
 
     assert!(outcome.condition.is_none());
     assert!(!outcome.blocks_sync());
@@ -592,7 +592,7 @@ async fn a_refused_create_is_reported_as_such_and_does_not_ask_for_recovery() {
 
 async fn run_app(server: &MockServer, app: &ServarrApp) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, app, Some(&server.uri())).await
+    run(&client, app, Some(&server.uri()), &Default::default()).await
 }
 
 #[tokio::test]

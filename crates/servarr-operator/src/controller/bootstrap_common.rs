@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use kube::Client;
+use crate::login_hold::{Hold, LoginHolds};
+use kube::{Client, ResourceExt};
 use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{ApiError, SecretError, TenantSafeMessage, read_secret_keys};
 use servarr_crds::{Condition, ServarrApp};
@@ -170,6 +171,61 @@ fn secret_stop(error: &SecretError) -> Stop {
         &format!("{what}: {}", error.public_summary()),
         retry,
     )
+}
+
+/// Why a login did not give a session.
+pub(super) enum LoginError {
+    /// The app refused it for its rate limit, with the `Retry-After` of the answer.
+    Limited(Option<Duration>),
+    Stopped(Stop),
+}
+
+impl From<Stop> for LoginError {
+    fn from(stopped: Stop) -> Self {
+        Self::Stopped(stopped)
+    }
+}
+
+/// The key of an app in the login holds.
+fn hold_key(app: &ServarrApp) -> String {
+    app.metadata.uid.clone().unwrap_or_else(|| {
+        format!(
+            "{}/{}",
+            servarr_resources::common::app_namespace(app),
+            app.name_any()
+        )
+    })
+}
+
+/// The stop of a rate-limited login. The retry is short enough for the other work of the app
+/// to run on time, and the message names a time, so it does not change on each pass.
+fn rate_limited(product: &str, hold: &Hold, wait: Duration) -> Stop {
+    stop(
+        "BootstrapRateLimited",
+        &format!(
+            "{product} limits the login rate; the operator logs in again after {}",
+            hold.retry_at
+        ),
+        wait.min(RETRY_LATER),
+    )
+}
+
+/// Refuse a login that still waits for a rate limit (#1045).
+pub(super) fn check_hold(holds: &LoginHolds, app: &ServarrApp, product: &str) -> Result<(), Stop> {
+    holds.held(&hold_key(app)).map_or(Ok(()), |hold| {
+        Err(rate_limited(product, &hold, hold.remaining()))
+    })
+}
+
+/// Start the wait of a login that `product` refused for its rate limit.
+pub(super) fn hold_login(
+    holds: &LoginHolds,
+    app: &ServarrApp,
+    product: &str,
+    retry_after: Option<Duration>,
+) -> Stop {
+    let wait = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
+    rate_limited(product, &holds.hold(&hold_key(app), wait), wait)
 }
 
 /// The requeue wait: the shortest bootstrap retry, or `default` without one.

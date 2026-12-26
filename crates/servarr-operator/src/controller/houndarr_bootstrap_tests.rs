@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::bootstrap_common::RETRY_SOON;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -158,7 +159,7 @@ async fn mount_login_rate_limited(server: &MockServer, retry_after: &str) {
 
 async fn run_with(server: &MockServer) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, &app(), Some(&server.uri())).await
+    run(&client, &app(), Some(&server.uri()), &Default::default()).await
 }
 
 async fn count(server: &MockServer, verb: &str, route: &str) -> usize {
@@ -548,7 +549,7 @@ async fn a_failed_bootstrap_says_that_the_route_waits_when_the_gateway_is_on() {
         ..Default::default()
     });
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let outcome = run(&client, &app, Some(&server.uri())).await;
+    let outcome = run(&client, &app, Some(&server.uri()), &Default::default()).await;
 
     assert!(!outcome.ready);
     assert!(
@@ -566,4 +567,23 @@ async fn a_missing_gateway_flag_does_not_add_the_route_note() {
 
     let outcome = run_with(&server).await;
     assert!(!message(&outcome).contains("Gateway route"));
+}
+
+#[tokio::test]
+async fn a_held_login_is_not_sent_again_and_keeps_its_message() {
+    let server = MockServer::start().await;
+    mount_secret(&server, &ADMIN).await;
+    mount_initialized(&server).await;
+    mount_login_rate_limited(&server, "900").await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = Default::default();
+
+    let first = run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+
+    assert_eq!(count(&server, "POST", "/login").await, 1);
+    assert_eq!(reason(&second), "BootstrapRateLimited");
+    let message = |o: &Outcome| o.condition.as_ref().map(|c| c.message.clone());
+    assert_eq!(message(&first), message(&second));
+    assert_eq!(second.retry, Some(RETRY_LATER));
 }

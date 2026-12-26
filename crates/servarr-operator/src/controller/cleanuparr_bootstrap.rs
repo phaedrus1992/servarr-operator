@@ -13,10 +13,11 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 use super::admin_account;
 pub(super) use super::bootstrap_common::Outcome;
 use super::bootstrap_common::{
-    Account, RETRY_LATER, RETRY_SOON, Stop, answer_stop, note_held_route, read_account, stop,
-    unreachable_stop, wait_condition,
+    Account, LoginError, RETRY_LATER, RETRY_SOON, Stop, answer_stop, check_hold, hold_login,
+    note_held_route, read_account, stop, unreachable_stop, wait_condition,
 };
 use super::{FIELD_MANAGER, chrono_now, kube_err_public_summary};
+use crate::login_hold::LoginHolds;
 
 mod secret;
 
@@ -79,6 +80,7 @@ pub(super) async fn run(
     client: &Client,
     app: &ServarrApp,
     base_url_override: Option<&str>,
+    holds: &LoginHolds,
 ) -> Outcome {
     let admin = app.spec.admin_credentials.as_ref();
     let Some(admin) = admin.filter(|_| app.spec.app == AppType::Cleanuparr) else {
@@ -86,7 +88,7 @@ pub(super) async fn run(
     };
     let now = chrono_now();
     let result = match service_url(app, base_url_override) {
-        Ok(url) => drive(client, app, &admin.secret_name, &url).await,
+        Ok(url) => drive(client, app, &admin.secret_name, &url, holds).await,
         Err(message) => Err(Stop {
             reason: "ServiceUnavailable",
             message,
@@ -127,6 +129,7 @@ async fn drive(
     app: &ServarrApp,
     admin_secret: &str,
     base_url: &str,
+    holds: &LoginHolds,
 ) -> Result<(), Stop> {
     let key_secret = app.spec.api_key_secret.as_deref().ok_or_else(|| {
         stop(
@@ -152,7 +155,7 @@ async fn drive(
     let ns = servarr_resources::common::app_namespace(app);
     let account = read_account(client, &ns, admin_secret).await?;
     let boot = CleanuparrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
-    let key = obtain_key(client, app, &boot, &account).await?;
+    let key = obtain_key(client, app, &boot, &account, holds).await?;
     store_key(client, app, key_secret, &stored, &key).await?;
     if key_authenticates(base_url, &key).await? {
         Ok(())
@@ -201,6 +204,7 @@ async fn obtain_key(
     app: &ServarrApp,
     boot: &CleanuparrBootstrap,
     account: &Account,
+    holds: &LoginHolds,
 ) -> Result<String, Stop> {
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if !status.setup_completed {
@@ -212,7 +216,13 @@ async fn obtain_key(
             RETRY_LATER,
         ));
     }
-    login_for_key(boot, account).await
+    check_hold(holds, app, "Cleanuparr")?;
+    login_for_key(boot, account)
+        .await
+        .map_err(|answer| match answer {
+            LoginError::Limited(retry_after) => hold_login(holds, app, "Cleanuparr", retry_after),
+            LoginError::Stopped(stopped) => stopped,
+        })
 }
 
 /// Make the account and close the setup. A later call to this function is safe: it ends in
@@ -314,47 +324,42 @@ async fn resolve_unknown_account(app: &ServarrApp, boot: &CleanuparrBootstrap) -
     ))
 }
 
-async fn login_for_key(boot: &CleanuparrBootstrap, account: &Account) -> Result<String, Stop> {
+async fn login_for_key(
+    boot: &CleanuparrBootstrap,
+    account: &Account,
+) -> Result<String, LoginError> {
     let outcome = boot
         .login(&account.username, &account.password)
         .await
-        .map_err(|e| api_stop(&e))?;
+        .map_err(|e| LoginError::from(api_stop(&e)))?;
     match outcome {
-        LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| Stop {
-            reason: "BootstrapKeyUnavailable",
-            message: TenantSafeMessage::new(format!(
-                "Cannot read the Cleanuparr API key: {}",
-                e.log_summary()
-            )),
-            retry: RETRY_SOON,
+        LoginOutcome::Session(token) => boot.api_key(&token).await.map_err(|e| {
+            LoginError::from(Stop {
+                reason: "BootstrapKeyUnavailable",
+                message: TenantSafeMessage::new(format!(
+                    "Cannot read the Cleanuparr API key: {}",
+                    e.log_summary()
+                )),
+                retry: RETRY_SOON,
+            })
         }),
-        LoginOutcome::InvalidCredentials => Err(stop(
+        LoginOutcome::InvalidCredentials => Err(LoginError::from(stop(
             "BootstrapCredentialsRejected",
             "Cleanuparr rejects the user name and password in the adminCredentials Secret",
             RETRY_LATER,
-        )),
-        LoginOutcome::TwoFactorRequired => Err(stop(
+        ))),
+        LoginOutcome::TwoFactorRequired => Err(LoginError::from(stop(
             "BootstrapMfaRequired",
             "The Cleanuparr account has a second factor; set a working key in the apiKeySecret \
              Secret",
             RETRY_LATER,
-        )),
-        LoginOutcome::PasswordLoginDisabled => Err(stop(
+        ))),
+        LoginOutcome::PasswordLoginDisabled => Err(LoginError::from(stop(
             "BootstrapOidcOnly",
             "Cleanuparr accepts OIDC login only; set a working key in the apiKeySecret Secret",
             RETRY_LATER,
-        )),
-        LoginOutcome::RateLimited { retry_after } => {
-            let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
-            Err(stop(
-                "BootstrapRateLimited",
-                &format!(
-                    "Cleanuparr limits the login rate; the operator tries again after {} s",
-                    retry.as_secs()
-                ),
-                retry,
-            ))
-        }
+        ))),
+        LoginOutcome::RateLimited { retry_after } => Err(LoginError::Limited(retry_after)),
     }
 }
 

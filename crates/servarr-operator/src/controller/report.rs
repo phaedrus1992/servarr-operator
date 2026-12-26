@@ -135,70 +135,16 @@ async fn sync_apps(pass: &Pass<'_>) -> Syncs {
     }
 }
 
-const RATE_LIMITED: &str = "BootstrapRateLimited";
-
-/// The condition and the wait of an app whose login still waits for a rate limit. The wait that
-/// the reconcile gets is short enough for the other work of the app to run on time.
-fn held_login(pass: &Pass<'_>, app_type: AppType) -> Option<(Condition, Duration)> {
-    if pass.app.spec.app != app_type {
-        return None;
-    }
-    let wait = pass
-        .ctx
-        .login_holds
-        .remaining(pass.app.metadata.uid.as_deref()?)?;
-    let condition = pass
-        .app
-        .status
-        .as_ref()?
-        .conditions
-        .iter()
-        .find(|c| c.condition_type == condition_types::BOOTSTRAP_READY)
-        .filter(|c| c.reason == RATE_LIMITED)?;
-    Some((condition.clone(), wait.min(bootstrap_common::RETRY_LATER)))
-}
-
-/// Start the wait of a rate-limited login.
-fn hold_login(pass: &Pass<'_>, condition: &Option<Condition>, retry: &mut Option<Duration>) {
-    let limited = condition.as_ref().is_some_and(|c| c.reason == RATE_LIMITED);
-    if let (true, Some(wait), Some(uid)) = (limited, *retry, pass.app.metadata.uid.as_deref()) {
-        pass.ctx.login_holds.hold(uid, wait);
-        *retry = Some(wait.min(bootstrap_common::RETRY_LATER));
-    }
-}
-
 /// The account bootstraps, and the writes that need their accounts (#785, #786).
 ///
 /// The Cleanuparr settings follow the sync, which registers the *arr apps (#792).
 async fn bootstrap_apps(pass: &Pass<'_>) -> Bootstrapped {
     let (client, app, ns, url) = (pass.client, pass.app, &pass.ns, pass.base_url_override());
-    let cleanuparr = match held_login(pass, AppType::Cleanuparr) {
-        Some((condition, wait)) => cleanuparr_bootstrap::Outcome {
-            condition: Some(condition),
-            ready: false,
-            retry: Some(wait),
-        },
-        None => {
-            let mut outcome = cleanuparr_bootstrap::run(client, app, url).await;
-            hold_login(pass, &outcome.condition, &mut outcome.retry);
-            outcome
-        }
-    };
+    let cleanuparr = cleanuparr_bootstrap::run(client, app, url, &pass.ctx.login_holds).await;
     let cleanuparr_sync =
         sync_steps::maybe_sync_cleanuparr(client, app, ns, &cleanuparr, url).await;
     let cleanuparr_config = cleanuparr_settings::check(client, app, &cleanuparr, url).await;
-    let houndarr = match held_login(pass, AppType::Houndarr) {
-        Some((condition, wait)) => houndarr_bootstrap::Outcome {
-            condition: Some(condition),
-            ready: false,
-            retry: Some(wait),
-        },
-        None => {
-            let mut outcome = houndarr_bootstrap::run(client, app, url).await;
-            hold_login(pass, &outcome.condition, &mut outcome.retry);
-            outcome
-        }
-    };
+    let houndarr = houndarr_bootstrap::run(client, app, url, &pass.ctx.login_holds).await;
     let houndarr_sync = sync_steps::maybe_sync_houndarr(client, app, ns, &houndarr, url).await;
     Bootstrapped {
         cleanuparr,
@@ -264,42 +210,5 @@ fn assemble(
         download_data: transmission.download_data,
         restore,
         config_storage,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_rate_limited_login_waits_without_delaying_the_other_work() {
-        let config = kube::Config::new("http://127.0.0.1:1".parse().expect("uri"));
-        let ctx = Context::for_test(Client::try_from(config).expect("client"));
-        let mut app = ServarrApp::new("houndarr", Default::default());
-        app.spec.app = AppType::Houndarr;
-        app.metadata.uid = Some("uid-h".into());
-        let pass = Pass::new(&app, &ctx);
-        let limited = Some(Condition::fail(
-            condition_types::BOOTSTRAP_READY,
-            RATE_LIMITED,
-            servarr_api::TenantSafeMessage::new("wait"),
-            "t",
-        ));
-        let mut retry = Some(Duration::from_secs(3600));
-
-        hold_login(&pass, &limited, &mut retry);
-
-        assert_eq!(retry, Some(bootstrap_common::RETRY_LATER));
-        assert!(held_login(&pass, AppType::Cleanuparr).is_none());
-        assert!(held_login(&pass, AppType::Houndarr).is_none(), "no status");
-        let mut held = app.clone();
-        held.status = Some(servarr_crds::ServarrAppStatus {
-            conditions: limited.clone().into_iter().collect(),
-            ..Default::default()
-        });
-        let pass = Pass::new(&held, &ctx);
-        let (condition, wait) = held_login(&pass, AppType::Houndarr).expect("held");
-        assert_eq!(condition.reason, RATE_LIMITED);
-        assert_eq!(wait, bootstrap_common::RETRY_LATER);
     }
 }
