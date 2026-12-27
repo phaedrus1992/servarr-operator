@@ -157,6 +157,7 @@ Run one restore on a test instance before the release.
 
 - #1142 Share the bootstrap code of Cleanuparr and Houndarr.
 - #1143 Split `sync_seerr_servers`.
+- #1144 Verify the restore flow against a running app. It waits for a live instance.
 
 
 ## Design questions from repeated review findings
