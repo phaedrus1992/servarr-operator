@@ -4,6 +4,8 @@ use kube::api::{Api, ListParams};
 use kube::{Client, ResourceExt};
 use servarr_crds::{AppType, ServarrApp};
 
+use super::sync_consent;
+
 /// The namespace of a deleted or new app, and how far the operator can look for instances.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Scope<'a> {
@@ -63,7 +65,29 @@ pub(super) fn syncs(app: &ServarrApp, namespace: &str, kind: &AppType) -> bool {
     app.spec.app == *kind && sync_target(app).as_deref() == Some(namespace)
 }
 
-/// Each instance of `kind` that syncs the namespace of `scope`.
+/// Drop each instance of another namespace, unless `target` allows it (#1148).
+pub(super) async fn retain_consented(
+    client: &Client,
+    instances: &mut Vec<ServarrApp>,
+    target: &str,
+) -> Result<(), kube::Error> {
+    let local = |app: &ServarrApp| app.namespace().as_deref() == Some(target);
+    if instances.iter().all(local) {
+        return Ok(());
+    }
+    let namespace = sync_consent::target_namespace(client, target).await?;
+    instances.retain(|app| {
+        local(app)
+            || app.namespace().is_some_and(|source| {
+                namespace
+                    .as_ref()
+                    .is_some_and(|n| sync_consent::allows(n, &source))
+            })
+    });
+    Ok(())
+}
+
+/// Each instance of `kind` that syncs the namespace of `scope`, with its consent.
 pub(super) async fn syncing_instances(
     client: &Client,
     scope: Scope<'_>,
@@ -71,6 +95,7 @@ pub(super) async fn syncing_instances(
 ) -> Result<Vec<ServarrApp>, kube::Error> {
     let mut apps = visible_apps(client, scope).await?;
     apps.retain(|app| syncs(app, scope.namespace, &kind));
+    retain_consented(client, &mut apps, scope.namespace).await?;
     Ok(apps)
 }
 
@@ -97,6 +122,18 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrAppList",
                 "metadata": {}, "items": items
+            })))
+            .mount(server)
+            .await;
+    }
+
+    async fn consent(server: &MockServer, from: Option<&str>) {
+        let annotations = from.map(|v| serde_json::json!({ "servarr.dev/allow-sync-from": v }));
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/media"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "Namespace",
+                "metadata": { "name": "media", "annotations": annotations }
             })))
             .mount(server)
             .await;
@@ -130,11 +167,27 @@ mod tests {
             ),
         ]);
         mount(&server, CLUSTER, items).await;
+        consent(&server, Some("infra")).await;
 
         assert_eq!(
             names(&server, true).await.expect("list"),
             ["scoped", "local"]
         );
+    }
+
+    #[tokio::test]
+    async fn an_instance_of_another_namespace_without_consent_is_dropped() {
+        let server = MockServer::start().await;
+        let scoped = serde_json::json!({ "enabled": true, "namespaceScope": "media" });
+        let own = serde_json::json!({ "enabled": true });
+        let items = serde_json::json!([
+            prowlarr("scoped", "infra", scoped),
+            prowlarr("local", "media", own),
+        ]);
+        mount(&server, CLUSTER, items).await;
+        consent(&server, None).await;
+
+        assert_eq!(names(&server, true).await.expect("list"), ["local"]);
     }
 
     #[tokio::test]

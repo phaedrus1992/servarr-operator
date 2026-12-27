@@ -1,6 +1,6 @@
 //! The Prowlarr and Seerr cleanup finalizers of the Servarr v3 apps.
 
-use super::sync_instances::{Scope, syncing_instances, syncs, visible_apps};
+use super::sync_instances::{Scope, retain_consented, syncing_instances, syncs, visible_apps};
 use super::*;
 use crate::apply_error::apply_error;
 
@@ -65,6 +65,14 @@ async fn patch_finalizers(pass: &Pass<'_>, finalizers: &[String]) -> Result<(), 
     Ok(())
 }
 
+/// The Prowlarr and Seerr instances that sync the namespace of the app, with its consent.
+async fn instances(pass: &Pass<'_>) -> Result<Vec<ServarrApp>, kube::Error> {
+    let mut apps = visible_apps(pass.client, scope(pass)).await?;
+    apps.retain(|a| syncs(a, &pass.ns, &AppType::Prowlarr) || syncs(a, &pass.ns, &AppType::Seerr));
+    retain_consented(pass.client, &mut apps, &pass.ns).await?;
+    Ok(apps)
+}
+
 /// One patch adds every missing finalizer, because a merge patch replaces the whole list.
 ///
 /// Returns the error of a failed list.
@@ -79,17 +87,17 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     .filter(|(finalizer, _)| !has_finalizer(pass.app, finalizer))
     .collect();
     if !missing.is_empty() {
-        match visible_apps(pass.client, scope(pass)).await {
+        match instances(pass).await {
             Ok(apps) => finalizers.extend(
                 missing
                     .into_iter()
-                    .filter(|(_, kind)| apps.iter().any(|a| syncs(a, &pass.ns, kind)))
+                    .filter(|(_, kind)| apps.iter().any(|a| a.spec.app == *kind))
                     .map(|(finalizer, _)| finalizer.to_string()),
             ),
             Err(e) => {
                 warn!(error = %kube_err_summary(&e), namespace = %pass.ns,
                     cluster_wide = scope(pass).cluster_wide,
-                    "failed to list ServarrApps for the finalizers; the pass runs again");
+                    "failed to find the instances for the finalizers; the pass runs again");
                 list_failure = Some(e);
             }
         }
