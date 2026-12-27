@@ -3,6 +3,8 @@
 use super::*;
 use crate::apply_error::apply_error;
 
+use super::observation;
+
 pub(super) struct StatusConditions {
     pub(super) health: Option<Condition>,
     pub(super) update: Option<Condition>,
@@ -83,20 +85,22 @@ pub(super) fn result_to_condition<E: Into<TenantSafeMessage>>(
     }
 }
 
-/// The conditions whose time is the time of the last check. A throttle reads it (#835).
-const CHECK_TIMED: [&str; 6] = [
-    condition_types::APP_HEALTHY,
-    condition_types::UPDATE_AVAILABLE,
-    condition_types::DOWNLOAD_DATA_HEALTHY,
-    condition_types::DOWNLOAD_LOOPS_OBSERVED,
-    condition_types::DOWNLOAD_LOOPS_HEALTHY,
-    condition_types::QUEUE_OBSERVED,
-];
+/// Whether a throttle reads the time of this condition as the time of its last check (#835).
+/// The health throttle holds a `True` result and a report of health errors only.
+fn is_check_timed(c: &Condition) -> bool {
+    match c.condition_type.as_str() {
+        condition_types::APP_HEALTHY => {
+            c.status == "True" || c.reason == observation::HEALTH_ERRORS
+        }
+        condition_types::DOWNLOAD_DATA_HEALTHY | condition_types::DOWNLOAD_LOOPS_OBSERVED => true,
+        _ => false,
+    }
+}
 
 fn keep_transition_times(conditions: &mut [Condition], prior: &[Condition]) {
     conditions
         .iter_mut()
-        .filter(|c| !CHECK_TIMED.contains(&c.condition_type.as_str()))
+        .filter(|c| !is_check_timed(c))
         .for_each(|c| c.keep_time(prior));
 }
 
@@ -307,20 +311,24 @@ mod transition_time_tests {
 
     #[test]
     fn only_a_changed_status_or_a_check_time_gets_the_new_time() {
-        let kinds = [condition_types::READY, condition_types::APP_HEALTHY];
-        let prior: Vec<_> = kinds.iter().map(|k| condition(k, "True", "old")).collect();
-        let mut next: Vec<_> = kinds.iter().map(|k| condition(k, "True", "new")).collect();
-        next.push(condition(condition_types::DEGRADED, "True", "new"));
-
-        keep_transition_times(&mut next, &prior);
-
-        let times: Vec<_> = next
-            .iter()
-            .map(|c| c.last_transition_time.as_str())
-            .collect();
-        assert_eq!(times, ["old", "new", "new"]);
+        let cases = [
+            (condition_types::READY, "True", "old"),
+            (condition_types::APP_HEALTHY, "True", "new"),
+            (condition_types::APP_HEALTHY, "Unknown", "old"),
+            (condition_types::UPDATE_AVAILABLE, "False", "old"),
+            (condition_types::DOWNLOAD_DATA_HEALTHY, "False", "new"),
+        ];
+        for (kind, status, expected) in cases {
+            let prior = [condition(kind, status, "old")];
+            let mut next = [condition(kind, status, "new")];
+            keep_transition_times(&mut next, &prior);
+            assert_eq!(next[0].last_transition_time, expected, "{kind} {status}");
+        }
         let mut flipped = [condition(condition_types::READY, "False", "new")];
-        keep_transition_times(&mut flipped, &prior);
+        keep_transition_times(
+            &mut flipped,
+            &[condition(condition_types::READY, "True", "old")],
+        );
         assert_eq!(flipped[0].last_transition_time, "new");
     }
 }

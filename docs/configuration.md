@@ -1293,6 +1293,7 @@ spec:
 ### Sync into another namespace
 
 `namespaceScope` of a sync block can name a namespace that is not the namespace of the app.
+`subgenSync` is the exception: it refuses every other namespace.
 That namespace must allow it with an annotation on its `Namespace` object.
 The value is the namespace of the syncing app, or a list of names with commas between them.
 
@@ -1310,7 +1311,9 @@ A sync within one namespace needs no annotation.
 
 A sync into another namespace also needs network traffic between the apps.
 The default `NetworkPolicy` of each app blocks it, where the network plugin enforces policy.
-Add an egress policy for the syncing app and an ingress policy for each target app (#1153):
+Add policies for each direction that the apps use (#1153).
+Prowlarr also needs the reverse direction, because Sonarr, Radarr and Lidarr call Prowlarr to search.
+This example opens one direction:
 
 ```yaml
 apiVersion: networking.k8s.io/v1

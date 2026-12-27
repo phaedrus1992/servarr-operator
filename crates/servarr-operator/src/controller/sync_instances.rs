@@ -5,6 +5,7 @@ use kube::{Client, ResourceExt};
 use servarr_crds::{AppType, ServarrApp};
 
 use super::sync_consent;
+use tracing::warn;
 
 /// The namespace of a deleted or new app, and how far the operator can look for instances.
 #[derive(Debug, Clone, Copy)]
@@ -48,7 +49,7 @@ fn sync_target(app: &ServarrApp) -> Option<String> {
 }
 
 /// Every app that the operator can see from `scope`.
-pub(super) async fn visible_apps(
+async fn visible_apps(
     client: &Client,
     scope: Scope<'_>,
 ) -> Result<Vec<ServarrApp>, kube::Error> {
@@ -61,12 +62,12 @@ pub(super) async fn visible_apps(
 }
 
 /// Whether `app` is an instance of `kind` that syncs `namespace`.
-pub(super) fn syncs(app: &ServarrApp, namespace: &str, kind: &AppType) -> bool {
+fn syncs(app: &ServarrApp, namespace: &str, kind: &AppType) -> bool {
     app.spec.app == *kind && sync_target(app).as_deref() == Some(namespace)
 }
 
 /// Drop each instance of another namespace, unless `target` allows it (#1148).
-pub(super) async fn retain_consented(
+async fn retain_consented(
     client: &Client,
     instances: &mut Vec<ServarrApp>,
     target: &str,
@@ -77,12 +78,18 @@ pub(super) async fn retain_consented(
     }
     let namespace = sync_consent::target_namespace(client, target).await?;
     instances.retain(|app| {
-        local(app)
+        let allowed = local(app)
             || app.namespace().is_some_and(|source| {
                 namespace
                     .as_ref()
                     .is_some_and(|n| sync_consent::allows(n, &source))
-            })
+            });
+        if !allowed {
+            warn!(instance = %app.name_any(), source = ?app.namespace(), %target,
+                "skipping an instance that namespace {target} does not allow: add the \
+                 annotation servarr.dev/allow-sync-from");
+        }
+        allowed
     });
     Ok(())
 }
@@ -95,6 +102,21 @@ pub(super) async fn syncing_instances(
 ) -> Result<Vec<ServarrApp>, kube::Error> {
     let mut apps = visible_apps(client, scope).await?;
     apps.retain(|app| syncs(app, scope.namespace, &kind));
+    retain_consented(client, &mut apps, scope.namespace).await?;
+    Ok(apps)
+}
+
+/// The Prowlarr and Seerr instances that sync the namespace of `scope`, with its consent. A
+/// cleanup finalizer is added for these only.
+pub(super) async fn finalizer_instances(
+    client: &Client,
+    scope: Scope<'_>,
+) -> Result<Vec<ServarrApp>, kube::Error> {
+    let mut apps = visible_apps(client, scope).await?;
+    apps.retain(|app| {
+        syncs(app, scope.namespace, &AppType::Prowlarr)
+            || syncs(app, scope.namespace, &AppType::Seerr)
+    });
     retain_consented(client, &mut apps, scope.namespace).await?;
     Ok(apps)
 }
@@ -188,6 +210,30 @@ mod tests {
         consent(&server, None).await;
 
         assert_eq!(names(&server, true).await.expect("list"), ["local"]);
+    }
+
+    #[tokio::test]
+    async fn an_instance_without_consent_gets_no_cleanup_finalizer() {
+        for (from, expected) in [(None, 0), (Some("infra"), 1)] {
+            let server = MockServer::start().await;
+            let scoped = serde_json::json!({ "enabled": true, "namespaceScope": "media" });
+            mount(
+                &server,
+                CLUSTER,
+                serde_json::json!([prowlarr("scoped", "infra", scoped)]),
+            )
+            .await;
+            consent(&server, from).await;
+            let client = crate::testutils::build_mock_client(&server.uri()).await;
+            let scope = Scope {
+                namespace: "media",
+                cluster_wide: true,
+            };
+
+            let found = finalizer_instances(&client, scope).await.expect("list");
+
+            assert_eq!(found.len(), expected, "{from:?}");
+        }
     }
 
     #[tokio::test]

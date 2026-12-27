@@ -3,6 +3,11 @@
 use std::process::Command;
 
 fn run(existing: Option<&str>) -> String {
+    run_twice(existing).0
+}
+
+/// The config after the first and after the second run.
+fn run_twice(existing: Option<&str>) -> (String, String) {
     let dir = tempfile::tempdir().expect("temporary directory");
     let config = dir.path().join("config.yaml");
     if let Some(text) = existing {
@@ -12,13 +17,16 @@ fn run(existing: Option<&str>) -> String {
         "CONFIG=/config/config/config.yaml",
         &format!("CONFIG='{}'", config.display()),
     );
-    let status = Command::new("sh")
-        .args(["-c", &script])
-        .env("BAZARR_API_KEY", "operator-key")
-        .status()
-        .expect("run the script");
-    assert!(status.success(), "{status}");
-    std::fs::read_to_string(config).expect("read the config")
+    let start = || {
+        let status = Command::new("sh")
+            .args(["-c", &script])
+            .env("BAZARR_API_KEY", "operator-key")
+            .status()
+            .expect("run the script");
+        assert!(status.success(), "{status}");
+        std::fs::read_to_string(&config).expect("read the config")
+    };
+    (start(), start())
 }
 
 #[test]
@@ -62,4 +70,31 @@ fn a_new_init_script_rolls_the_bazarr_pod() {
     app.metadata.namespace = Some("media".into());
     app.metadata.uid = Some("uid-bazarr".into());
     assert!(servarr_resources::deployment::config_checksum(&app).is_some());
+}
+
+#[test]
+fn a_second_run_changes_nothing() {
+    for existing in [
+        None,
+        Some(""),
+        Some("auth: {}\ngeneral:\n  port: 1\n"),
+        Some("auth:\n# note\n    apikey: random\n"),
+        Some("general:\n  port: 1\n"),
+    ] {
+        let (first, second) = run_twice(existing);
+        assert_eq!(first, second, "{existing:?}");
+        assert_eq!(first.matches("apikey: operator-key").count(), 1, "{first}");
+        assert!(!first.contains("random"), "{first}");
+    }
+}
+
+#[test]
+fn an_empty_key_fails_the_start() {
+    let script = include_str!("../src/configmap/bazarr-init.sh");
+    let status = Command::new("sh")
+        .args(["-c", script])
+        .env("BAZARR_API_KEY", "")
+        .status()
+        .expect("run the script");
+    assert!(!status.success());
 }

@@ -158,7 +158,7 @@ pub(in crate::controller) fn owned_config_map_watch() -> watcher::Config {
 
 /// The manager of the copy in the status. A shared manager would remove the copy at each
 /// apply of the other status fields.
-const COPY_MANAGER: &str = "servarr-operator-rule-record";
+const COPY_MANAGER: &str = "servarr-operator/rule-record";
 
 /// The copy of the record that the status of the app holds.
 fn status_copy(app: &ServarrApp) -> Option<&str> {
@@ -257,7 +257,7 @@ async fn write_copy(
             let what = crate::controller::kube_err_public_summary(&e);
             failure(
                 "ApplyFailed",
-                format!("save the copy of the rule record: {what}"),
+                format!("save the copy of the rule record (upgrade servarr-crds with the operator): {what}"),
             )
         })
 }

@@ -237,6 +237,25 @@ pub(super) async fn patch_status(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_condition_with_the_same_status_keeps_its_time() {
+        let condition =
+            |time: &str| Condition::ok("Ready", "Ready", TenantSafeMessage::new("ready"), time);
+        let mut stack = MediaStack::new("media", Default::default());
+        stack.status = Some(MediaStackStatus {
+            conditions: vec![condition("old")],
+            ..Default::default()
+        });
+        let mut status = MediaStackStatus {
+            conditions: vec![condition("new")],
+            ..Default::default()
+        };
+
+        keep_transition_times(&mut status, &stack);
+
+        assert_eq!(status.conditions[0].last_transition_time, "old");
+    }
+
     proptest::proptest! {
         #[test]
         fn a_stack_is_ready_only_when_each_app_is(
