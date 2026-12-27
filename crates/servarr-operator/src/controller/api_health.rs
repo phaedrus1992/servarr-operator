@@ -287,7 +287,7 @@ impl Target<'_> {
 /// apiKeySecret is configured (caller reports no health condition, preserving the pre-#509
 /// behavior for these app types), or `Err(cond)` when the Secret read failed (caller reports
 /// an Unknown APP_HEALTHY condition).
-pub(super) async fn health_api_key(
+async fn health_api_key(
     client: &Client,
     ns: &str,
     app: &ServarrApp,
@@ -343,7 +343,7 @@ pub(super) async fn health_api_key(
     }
 }
 
-pub(super) async fn check_update_available(
+async fn check_update_available(
     client: &servarr_api::ServarrClient,
     now: &str,
 ) -> Option<Condition> {

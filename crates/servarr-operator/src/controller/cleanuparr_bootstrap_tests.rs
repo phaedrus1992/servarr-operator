@@ -981,3 +981,19 @@ async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 1);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }
+
+#[tokio::test]
+async fn a_failed_key_read_is_reported_and_holds_no_login() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    let tokens = json!({"requiresTwoFactor": false, "tokens": {"accessToken": "tok", "refreshToken": "r", "expiresIn": 900}});
+    mount(&server, "POST", "/api/auth/login", 200, tokens).await;
+    mount(&server, "GET", "/api/account/api-key", 500, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapKeyUnavailable");
+}

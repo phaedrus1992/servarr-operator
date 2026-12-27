@@ -419,7 +419,7 @@ impl Account<'_> {
 /// `apiKeySecret` is unset — the caller applies its own unset policy (an empty key for the *arr
 /// family, a `NoApiKey` failure for SABnzbd/Seerr) — or `Err(cond)` with the shared
 /// `ApiKeyReadError` Condition when the Secret read failed.
-pub(super) async fn sync_api_key(
+async fn sync_api_key(
     client: &Client,
     ns: &str,
     app: &ServarrApp,

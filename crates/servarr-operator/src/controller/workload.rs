@@ -130,7 +130,7 @@ async fn correct_drift(
 /// Return true if `v` is a Kubernetes zero/default value that the API server
 /// omits when serialising resources (false, 0, "", null).  A field absent from
 /// `actual` but present as a zero value in `desired` is not real drift.
-pub(super) fn is_zero_value(v: &serde_json::Value) -> bool {
+fn is_zero_value(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::Bool(false) | serde_json::Value::Null => true,
         serde_json::Value::Number(n) => n.as_i64() == Some(0) || n.as_f64() == Some(0.0),

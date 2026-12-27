@@ -179,6 +179,67 @@ mod tests {
         assert!(!timed_out(Some("not a time"), now));
     }
 
+    async fn roll(server: &wiremock::MockServer, stack: &MediaStack) -> Result<Rollout, Error> {
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let api = Api::<ServarrApp>::namespaced(client, "media");
+        let app = |name: &str| (name.to_owned(), ServarrAppSpec::default(), AppType::Sonarr);
+        let tiers = Tiers::from([(0, vec![app("first")]), (1, vec![app("second")])]);
+        roll_out(stack, &api, &PatchParams::apply("test").force(), &tiers).await
+    }
+
+    fn stack() -> MediaStack {
+        let mut stack = MediaStack::new("s", Default::default());
+        stack.metadata.namespace = Some("media".into());
+        stack.metadata.uid = Some("uid-s".into());
+        stack
+    }
+
+    async fn answer_all(server: &wiremock::MockServer, verb: &str, status: u16) {
+        use wiremock::{Mock, ResponseTemplate, matchers::method};
+        let body = serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "x" }, "spec": { "app": "Sonarr" }
+        });
+        Mock::given(method(verb))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_child_apply_names_the_child() {
+        let server = wiremock::MockServer::start().await;
+        answer_all(&server, "PATCH", 500).await;
+
+        let error = roll(&server, &stack()).await.expect_err("the apply fails");
+
+        let message = error.to_string();
+        assert!(
+            message.starts_with("cannot apply ServarrApp first: "),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_later_tier_waits_and_then_passes_the_unready_apps() {
+        let server = wiremock::MockServer::start().await;
+        answer_all(&server, "PATCH", 200).await;
+        answer_all(&server, "GET", 200).await;
+        let mut stack = stack();
+
+        let waiting = roll(&server, &stack).await.expect("first pass");
+        assert_eq!(waiting.current_tier, Some(0));
+        assert_eq!(waiting.app_statuses.len(), 2);
+
+        stack.status = Some(servarr_crds::MediaStackStatus {
+            tier_blocked_since: Some("2026-01-01T00:00:00Z".into()),
+            ..Default::default()
+        });
+        let passed = roll(&server, &stack).await.expect("second pass");
+        assert_eq!(passed.current_tier, Some(1));
+        assert!(passed.app_statuses[0].bypassed);
+    }
+
     proptest::proptest! {
         #[test]
         fn a_tier_times_out_from_the_limit_on(waited in 0..=2 * TIER_TIMEOUT_SECS) {
