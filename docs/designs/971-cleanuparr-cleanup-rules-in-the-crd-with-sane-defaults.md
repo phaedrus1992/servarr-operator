@@ -64,6 +64,11 @@ Before a create, the record holds the name of the rule, so a run that stops afte
 The next read of the list changes the name to the id.
 For a dead-torrent or unlinked entry, the record holds the download client id.
 
+The app status holds a second copy, in `cleanuparrRuleRecord` (#1104).
+When the ConfigMap is gone, the operator makes it again from that copy.
+The copy has its own field manager, because a server-side apply of the other status fields would remove it.
+The ConfigMap stays the first source, so a repair of the ConfigMap has effect.
+
 Cleanuparr keeps a stall or slow rule name unique, and compares it without case.
 It allows two seeding rules with one name on a client.
 A rule in the spec whose name belongs to a rule that the operator did not make is a conflict.

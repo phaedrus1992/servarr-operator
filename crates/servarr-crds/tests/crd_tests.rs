@@ -591,6 +591,7 @@ fn test_status_serde() {
         }],
         backup_status: None,
         health_warning_count: None,
+        cleanuparr_rule_record: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();

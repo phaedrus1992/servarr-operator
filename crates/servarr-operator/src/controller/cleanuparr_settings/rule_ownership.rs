@@ -146,7 +146,16 @@ pub(in crate::controller) fn owned_config_map_watch() -> watcher::Config {
     watcher::Config::default().labels(&format!("!{RECORD_LABEL}"))
 }
 
-/// Read the record. No ConfigMap means that the operator made no rule yet.
+/// The manager of the copy in the status. A shared manager would remove the copy at each
+/// apply of the other status fields.
+const COPY_MANAGER: &str = "servarr-operator-rule-record";
+
+/// The copy of the record that the status of the app holds.
+fn status_copy(app: &ServarrApp) -> Option<&str> {
+    app.status.as_ref()?.cleanuparr_rule_record.as_deref()
+}
+
+/// Read the record. No ConfigMap and no copy means that the operator made no rule yet.
 pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwnership, Failure> {
     let ns = common::app_namespace(app);
     let name = common::child_name(app, RULE_MAP);
@@ -157,7 +166,13 @@ pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwners
         .await
         .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))?;
     let Some(map) = maps.items.into_iter().find(|m| m.name_any() == name) else {
-        return Ok(RuleOwnership::default());
+        let Some(copy) = status_copy(app) else {
+            return Ok(RuleOwnership::default());
+        };
+        let record = serde_json::from_str(copy)
+            .map_err(|e| fail(format!("the copy in the app status: {e}")))?;
+        write(client, app, &record).await?;
+        return Ok(record);
     };
     let uid = app.uid();
     if !map
@@ -174,12 +189,42 @@ pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwners
     let data = map.data.unwrap_or_default();
     let repair = format!(
         "Repair the key `{RULE_KEY}`, or delete the ConfigMap. After a delete, the operator \
-         reports its earlier rules as yours"
+         makes it again from the copy in the app status"
     );
     let Some(text) = data.get(RULE_KEY) else {
         return Err(fail(format!("ConfigMap {name} has no record. {repair}")));
     };
-    serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}. {repair}")))
+    let record =
+        serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}. {repair}")))?;
+    // A record of a release with no copy gets one here.
+    if status_copy(app) != Some(text.as_str()) {
+        write_copy(client, app, text).await?;
+    }
+    Ok(record)
+}
+
+/// Save the copy of the record in the status of the app.
+async fn write_copy(client: &Client, app: &ServarrApp, text: &str) -> Result<(), Failure> {
+    let patch = serde_json::json!({
+        "apiVersion": "servarr.dev/v1alpha1",
+        "kind": "ServarrApp",
+        "status": { "cleanuparrRuleRecord": text },
+    });
+    Api::<ServarrApp>::namespaced(client.clone(), &common::app_namespace(app))
+        .patch_status(
+            &app.name_any(),
+            &PatchParams::apply(COPY_MANAGER).force(),
+            &Patch::Apply(&patch),
+        )
+        .await
+        .map(drop)
+        .map_err(|e| {
+            let what = crate::controller::kube_err_public_summary(&e);
+            failure(
+                "ApplyFailed",
+                format!("save the copy of the rule record: {what}"),
+            )
+        })
 }
 
 /// Save the record.
@@ -192,6 +237,7 @@ pub(super) async fn write(
     let name = common::child_name(app, RULE_MAP);
     let fail = |what: String| failure("ApplyFailed", format!("save the rule record: {what}"));
     let text = serde_json::to_string(ownership).map_err(|e| fail(e.to_string()))?;
+    let copy = text.clone();
     let mut labels = common::labels(app);
     labels.insert(RECORD_LABEL.to_owned(), "true".to_owned());
     let map = ConfigMap {
@@ -212,8 +258,8 @@ pub(super) async fn write(
             &Patch::Apply(&map),
         )
         .await
-        .map(drop)
-        .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))
+        .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))?;
+    write_copy(client, app, &copy).await
 }
 
 #[cfg(test)]

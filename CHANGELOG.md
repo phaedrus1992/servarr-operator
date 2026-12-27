@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Keep a second copy of the Cleanuparr rule record in `status.cleanuparrRuleRecord`. When the `<app>-rule-ids` ConfigMap is deleted, the operator makes it again, and still knows which rules it made. Upgrade `servarr-crds` before the operator (#1104).
 - Sign both published Helm charts with cosign keyless signing. See `docs/image-verification.md` to verify a chart (#1114).
 - Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).

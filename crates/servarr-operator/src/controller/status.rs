@@ -148,6 +148,8 @@ pub(super) async fn update_status(
         conditions: Vec::new(),
         backup_status,
         health_warning_count: health_warnings,
+        // Its own field manager writes it, so this apply must not claim it.
+        cleanuparr_rule_record: None,
     };
 
     // DeploymentReady

@@ -213,6 +213,7 @@ fn servarr_app_status_serde_roundtrip_with_conditions_and_backup() {
             pending_command_id: Some(42),
         }),
         health_warning_count: Some(2),
+        cleanuparr_rule_record: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();
@@ -251,6 +252,7 @@ fn servarr_app_status_serde_roundtrip_camel_case_keys() {
         )],
         backup_status: None,
         health_warning_count: None,
+        cleanuparr_rule_record: None,
     };
 
     let json = serde_json::to_string(&status).unwrap();
@@ -410,6 +412,7 @@ fn new_sync_condition_types_survive_serde_roundtrip() {
         ],
         backup_status: None,
         health_warning_count: None,
+        cleanuparr_rule_record: None,
     };
 
     let json = serde_json::to_string(&status).expect("serialization failed");

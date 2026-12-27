@@ -944,7 +944,7 @@ The operator records the id of each rule that it makes, in the ConfigMap `<app>-
 When a rule that it made leaves the spec, the operator turns the rule off and does not delete it.
 If a `transmissionRef` does not name one saved client, the operator keeps each seeding rule with a name from that ref. It also keeps the dead-torrent or unlinked settings until each ref of that list resolves.
 When two saved clients have the name of one cleaner ref, no cleaner ref counts as resolved.
-A delete of the ConfigMap `<app>-rule-ids` removes the record. The operator then treats its earlier rules as yours.
+A second copy of the record is in `status.cleanuparrRuleRecord`. If you delete the ConfigMap, the operator makes it again from that copy.
 A turned-off seeding rule has the category `servarr-operator-disabled` and `deleteSourceFiles: false`, because Cleanuparr has no `enabled` field for it.
 A rule in the spec with the name of a rule that you made is not changed. The condition reason is then `ConfigurationRequired`.
 The name match ignores case. A rule name has no space at its start or end.

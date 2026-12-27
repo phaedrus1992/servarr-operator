@@ -1713,6 +1713,12 @@ spec:
                     nullable: true
                     type: integer
                 type: object
+              cleanuparrRuleRecord:
+                description: |-
+                  A second copy of the record of the Cleanuparr rules that the operator made. The
+                  operator makes the `<app>-rule-ids` ConfigMap again from it.
+                nullable: true
+                type: string
               conditions:
                 default: []
                 items:

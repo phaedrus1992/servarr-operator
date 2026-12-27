@@ -2068,6 +2068,7 @@ mod tests {
             }],
             backup_status: None,
             health_warning_count: None,
+            cleanuparr_rule_record: None,
         }
     }
 
