@@ -16,6 +16,7 @@ use super::discovery::with_skipped_suffix;
 use super::houndarr_bootstrap;
 use super::prowlarr_sync::sync_prowlarr_apps;
 use super::seerr_sync::sync_seerr_servers;
+use super::sync_consent;
 use super::{
     ConditionSpec, chrono_now, result_to_condition, sync_bazarr_apps, sync_maintainerr_servers,
     sync_subgen_jellyfin,
@@ -38,6 +39,11 @@ pub(super) async fn maybe_sync_prowlarr(
         return None;
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) =
+        sync_consent::refused(client, ns, target_ns, condition_types::PROWLARR_SYNC_READY).await
+    {
+        return Some(refused);
+    }
     let now = chrono_now();
     let result =
         sync_prowlarr_apps(client, app, target_ns, recorder, obj_ref, base_url_override).await;
@@ -72,6 +78,11 @@ pub(super) async fn maybe_sync_seerr(
         return None;
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) =
+        sync_consent::refused(client, ns, target_ns, condition_types::SEERR_SYNC_READY).await
+    {
+        return Some(refused);
+    }
     let now = chrono_now();
     let result =
         sync_seerr_servers(client, app, target_ns, recorder, obj_ref, base_url_override).await;
@@ -104,6 +115,11 @@ pub(super) async fn maybe_sync_bazarr(
         return None;
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) =
+        sync_consent::refused(client, ns, target_ns, condition_types::BAZARR_SYNC_READY).await
+    {
+        return Some(refused);
+    }
     let now = chrono_now();
     let result = sync_bazarr_apps(client, app, target_ns, base_url_override).await;
     let ok_message = with_skipped(
@@ -174,6 +190,16 @@ pub(super) async fn maybe_sync_maintainerr(
         return None;
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) = sync_consent::refused(
+        client,
+        ns,
+        target_ns,
+        condition_types::MAINTAINERR_SYNC_READY,
+    )
+    .await
+    {
+        return Some(refused);
+    }
     let now = chrono_now();
     let result = sync_maintainerr_servers(client, app, target_ns, base_url_override).await;
     let ok_message = maintainerr_synced(result.as_deref().unwrap_or_default());
@@ -225,6 +251,16 @@ pub(super) async fn maybe_sync_cleanuparr(
         return None;
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) = sync_consent::refused(
+        client,
+        ns,
+        target_ns,
+        condition_types::CLEANUPARR_SYNC_READY,
+    )
+    .await
+    {
+        return Some(refused);
+    }
     let now = chrono_now();
     let result = sync_cleanuparr_apps(client, app, target_ns, base_url_override).await;
     Some(result_to_condition(
@@ -267,6 +303,11 @@ pub(super) async fn maybe_sync_houndarr(
         return Vec::new();
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
+    if let Some(refused) =
+        sync_consent::refused(client, ns, target_ns, condition_types::HOUNDARR_SYNC_READY).await
+    {
+        return vec![refused];
+    }
     let now = chrono_now();
     let sync_result = sync_houndarr_apps(client, app, target_ns, &reach).await;
     let sync_condition = result_to_condition(
@@ -924,5 +965,55 @@ mod tests {
         assert!(!conditions.is_empty(), "the sync ran");
         let condition = conditions[0].clone();
         assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);
+    }
+
+    #[tokio::test]
+    async fn each_sync_refuses_a_namespace_that_did_not_consent() {
+        let client = build_mock_client("http://localhost:1").await;
+        let recorder = Recorder::new(client.clone(), "test".into());
+        let obj_ref = dummy_obj_ref();
+        let holds = LoginHolds::default();
+        let spec = |value: serde_json::Value| {
+            ServarrApp::new("test-app", serde_json::from_value(value).expect("spec"))
+        };
+        let app = |kind: &str, field: &str| {
+            let sync = serde_json::json!({ "enabled": true, "namespaceScope": "other" });
+            spec(serde_json::json!({ "app": kind, field: sync }))
+        };
+        let reason = |condition: Option<Condition>| condition.map(|c| c.reason);
+        let prowlarr = app("Prowlarr", "prowlarrSync");
+        let seerr = app("Seerr", "seerrSync");
+        let bazarr = app("Bazarr", "bazarrSync");
+        let maintainerr = app("Maintainerr", "maintainerrSync");
+        let cleanuparr = app("Cleanuparr", "cleanuparrSync");
+        let houndarr = app("Houndarr", "houndarrSync");
+
+        let reasons = [
+            reason(
+                maybe_sync_prowlarr(&client, &prowlarr, "test", &recorder, &obj_ref, None).await,
+            ),
+            reason(maybe_sync_seerr(&client, &seerr, "test", &recorder, &obj_ref, None).await),
+            reason(maybe_sync_bazarr(&client, &bazarr, "test", None).await),
+            reason(maybe_sync_maintainerr(&client, &maintainerr, "test", None).await),
+            reason(
+                maybe_sync_cleanuparr(&client, &cleanuparr, "test", &no_bootstrap(), None).await,
+            ),
+            reason(
+                maybe_sync_houndarr(
+                    &client,
+                    &houndarr,
+                    "test",
+                    &no_houndarr_bootstrap(),
+                    unheld(&holds),
+                )
+                .await
+                .into_iter()
+                .next(),
+            ),
+        ];
+
+        for reason in reasons {
+            assert_eq!(reason.as_deref(), Some("NamespaceCheckFailed"));
+        }
     }
 }

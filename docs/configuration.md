@@ -1262,6 +1262,24 @@ spec:
 
 ---
 
+### Sync into another namespace
+
+`namespaceScope` of a sync block can name a namespace that is not the namespace of the app.
+That namespace must allow it with an annotation on its `Namespace` object.
+The value is the namespace of the syncing app, or a list of names with commas between them.
+
+```bash
+kubectl annotate namespace media servarr.dev/allow-sync-from=infra
+```
+
+Without the annotation, the sync condition is `False` with reason `NamespaceNotAllowed`.
+The operator needs `get` on `namespaces`, so upgrade the chart with the operator.
+An operator that watches one namespace has no such permission, and reports `NamespaceCheckFailed`.
+If you remove the annotation, the sync stops and the entries that it made stay.
+A sync within one namespace needs no annotation.
+
+---
+
 ### `prowlarrSync`
 
 **Type:** `ProwlarrSyncSpec` -- **Optional**

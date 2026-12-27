@@ -478,6 +478,12 @@ spec:
     namespaceScope: media-apps
 ```
 
+The target namespace must also allow the sync with an annotation:
+
+```bash
+kubectl annotate namespace media-apps servarr.dev/allow-sync-from=<namespace of Prowlarr>
+```
+
 The operator must have RBAC permissions to list ServarrApps and read Secrets in the target namespace.
 
 **Apps missing apiKeySecret:** Prowlarr sync only registers apps that have `apiKeySecret` configured. Apps without it are silently skipped because the operator cannot provide the API key to Prowlarr. Set `apiKeySecret` on each Sonarr/Radarr/Lidarr CR:

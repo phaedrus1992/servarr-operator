@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** require consent for a sync into another namespace. When `namespaceScope` names another namespace, annotate that namespace with `servarr.dev/allow-sync-from: <namespace of the app>`, or the sync stops with `NamespaceNotAllowed`. The operator now needs `get` on `namespaces`, so upgrade the chart with the operator (#1148).
 - Stop making a random API key Secret for a Cleanuparr app that sets `adminCredentials`. Cleanuparr rejects such a key, so the operator now stores the key that Cleanuparr gives. An app with no `adminCredentials` keeps the old behavior (#785).
 - Read the Houndarr admin credentials from the generic `adminCredentials.secretName`. The `houndarrSync.adminCredentialsSecret` field stays as a legacy fallback. The webhook rejects a spec that sets both to different Secrets (#786).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
