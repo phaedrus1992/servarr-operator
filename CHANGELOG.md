@@ -124,6 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Set the Bazarr API key where Bazarr reads it, `auth.apikey`. Each call of the operator got HTTP 401, so Bazarr sync and the Bazarr admin credentials did not work. An existing `config.yaml` gets the key at the next pod start (#1152).
 - Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).
 - Keep the `lastTransitionTime` of a condition while its status does not change. A new time on each pass restarted the reconcile at once, about once each second for an app that could not be reached (#1151).
 - Accept a partial `resources` block. Each empty value takes the value of the next layer: `split4kOverrides`, app, `MediaStack` defaults, built-in default. Before, the API server refused the Deployment (#1087).
