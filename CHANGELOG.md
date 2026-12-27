@@ -201,7 +201,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).
-- Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
+- Turn off the Transmission RPC IP whitelist only when the app has credentials. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN. An app with no credentials keeps the whitelist, which the operator sets through the `WHITELIST` environment variable of the image (#891).
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).

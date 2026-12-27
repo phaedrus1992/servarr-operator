@@ -13,8 +13,8 @@ const START_SCRIPT: &str = include_str!("transmission-start.sh");
 
 /// Default Transmission settings written by the init container.
 ///
-/// The image's init script sets `rpc-whitelist-enabled` after this file applies. It turns
-/// the whitelist off unless the `WHITELIST` environment variable is set (#891).
+/// The image's init script sets `rpc-whitelist-enabled` after this file applies, from the
+/// `WHITELIST` environment variable. The credentials overlay turns the whitelist off.
 fn default_transmission_settings() -> serde_json::Value {
     serde_json::json!({
         "download-dir": "/downloads/complete",
@@ -32,8 +32,8 @@ fn default_transmission_settings() -> serde_json::Value {
         "seed-queue-enabled": true,
         "seed-queue-size": 10,
         "rpc-host-whitelist-enabled": false,
-        "rpc-whitelist-enabled": false,
-        "rpc-whitelist": "127.0.0.1,::1,10.*,172.*,192.168.*",
+        "rpc-whitelist-enabled": true,
+        "rpc-whitelist": crate::transmission_pod::RPC_WHITELIST,
         "cache-size-mb": 4,
         "umask": "002",
         "rename-partial-files": true,

@@ -602,9 +602,11 @@ After that, the operator applies your `settings` one more time, so your values h
 A `rpc-whitelist` of yours must also hold the addresses of the operator and of the apps that call Transmission.
 The operator adds the loopback addresses `127.0.0.1` and `::1` for the health probe.
 With `rpc-host-whitelist-enabled`, the list must hold the Service name.
-If you set no whitelist keys, the image turns the IP whitelist off unless the `WHITELIST` environment variable is set.
-An app with no `adminCredentials` accepts RPC calls from any client that can reach it.
-Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
+The image turns the IP whitelist on only when the `WHITELIST` environment variable is set.
+When the app has no `adminCredentials`, the operator sets `WHITELIST` to `127.0.0.1,::1,10.*,172.*,192.168.*`.
+Transmission then refuses a client from another address range, such as `100.64.0.0/10` or an IPv6 pod network.
+Set `WHITELIST` in `env` to use another list.
+When the app has `adminCredentials`, the whitelist is off and the credentials control access.
 
 When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
 The `RpcAuthEnforced` condition is `False` when Transmission accepts that request.
