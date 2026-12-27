@@ -14,6 +14,7 @@ use serde_json::Value;
 use servarr_api::RuleKind;
 use servarr_crds::ServarrApp;
 use servarr_resources::common;
+use tracing::{info, warn};
 
 use super::{Failure, failure};
 use crate::controller::FIELD_MANAGER;
@@ -40,6 +41,15 @@ struct Owned {
 }
 
 impl RuleOwnership {
+    /// The record with no pending name. The status copy holds this form, so a create that
+    /// fails does not change the status and start the next reconcile.
+    fn settled(&self) -> Self {
+        let mut settled = self.clone();
+        settled.0.values_mut().for_each(|o| o.pending.clear());
+        settled.prune();
+        settled
+    }
+
     pub(super) fn owns(&self, list: &str, id: &str) -> bool {
         self.0.get(list).is_some_and(|o| o.ids.contains(id))
     }
@@ -169,8 +179,14 @@ pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwners
         let Some(copy) = status_copy(app) else {
             return Ok(RuleOwnership::default());
         };
-        let record = serde_json::from_str(copy)
-            .map_err(|e| fail(format!("the copy in the app status: {e}")))?;
+        let record = serde_json::from_str(copy).map_err(|e| {
+            fail(format!(
+                "the copy in the app status: {e}. Clear status.cleanuparrRuleRecord with a \
+                 patch of the status. The operator then reports its earlier rules as yours"
+            ))
+        })?;
+        info!(app = %app.name_any(), configmap = %name,
+            "making the rule record again from the app status");
         write(client, app, &record).await?;
         return Ok(record);
     };
@@ -187,24 +203,43 @@ pub(super) async fn read(client: &Client, app: &ServarrApp) -> Result<RuleOwners
         ));
     }
     let data = map.data.unwrap_or_default();
+    let after_delete = if status_copy(app).is_some() {
+        "makes it again from the copy in the app status"
+    } else {
+        "reports its earlier rules as yours"
+    };
     let repair = format!(
         "Repair the key `{RULE_KEY}`, or delete the ConfigMap. After a delete, the operator \
-         makes it again from the copy in the app status"
+         {after_delete}"
     );
     let Some(text) = data.get(RULE_KEY) else {
         return Err(fail(format!("ConfigMap {name} has no record. {repair}")));
     };
-    let record =
+    let record: RuleOwnership =
         serde_json::from_str(text).map_err(|e| fail(format!("ConfigMap {name}: {e}. {repair}")))?;
-    // A record of a release with no copy gets one here.
-    if status_copy(app) != Some(text.as_str()) {
-        write_copy(client, app, text).await?;
+    // A record of a release with no copy gets one here. The ConfigMap is the record, so a
+    // failed copy does not stop the rules.
+    if let Err(failure) = write_copy(client, app, &record).await {
+        warn!(app = %app.name_any(), ?failure, "cannot copy the rule record to the status");
     }
     Ok(record)
 }
 
-/// Save the copy of the record in the status of the app.
-async fn write_copy(client: &Client, app: &ServarrApp, text: &str) -> Result<(), Failure> {
+/// Save the copy of the record in the status of the app, when it differs from the copy there.
+async fn write_copy(
+    client: &Client,
+    app: &ServarrApp,
+    ownership: &RuleOwnership,
+) -> Result<(), Failure> {
+    let text = serde_json::to_string(&ownership.settled()).map_err(|e| {
+        failure(
+            "ApplyFailed",
+            format!("save the copy of the rule record: {e}"),
+        )
+    })?;
+    if status_copy(app) == Some(text.as_str()) {
+        return Ok(());
+    }
     let patch = serde_json::json!({
         "apiVersion": "servarr.dev/v1alpha1",
         "kind": "ServarrApp",
@@ -237,7 +272,6 @@ pub(super) async fn write(
     let name = common::child_name(app, RULE_MAP);
     let fail = |what: String| failure("ApplyFailed", format!("save the rule record: {what}"));
     let text = serde_json::to_string(ownership).map_err(|e| fail(e.to_string()))?;
-    let copy = text.clone();
     let mut labels = common::labels(app);
     labels.insert(RECORD_LABEL.to_owned(), "true".to_owned());
     let map = ConfigMap {
@@ -259,7 +293,7 @@ pub(super) async fn write(
         )
         .await
         .map_err(|e| fail(crate::controller::kube_err_public_summary(&e).to_string()))?;
-    write_copy(client, app, &copy).await
+    write_copy(client, app, ownership).await
 }
 
 #[cfg(test)]

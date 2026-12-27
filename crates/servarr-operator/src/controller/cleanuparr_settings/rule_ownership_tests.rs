@@ -102,3 +102,13 @@ proptest::proptest! {
         proptest::prop_assert_eq!(super::fold(&format!("{pad}{}{pad}", name.to_uppercase())), folded);
     }
 }
+
+#[test]
+fn a_pending_name_does_not_change_the_form_that_the_status_holds() {
+    let mut record = RuleOwnership::default();
+    record.claim_id("stall", "a");
+    let before = record.settled();
+    record.claim_name("stall", "new rule");
+    record.claim_name("slow", "other");
+    assert_eq!(record.settled(), before);
+}

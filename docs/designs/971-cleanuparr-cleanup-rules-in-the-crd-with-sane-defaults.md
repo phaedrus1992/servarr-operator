@@ -88,7 +88,7 @@ When two saved clients have the name of one cleaner ref, no cleaner ref counts a
 After a dead-torrent or unlinked entry is off, the record drops the client, so later settings of the user stay.
 
 The record ConfigMap has the label `servarr.dev/rule-record`, which the ConfigMap watch excludes.
-A delete of the ConfigMap is not detected: the operator then reports its earlier rules as yours.
+A delete of the ConfigMap is repaired from the status copy. With no copy, the operator reports its earlier rules as yours.
 
 The `PUT` replaces the whole rule, so the operator sends the rule as Cleanuparr returned it, with its own fields changed. A field that the spec does not name keeps its value.
 A seeding rule belongs to a Transmission download client.
