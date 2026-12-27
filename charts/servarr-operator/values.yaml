@@ -140,7 +140,7 @@ defaultImages:
     tag: "1.43.5"
   file-server:
     repository: ghcr.io/phaedrus1992/servarr-file-server
-    tag: "1.10.0-r1"
+    tag: "1.10.0-r2"
   ssh-bastion:
     repository: quay.io/panubo/sshd
     tag: "1.10.0"

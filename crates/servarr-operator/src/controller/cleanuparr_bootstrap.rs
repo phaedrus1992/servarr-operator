@@ -371,7 +371,7 @@ async fn resolve_unknown_account(
 
 /// Record the step before the account is made, so a crash leaves a trace in the status.
 async fn persist_in_progress(client: &Client, app: &ServarrApp) -> Result<(), Stop> {
-    let mut status = app.status.clone().unwrap_or_default();
+    let mut status = app.status.clone().unwrap_or_default().without_rule_record();
     status.set_condition(Condition::fail(
         condition_types::BOOTSTRAP_READY,
         "BootstrapInProgress",

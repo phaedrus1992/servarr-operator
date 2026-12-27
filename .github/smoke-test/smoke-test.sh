@@ -61,6 +61,14 @@ else
   exit 1
 fi
 
+# The account and the settings of Cleanuparr need the live image, which no mock stands in for (#974).
+if ! kubectl wait --for=jsonpath='{.status.conditions[?(@.conditionType=="CleanuparrConfigReady")].status}'=True \
+  --timeout=5m servarrapp/cleanuparr; then
+  echo "ERROR: the Cleanuparr bootstrap or settings did not finish"
+  kubectl get servarrapp cleanuparr -o jsonpath='{.status.conditions}'
+  exit 1
+fi
+
 echo ""
 echo "Phase 2: HTTP health checks via port-forward"
 

@@ -102,3 +102,33 @@ proptest::proptest! {
         proptest::prop_assert_eq!(super::fold(&format!("{pad}{}{pad}", name.to_uppercase())), folded);
     }
 }
+
+#[test]
+fn a_pending_name_does_not_change_the_form_that_the_status_holds() {
+    let mut record = RuleOwnership::default();
+    record.claim_id("stall", "a");
+    let before = record.settled();
+    record.claim_name("stall", "new rule");
+    record.claim_name("slow", "other");
+    assert_eq!(record.settled(), before);
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_settled_record_holds_no_pending_name_and_settles_to_itself(
+        claims in proptest::collection::vec(("[a-c]", "[a-z]{1,4}", proptest::bool::ANY), 0..12),
+    ) {
+        let mut record = RuleOwnership::default();
+        for (list, value, pending) in claims {
+            if pending {
+                record.claim_name(&list, &value);
+            } else {
+                record.claim_id(&list, &value);
+            }
+        }
+        let settled = record.settled();
+        proptest::prop_assert_eq!(settled.settled(), settled.clone());
+        let text = serde_json::to_string(&settled).expect("JSON");
+        proptest::prop_assert!(!text.contains("\"pending\":[\""), "{}", text);
+    }
+}

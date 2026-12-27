@@ -65,7 +65,10 @@ pub(super) async fn cleanup_prowlarr_registration_body(
     // Find the Prowlarr instance
     let instances = syncing_instances(client, scope, AppType::Prowlarr)
         .await
-        .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
+        .cleanup_map_err_transient(
+            "failed to list ServarrApps or read the namespace",
+            kube_err_summary,
+        )?;
     let target = Deleted {
         client,
         app,
@@ -193,7 +196,10 @@ pub(super) async fn cleanup_seerr_registration_body(
     // Find the Seerr instance
     let instances = syncing_instances(client, scope, AppType::Seerr)
         .await
-        .cleanup_map_err_transient("failed to list ServarrApps", kube_err_summary)?;
+        .cleanup_map_err_transient(
+            "failed to list ServarrApps or read the namespace",
+            kube_err_summary,
+        )?;
     let target = Deleted {
         client,
         app,

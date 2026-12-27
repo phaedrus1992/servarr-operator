@@ -32,7 +32,7 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most source names that a condition message lists.
 const MAX_SOURCES: usize = 12;
 
-const HEALTH_ERRORS: &str = "HealthErrors";
+pub(super) const HEALTH_ERRORS: &str = "HealthErrors";
 const HEALTH: &str = "health";
 const QUEUE: &str = "queue";
 const TORRENTS: &str = "torrents";
