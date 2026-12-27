@@ -49,3 +49,17 @@ fn a_config_with_no_auth_section_gets_one() {
         "general:\n  port: 6767\nauth:\n  apikey: operator-key\n"
     );
 }
+
+#[test]
+fn a_new_init_script_rolls_the_bazarr_pod() {
+    let mut app = servarr_crds::ServarrApp::new(
+        "bazarr",
+        servarr_crds::ServarrAppSpec {
+            app: servarr_crds::AppType::Bazarr,
+            ..Default::default()
+        },
+    );
+    app.metadata.namespace = Some("media".into());
+    app.metadata.uid = Some("uid-bazarr".into());
+    assert!(servarr_resources::deployment::config_checksum(&app).is_some());
+}

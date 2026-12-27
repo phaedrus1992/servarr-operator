@@ -1308,6 +1308,30 @@ A delete of an app in that namespace then does not reach the instance, so remove
 A new or removed annotation takes effect at the next reconcile, within five minutes.
 A sync within one namespace needs no annotation.
 
+A sync into another namespace also needs network traffic between the apps.
+The default `NetworkPolicy` of each app blocks it, where the network plugin enforces policy.
+Add an egress policy for the syncing app and an ingress policy for each target app (#1153):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: bazarr-to-media, namespace: infra }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/instance: bazarr } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: media } } }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sonarr-from-infra, namespace: media }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/instance: sonarr } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: infra } } }]
+```
+
 ---
 
 ### `prowlarrSync`

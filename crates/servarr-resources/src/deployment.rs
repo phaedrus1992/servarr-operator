@@ -31,6 +31,7 @@ pub fn config_checksum(app: &ServarrApp) -> Option<String> {
         crate::configmap::build_prowlarr_definitions(app),
         crate::file_server::build_config(app),
         crate::configmap::build_tar_unpack(app),
+        crate::configmap::build_bazarr_init(app),
     ];
 
     let mut hasher = Sha256::new();

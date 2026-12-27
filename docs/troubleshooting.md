@@ -362,6 +362,13 @@ spec:
 
 **App not a Servarr v3 type:** Only Sonarr, Radarr, Lidarr, and Prowlarr support the backup API (Servarr v3 `/api/v3/system/backup`). All other app types (Transmission, Sabnzbd, Tautulli, Seerr, Maintainerr, Jackett, Jellyfin, Plex, SshBastion, Bazarr, Subgen) do not support operator-managed backups. The operator silently ignores backup config for non-v3 app types.
 
+### Sonarr logs `Failed to restore database` after a restore
+
+Sonarr 4.0.19 can log `File already exists` at the first start after a restore.
+It then stops, starts again, and loads the restored data.
+Check the data in the app.
+No action is necessary when it is correct.
+
 ---
 
 ## 6. NetworkPolicy Blocking Traffic
