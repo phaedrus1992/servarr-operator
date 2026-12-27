@@ -49,10 +49,7 @@ fn sync_target(app: &ServarrApp) -> Option<String> {
 }
 
 /// Every app that the operator can see from `scope`.
-async fn visible_apps(
-    client: &Client,
-    scope: Scope<'_>,
-) -> Result<Vec<ServarrApp>, kube::Error> {
+async fn visible_apps(client: &Client, scope: Scope<'_>) -> Result<Vec<ServarrApp>, kube::Error> {
     let api = if scope.cluster_wide {
         Api::<ServarrApp>::all(client.clone())
     } else {
