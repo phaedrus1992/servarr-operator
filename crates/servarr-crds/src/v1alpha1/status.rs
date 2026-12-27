@@ -195,6 +195,18 @@ impl Condition {
         }
     }
 
+    /// Keep the transition time of `prior` while the status stays the same. A new time
+    /// changes the object, and the watch then starts the next reconcile (#1151).
+    pub fn keep_time(&mut self, prior: &[Condition]) {
+        let same = prior
+            .iter()
+            .find(|c| c.condition_type == self.condition_type && c.status == self.status);
+        if let Some(same) = same {
+            self.last_transition_time
+                .clone_from(&same.last_transition_time);
+        }
+    }
+
     /// Create an Unknown condition.
     ///
     /// An `Unknown` message is tenant-visible, so it carries the same

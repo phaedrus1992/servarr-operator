@@ -124,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).
+- Keep the `lastTransitionTime` of a condition while its status does not change. A new time on each pass restarted the reconcile at once, about once each second for an app that could not be reached (#1151).
 - Accept a partial `resources` block. Each empty value takes the value of the next layer: `split4kOverrides`, app, `MediaStack` defaults, built-in default. Before, the API server refused the Deployment (#1087).
 - A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
 - The CRD drift hook now fails when `git status` fails.
