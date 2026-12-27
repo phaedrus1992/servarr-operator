@@ -7,7 +7,7 @@ use servarr_crds::Condition;
 use tracing::{info, warn};
 
 /// The annotation on a `Namespace` that names the namespaces whose apps may sync it.
-pub(super) const ALLOW_SYNC_FROM: &str = "servarr.dev/allow-sync-from";
+const ALLOW_SYNC_FROM: &str = "servarr.dev/allow-sync-from";
 
 /// The target namespace, or `None` when it does not exist.
 pub(super) async fn target_namespace(
