@@ -10,7 +10,8 @@
 1. Find each bastion user with a `mode` of `sftp`, `scp`, `rsync`, or `restricted-rsync`.
 2. Write a `FileServer` resource for those users.
 3. Move each Helm value under `node-feature-discovery` to `nfd`. The chart refuses the old key.
-4. Upgrade `servarr-crds` first, then the operator. See [Installation: Upgrading](installation.md#upgrading).
+4. Annotate each namespace that a `namespaceScope` names from another namespace. See [Sync into another namespace](configuration.md#sync-into-another-namespace).
+5. Upgrade `servarr-crds` first, then the operator. See [Installation: Upgrading](installation.md#upgrading).
 
 ## What happens to each user
 
