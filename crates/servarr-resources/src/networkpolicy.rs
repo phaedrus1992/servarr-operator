@@ -68,6 +68,22 @@ pub fn build(app: &ServarrApp, operator_namespace: Option<&str>) -> Result<Netwo
     })
 }
 
+/// Ingress from the operator pods of `namespace` on the app ports.
+fn from_operator(namespace: &str, app_ports: &[NetworkPolicyPort]) -> NetworkPolicyIngressRule {
+    let selector = |key: &str, value: &str| LabelSelector {
+        match_labels: Some([(key.to_string(), value.to_string())].into()),
+        ..Default::default()
+    };
+    NetworkPolicyIngressRule {
+        from: Some(vec![NetworkPolicyPeer {
+            namespace_selector: Some(selector("kubernetes.io/metadata.name", namespace)),
+            pod_selector: Some(selector(OPERATOR_POD_LABEL, OPERATOR_POD_VALUE)),
+            ..Default::default()
+        }]),
+        ports: Some(app_ports.to_vec()),
+    }
+}
+
 fn build_ingress_rules(
     app: &ServarrApp,
     config: &NetworkPolicyConfig,
@@ -81,31 +97,7 @@ fn build_ingress_rules(
     // could create the first account before the operator does.
     if app.bootstrap_pending() {
         if let Some(op_ns) = operator_namespace {
-            rules.push(NetworkPolicyIngressRule {
-                from: Some(vec![NetworkPolicyPeer {
-                    namespace_selector: Some(LabelSelector {
-                        match_labels: Some(
-                            [("kubernetes.io/metadata.name".to_string(), op_ns.to_string())]
-                                .into_iter()
-                                .collect(),
-                        ),
-                        ..Default::default()
-                    }),
-                    pod_selector: Some(LabelSelector {
-                        match_labels: Some(
-                            [(
-                                OPERATOR_POD_LABEL.to_string(),
-                                OPERATOR_POD_VALUE.to_string(),
-                            )]
-                            .into_iter()
-                            .collect(),
-                        ),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }]),
-                ports: Some(app_ports.to_vec()),
-            });
+            rules.push(from_operator(op_ns, app_ports));
             return rules;
         }
         // OPERATOR_NAMESPACE is not set: the operator cannot identify its own
@@ -114,6 +106,11 @@ fn build_ingress_rules(
             app = %common::app_name(app),
             "OPERATOR_NAMESPACE is not set; first-run bootstrap ingress is not restricted"
         );
+    }
+
+    // The operator calls the app, and can run in another namespace (#1150).
+    if let Some(op_ns) = operator_namespace {
+        rules.push(from_operator(op_ns, app_ports));
     }
 
     // Allow from same namespace on app ports

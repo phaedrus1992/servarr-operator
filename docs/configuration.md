@@ -567,7 +567,7 @@ spec:
 
 **Type:** `bool` -- **Optional**
 
-Simple toggle to create a NetworkPolicy for the app. When `true`, the operator generates a policy with both Ingress and Egress rules: ingress on the app's service ports from the same namespace, plus egress for same-namespace pod-to-pod traffic and DNS resolution.
+Simple toggle to create a NetworkPolicy for the app. When `true`, the operator generates a policy with both Ingress and Egress rules: ingress on the app's service ports from the same namespace and from the operator pod, plus egress for same-namespace pod-to-pod traffic and DNS resolution.
 
 For fine-grained control, use `networkPolicyConfig` instead (it takes precedence over this field).
 
