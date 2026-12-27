@@ -261,9 +261,8 @@ impl StackApp {
                 if overrides.image.is_some() {
                     four_k_app.image = overrides.image.clone();
                 }
-                if overrides.resources.is_some() {
-                    four_k_app.resources = overrides.resources.clone();
-                }
+                four_k_app.resources =
+                    merge_resources(overrides.resources.as_ref(), self.resources.as_ref());
                 if overrides.persistence.is_some() {
                     four_k_app.persistence = overrides.persistence.clone();
                 }
@@ -322,7 +321,7 @@ impl StackApp {
                 (Some(gw), None) => Some(gw),
                 (None, def_gw) => def_gw.cloned(),
             },
-            resources: self.resources.clone().or(d.resources),
+            resources: merge_resources(self.resources.as_ref(), d.resources.as_ref()),
             persistence,
             env,
             probes: self.probes.clone(),
@@ -447,6 +446,17 @@ fn inject_nfs_mounts(
         None => injected,
         Some(user) => user.merge_with(&injected),
     });
+}
+
+/// The values of `own` over the values of `base`, when either is set.
+fn merge_resources(
+    own: Option<&ResourceRequirements>,
+    base: Option<&ResourceRequirements>,
+) -> Option<ResourceRequirements> {
+    match (own, base) {
+        (Some(own), Some(base)) => Some(own.merge_with(base)),
+        (own, base) => own.or(base).cloned(),
+    }
 }
 
 /// Merge env vars: stack defaults first, per-app overrides same-name entries.

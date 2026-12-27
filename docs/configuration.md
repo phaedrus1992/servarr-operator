@@ -271,6 +271,10 @@ spec:
 **Type:** `ResourceRequirements` -- **Optional**
 
 CPU and memory resource limits and requests for the container.
+Set only the values that you want to change.
+An empty or absent value takes the next layer: `split4kOverrides`, then the app, then the `MediaStack` defaults, then the built-in default of the app.
+The webhook rejects a request that is above its limit after this merge.
+For example, `limits.cpu: 50m` alone is rejected, because the default request is `100m`.
 
 | Sub-field | Type | Default |
 |---|---|---|

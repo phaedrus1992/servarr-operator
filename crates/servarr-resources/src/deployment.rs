@@ -97,7 +97,10 @@ pub fn build(
     };
     let security = app.spec.security.as_ref().unwrap_or(&defaults.security);
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let resources = app.spec.resources.as_ref().unwrap_or(&defaults.resources);
+    let resources = &app.spec.resources.as_ref().map_or_else(
+        || defaults.resources.clone(),
+        |own| own.merge_with(&defaults.resources),
+    );
     // Always merge the app-type default persistence with the spec so that
     // app-type-specific PVCs (e.g. SshBastion's host-keys) are preserved even
     // when a MediaStack injects NFS mounts via stack defaults.
