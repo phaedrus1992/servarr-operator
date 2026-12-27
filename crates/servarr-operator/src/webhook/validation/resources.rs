@@ -80,7 +80,8 @@ pub(super) fn validate_resource_bounds(spec: &ServarrAppSpec, errors: &mut Vec<S
             && limit_value < request_value
         {
             errors.push(format!(
-                "resources.limits.{name} ({limit}) must be >= resources.requests.{name} ({request})"
+                "resources.limits.{name} ({limit}) must be >= resources.requests.{name} \
+                 ({request}). An empty value takes the built-in default of the app"
             ));
         }
     }

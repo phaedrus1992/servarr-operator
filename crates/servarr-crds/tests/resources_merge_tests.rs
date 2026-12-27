@@ -63,3 +63,44 @@ fn a_stack_app_merges_split4k_over_app_over_stack() {
         [["4", "2Gi", "500m", "1Gi"], ["4", "2Gi", "750m", "1Gi"]]
     );
 }
+
+fn any_resources() -> impl proptest::strategy::Strategy<Value = ResourceRequirements> {
+    use proptest::prelude::*;
+    let value = prop_oneof![Just(String::new()), "[0-9]{1,3}m"];
+    [value.clone(), value.clone(), value.clone(), value]
+        .prop_map(|[lc, lm, rc, rm]| resources(&lc, &lm, &rc, &rm))
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_merge_keeps_each_own_value_and_is_idempotent(
+        own in any_resources(),
+        base in any_resources(),
+    ) {
+        let merged = own.merge_with(&base);
+        for ((got, own), base) in values(&merged).iter().zip(values(&own)).zip(values(&base)) {
+            proptest::prop_assert_eq!(*got, if own.is_empty() { base } else { own });
+        }
+        let again = merged.merge_with(&base);
+        proptest::prop_assert_eq!(values(&again), values(&merged));
+    }
+}
+
+#[test]
+fn a_split4k_tag_override_keeps_the_repository_of_the_app() {
+    let app: StackApp = serde_json::from_value(serde_json::json!({
+        "app": "Sonarr",
+        "split4k": true,
+        "image": { "repository": "registry.example/sonarr", "tag": "a" },
+        "split4kOverrides": { "image": { "tag": "b" } },
+    }))
+    .expect("the stack app must parse");
+    let children = app
+        .expand("media", "ns", None, None)
+        .expect("the app must expand");
+    let image = children[1].1.image.as_ref().expect("image");
+    assert_eq!(
+        (image.repository.as_str(), image.tag.as_str()),
+        ("registry.example/sonarr", "b")
+    );
+}

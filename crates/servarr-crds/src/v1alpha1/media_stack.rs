@@ -258,8 +258,11 @@ impl StackApp {
 
             // Apply split4k_overrides
             if let Some(ref overrides) = self.split4k_overrides {
-                if overrides.image.is_some() {
-                    four_k_app.image = overrides.image.clone();
+                if let Some(ref image) = overrides.image {
+                    four_k_app.image = Some(match self.image {
+                        Some(ref base) => image.clone().merge_with(base),
+                        None => image.clone(),
+                    });
                 }
                 four_k_app.resources =
                     merge_resources(overrides.resources.as_ref(), self.resources.as_ref());

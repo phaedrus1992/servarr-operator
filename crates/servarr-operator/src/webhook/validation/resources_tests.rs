@@ -433,6 +433,9 @@ fn a_limit_below_the_default_request_is_rejected() {
     validate_resource_bounds(&spec, &mut errors);
     assert_eq!(
         errors,
-        ["resources.limits.cpu (50m) must be >= resources.requests.cpu (100m)"]
+        [
+            "resources.limits.cpu (50m) must be >= resources.requests.cpu (100m). \
+          An empty value takes the built-in default of the app"
+        ]
     );
 }
