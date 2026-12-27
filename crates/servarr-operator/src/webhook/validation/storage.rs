@@ -128,7 +128,7 @@ pub(super) fn validate_volume_sizes(
 
 /// A claim size is a quantity above zero. An omitted size gets a serde default, so an empty
 /// string is a value that the user wrote.
-pub(super) fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
+fn check_size(label: &str, size: &str, errors: &mut Vec<String>) {
     let reason = match parse_quantity(size) {
         Err(reason) => reason,
         Ok(amount) if amount == Amount::default() => "is not above zero",

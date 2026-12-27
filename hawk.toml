@@ -1,12 +1,5 @@
 # cargo-hawk configuration. Each override states why the finding is intended.
 
-[[override]]
-lint = "hawk::unnecessary_restricted_visibility"
-crate = "servarr_operator"
-item = "controller::cleanup::SeerrServerSettings"
-level = "allow"
-reason = "It bounds SeerrAppKind::Server, so a private trait raises the rustc private_bounds warning."
-
 # A hawk.toml turns off the automatic choice of every binary, so this names it.
 [[production]]
 package = "servarr-operator"

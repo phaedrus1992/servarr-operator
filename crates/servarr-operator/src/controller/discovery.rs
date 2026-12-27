@@ -40,7 +40,7 @@ pub(super) fn unreadable_arr_apps(unreadable: &[(AppType, String, String)]) -> V
 /// The order in which a sync picks from the instances of a kind, when its target holds one.
 ///
 /// An app with no `spec.instance` is first, and the rest are in the order of their names.
-pub(super) fn primary_first(a: &ServarrApp) -> (bool, String) {
+fn primary_first(a: &ServarrApp) -> (bool, String) {
     (a.spec.instance.is_some(), a.name_any())
 }
 
