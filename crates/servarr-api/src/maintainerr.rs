@@ -306,16 +306,16 @@ impl MaintainerrClient {
 impl CrossAppSync for MaintainerrClient {
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` for a `kind` other than `"sonarr"` or
+    /// Returns `ApiError::Rejected` for a `kind` other than `"sonarr"` or
     /// `"radarr"` — Maintainerr's registration API covers only those two.
     async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
         let servers = match kind {
             "sonarr" => self.list_sonarr().await?,
             "radarr" => self.list_radarr().await?,
             other => {
-                return Err(ApiError::OperationFailed {
-                    message: format!("Maintainerr does not support *arr kind: {other}"),
-                });
+                return Err(ApiError::Rejected(
+                    format!("Maintainerr does not support *arr kind: {other}").into(),
+                ));
             }
         };
         Ok(servers.into_iter().map(|s| s.name).collect())
@@ -323,7 +323,7 @@ impl CrossAppSync for MaintainerrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` for a `kind` other than `"sonarr"` or
+    /// Returns `ApiError::Rejected` for a `kind` other than `"sonarr"` or
     /// `"radarr"` — Maintainerr's registration API covers only those two.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
         match kind {
@@ -336,9 +336,9 @@ impl CrossAppSync for MaintainerrClient {
                     .await?;
             }
             other => {
-                return Err(ApiError::OperationFailed {
-                    message: format!("Maintainerr does not support *arr kind: {other}"),
-                });
+                return Err(ApiError::Rejected(
+                    format!("Maintainerr does not support *arr kind: {other}").into(),
+                ));
             }
         }
         Ok(())
@@ -519,10 +519,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("lidarr"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -585,10 +585,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("lidarr"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 

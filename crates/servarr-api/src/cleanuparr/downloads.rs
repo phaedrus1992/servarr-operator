@@ -118,7 +118,11 @@ impl CleanuparrClient {
 }
 
 pub(super) async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
-    let response = request.send().await.map_err(ApiError::from)?;
+    checked(request.send().await.map_err(ApiError::from)?).await
+}
+
+/// The answer, or the error of a status other than success.
+pub(super) async fn checked(response: reqwest::Response) -> Result<reqwest::Response, ApiError> {
     if response.status().is_success() {
         return Ok(response);
     }

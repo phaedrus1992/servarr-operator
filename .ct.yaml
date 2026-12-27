@@ -7,5 +7,7 @@ chart-dirs:
 
 # Validate Chart.yaml against its schema
 validate-chart-schema: true
+# The release sets the chart versions.
+check-version-increment: false
 validate-maintainers: false
 validate-yaml: true

@@ -77,3 +77,32 @@ async fn a_forbidden_delete_is_reported_and_the_next_route_is_checked() {
     assert_eq!(sent, ["GET files-sftp", "DELETE files-sftp", "GET files"]);
     assert_eq!(failed, ["files-sftp"]);
 }
+
+#[tokio::test]
+async fn a_refused_apply_names_the_route() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(status(422)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let mut app = file_server();
+    app.spec.gateway = Some(servarr_crds::GatewaySpec {
+        enabled: Some(true),
+        route_type: Some(servarr_crds::RouteType::Tcp),
+        parent_refs: vec![Default::default()],
+        ..Default::default()
+    });
+    let params = PatchParams::apply("test").force();
+
+    let error = apply(&client, &app, "media", &params)
+        .await
+        .expect_err("the apply is refused");
+
+    let summary = error.public_summary();
+    assert!(
+        summary.starts_with("cannot apply TCPRoute files: "),
+        "{summary}"
+    );
+}

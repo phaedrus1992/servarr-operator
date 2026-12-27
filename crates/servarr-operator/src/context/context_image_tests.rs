@@ -510,3 +510,55 @@ fn prop_load_image_overrides_legacy_fallback_when_seerr_absent() {
     );
     assert!(result.is_ok(), "{result:?}");
 }
+
+proptest::proptest! {
+    /// Each app gets an override exactly when its repository is set, and the legacy Overseerr
+    /// pair applies only when Seerr has none.
+    #[test]
+    fn load_image_overrides_handles_every_combination_of_env_vars(
+        // One `(repository, tag)` pair for each app, then the legacy Overseerr pair.
+        pairs in proptest::collection::vec(
+            (
+                proptest::option::of("[a-z/]{0,6}"),
+                proptest::option::of("[a-z0-9.]{0,6}"),
+            ),
+            AppType::ALL.len() + 1,
+        ),
+    ) {
+        let names: Vec<String> = AppType::ALL
+            .iter()
+            .map(|a| a.as_str().to_uppercase())
+            .chain(["OVERSEERR".to_owned()])
+            .collect();
+        let vars: Vec<(String, Option<String>)> = names
+            .iter()
+            .zip(&pairs)
+            .flat_map(|(name, (repo, tag))| {
+                [
+                    (format!("DEFAULT_IMAGE_{name}_REPO"), repo.clone()),
+                    (format!("DEFAULT_IMAGE_{name}_TAG"), tag.clone()),
+                ]
+            })
+            .collect();
+
+        let (overrides, legacy) = temp_env::with_vars(vars, load_image_overrides);
+
+        let expected = |(repo, tag): &(Option<String>, Option<String>)| {
+            repo.clone().map(|r| (r, tag.clone().unwrap_or_default()))
+        };
+        let old = pairs.last().and_then(expected);
+        for (app, pair) in AppType::ALL.iter().zip(&pairs) {
+            let fallback = (app.as_str() == "seerr").then(|| old.clone()).flatten();
+            let want = expected(pair).or_else(|| fallback.clone());
+            let got = overrides
+                .get(app.as_str())
+                .map(|s| (s.repository.clone(), s.tag.clone()));
+            proptest::prop_assert_eq!(got, want, "{}", app.as_str());
+            proptest::prop_assert_eq!(
+                legacy.contains(app.as_str()),
+                expected(pair).is_none() && fallback.is_some()
+            );
+        }
+        proptest::prop_assert!(!overrides.contains_key("overseerr"));
+    }
+}

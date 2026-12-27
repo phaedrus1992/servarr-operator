@@ -223,23 +223,21 @@ fn require_controls(controls: &[(String, String)]) -> Result<(), ApiError> {
 }
 
 fn control_selector() -> Result<Selector, ApiError> {
-    Selector::parse("input, select, textarea").map_err(|error| ApiError::OperationFailed {
-        message: format!("the edit-form control selector is invalid: {error}"),
+    Selector::parse("input, select, textarea").map_err(|error| {
+        ApiError::Rejected(format!("the edit-form control selector is invalid: {error}").into())
     })
 }
 
 fn option_selector() -> Result<Selector, ApiError> {
-    Selector::parse("option").map_err(|error| ApiError::OperationFailed {
-        message: format!("the edit-form option selector is invalid: {error}"),
+    Selector::parse("option").map_err(|error| {
+        ApiError::Rejected(format!("the edit-form option selector is invalid: {error}").into())
     })
 }
 
 /// The single edit form on the page, checked against the expected instance.
 fn edit_form<'a>(document: &'a Html, expected_id: i64) -> Result<ElementRef<'a>, ApiError> {
     let selector = Selector::parse("form[data-form-mode='edit']").map_err(|error| {
-        ApiError::OperationFailed {
-            message: format!("the edit-form selector is invalid: {error}"),
-        }
+        ApiError::Rejected(format!("the edit-form selector is invalid: {error}").into())
     })?;
     let forms: Vec<ElementRef<'a>> = document.select(&selector).collect();
     let [form] = forms.as_slice() else {
@@ -422,6 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn the_update_body_sends_an_empty_option_as_an_empty_value() {
+        let html = form_html(true, true, true).replace(
+            r#"<option value="release">Release</option>"#,
+            "<option selected></option>",
+        );
+        let body = parse_edit_form(&html, 7)
+            .expect("form")
+            .update_body(SearchModeFlags::default());
+
+        assert!(
+            body.contains(&("search_order".to_string(), String::new())),
+            "{body:?}"
+        );
+    }
+
+    #[test]
     fn the_update_body_can_turn_every_mode_off() {
         let form = parse_edit_form(&form_html(true, true, true), 7).expect("form");
         let body = form.update_body(SearchModeFlags::default());
@@ -529,11 +543,6 @@ mod tests {
             proptest::prop_assert_eq!(form.modes(), expected);
         }
     }
-}
-
-#[cfg(test)]
-mod option_value_tests {
-    use super::*;
 
     #[test]
     fn an_empty_option_without_a_value_submits_an_empty_string() {

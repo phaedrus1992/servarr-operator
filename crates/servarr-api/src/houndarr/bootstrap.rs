@@ -13,6 +13,7 @@
 //! the caller uses [`HoundarrClient::new`](super::HoundarrClient::new) for login,
 //! which establishes the session/CSRF cookies needed for authenticated mutations.
 
+use crate::retry_after::retry_after;
 use std::time::Duration;
 
 use crate::client::ApiError;
@@ -21,8 +22,6 @@ use crate::client::ApiError;
 const USERNAME_LEN: std::ops::RangeInclusive<usize> = 3..=32;
 /// Houndarr rejects a shorter password.
 const PASSWORD_MIN_LEN: usize = 8;
-/// A `Retry-After` value larger than this is not a plausible lockout time.
-const MAX_RETRY_AFTER_SECS: u64 = 86_400;
 
 /// What `GET /login` tells about the account state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,9 +127,9 @@ impl HoundarrBootstrap {
                 return Ok(HoundarrSetupStatus::Uninitialized);
             }
             // An unknown target tells nothing about the account.
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr GET /login redirected to an unexpected location".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr GET /login redirected to an unexpected location".into(),
+            ));
         }
         if status.is_success() {
             // 200 login page — account exists
@@ -172,6 +171,9 @@ impl HoundarrBootstrap {
         match response.status().as_u16() {
             303 => Ok(HoundarrCreateOutcome::Created),
             302 => Ok(HoundarrCreateOutcome::Conflict),
+            429 => Err(ApiError::RateLimited {
+                retry_after: retry_after(&response, "Houndarr"),
+            }),
             status => Err(ApiError::ApiResponse {
                 status,
                 body: String::new(),
@@ -218,16 +220,16 @@ impl HoundarrBootstrap {
             if has_session && has_csrf {
                 return Ok(HoundarrLoginOutcome::Success);
             }
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login redirected but set no session or CSRF cookie".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr login redirected but set no session or CSRF cookie".into(),
+            ));
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Ok(HoundarrLoginOutcome::InvalidCredentials);
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Ok(HoundarrLoginOutcome::RateLimited {
-                retry_after: retry_after(&response),
+                retry_after: retry_after(&response, "Houndarr"),
             });
         }
         let status_code = status.as_u16();
@@ -236,21 +238,6 @@ impl HoundarrBootstrap {
             body: String::new(),
         })
     }
-}
-
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
-    let parsed = value.to_str().ok().and_then(parse_retry_after);
-    if parsed.is_none() {
-        tracing::debug!("the Retry-After header of Houndarr is not a usable number of seconds");
-    }
-    parsed
-}
-
-/// Read the seconds form of `Retry-After`. The date form is not supported.
-fn parse_retry_after(text: &str) -> Option<Duration> {
-    let secs: u64 = text.trim().parse().ok()?;
-    (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
 }
 
 #[cfg(test)]

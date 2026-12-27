@@ -6,6 +6,7 @@
 //! other text are rejected with HTTP 400. The webhook check below matches that
 //! shape so a bad value fails at admission, not on every reconcile.
 
+use crate::v1alpha1::cleanuparr_config::check_directory;
 use std::collections::BTreeSet;
 
 use super::{
@@ -169,14 +170,13 @@ impl CleanuparrDownloadCleaner {
                 ));
             }
             for dir in &unlinked.ignored_root_dirs {
-                if !dir.starts_with('/')
-                    || dir.split('/').any(|p| matches!(p, "." | ".."))
-                    || dir.len() > 4096
-                    || has_control(dir)
-                {
-                    errors.push(format!(
-                        "{at}.ignoredRootDirs '{dir}': the path must be absolute and hold no '.' or '..'"
-                    ));
+                let reason = if dir.len() > 4096 || has_control(dir) {
+                    Some("the path is too long or holds a control character")
+                } else {
+                    check_directory(dir).err()
+                };
+                if let Some(reason) = reason {
+                    errors.push(format!("{at}.ignoredRootDirs '{dir}': {reason}"));
                 }
             }
         }
@@ -192,6 +192,7 @@ impl CleanuparrSeedingRule {
                 "{at}.name must hold 1 to {MAX_TEXT} characters, with no control character"
             ));
         }
+        errors.extend(padded_name_problem(at, &self.name));
         let ok = |v: f64| v.is_finite() && v >= -1.0;
         if !ok(self.max_ratio)
             || !ok(self.max_seed_time_hours)
@@ -250,6 +251,8 @@ fn rule_common(
     let mut errors = Vec::new();
     if name.trim().is_empty() || name.len() > MAX_TEXT || has_control(name) {
         errors.push(format!("{at}.name must hold 1 to {MAX_TEXT} characters"));
+    } else if let Some(why) = padded_name_problem(at, name) {
+        errors.push(why);
     } else if !names.insert(name.to_lowercase()) {
         errors.push(format!("{at}.name '{name}' appears twice"));
     }
@@ -260,6 +263,11 @@ fn rule_common(
         errors.push(format!("{at}: completion percentages are 0 to 100, and the maximum is above 0 and not below the minimum"));
     }
     errors
+}
+
+/// Cleanuparr trims a name, so the saved name would differ from the spec.
+fn padded_name_problem(at: &str, name: &str) -> Option<String> {
+    (name.trim() != name).then(|| format!("{at}.name '{name}' has a space at its start or end"))
 }
 
 fn text_problem(at: &str, field: &str, text: Option<&str>) -> Option<String> {

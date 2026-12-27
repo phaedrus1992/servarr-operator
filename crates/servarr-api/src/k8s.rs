@@ -12,6 +12,8 @@ pub enum SecretError {
     KeyNotFound { name: String, key: String },
     #[error("Value for key {key} in secret {name} is not valid UTF-8")]
     InvalidUtf8 { name: String, key: String },
+    #[error("Value for key {key} in secret {name} is empty")]
+    EmptyValue { name: String, key: String },
 }
 
 impl SecretError {
@@ -136,6 +138,21 @@ pub async fn read_secret_key(
     secret_name: &str,
     key: &str,
 ) -> Result<String, SecretError> {
+    let [value] = read_secret_keys(client, namespace, secret_name, [key]).await?;
+    Ok(value)
+}
+
+/// Read several keys of one Secret with one request, so all values come from one version.
+///
+/// # Errors
+///
+/// The errors of [`read_secret_key`], for the first key that fails.
+pub async fn read_secret_keys<const N: usize>(
+    client: &Client,
+    namespace: &str,
+    secret_name: &str,
+    keys: [&str; N],
+) -> Result<[String; N], SecretError> {
     let api = Api::<Secret>::namespaced(client.clone(), namespace);
     let secret = api.get(secret_name).await?;
 
@@ -143,15 +160,24 @@ pub async fn read_secret_key(
         name: secret_name.to_string(),
     })?;
 
-    let bytes = data.get(key).ok_or_else(|| SecretError::KeyNotFound {
-        name: secret_name.to_string(),
-        key: key.to_string(),
-    })?;
-
-    String::from_utf8(bytes.0.clone()).map_err(|_| SecretError::InvalidUtf8 {
-        name: secret_name.to_string(),
-        key: key.to_string(),
-    })
+    let mut values = [const { String::new() }; N];
+    for (value, key) in values.iter_mut().zip(keys) {
+        let bytes = data.get(key).ok_or_else(|| SecretError::KeyNotFound {
+            name: secret_name.to_string(),
+            key: key.to_string(),
+        })?;
+        *value = String::from_utf8(bytes.0.clone()).map_err(|_| SecretError::InvalidUtf8 {
+            name: secret_name.to_string(),
+            key: key.to_string(),
+        })?;
+        if value.trim().is_empty() {
+            return Err(SecretError::EmptyValue {
+                name: secret_name.to_string(),
+                key: key.to_string(),
+            });
+        }
+    }
+    Ok(values)
 }
 
 #[cfg(test)]

@@ -247,3 +247,54 @@ async fn a_blocked_config_claim_does_not_stop_the_other_claims() {
         "the refused claim must not be created: {seen:?}"
     );
 }
+
+#[tokio::test]
+async fn a_refused_apply_names_the_claim() {
+    let server = MockServer::start().await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let recorder = recorder_for(&client);
+    let plan = servarr_resources::pvc::build_all(&protected_app(), Some("openebs-hostpath"))
+        .expect("plan");
+    mount_other_claims(&server).await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/storage.k8s.io/v1/storageclasses/openebs-hostpath",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "Forbidden", "code": 403
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/api/v1/namespaces/media/persistentvolumeclaims/media-cleanuparr-config",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(not_found()))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "Invalid", "code": 422
+        })))
+        .mount(&server)
+        .await;
+
+    let error = apply(PvcApplyRequest {
+        client: &client,
+        ns: "media",
+        plan,
+        recorder: &recorder,
+        obj_ref: &obj_ref(),
+        now: NOW,
+    })
+    .await
+    .expect_err("the apply is refused");
+
+    let summary = error.public_summary();
+    assert!(
+        summary.starts_with("cannot apply PersistentVolumeClaim "),
+        "{summary}"
+    );
+}

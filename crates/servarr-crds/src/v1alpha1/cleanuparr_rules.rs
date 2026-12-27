@@ -20,9 +20,9 @@ const MAX_ENTRIES: usize = 50;
 /// The longest name, category, or pattern.
 const MAX_TEXT: usize = 100;
 /// The name of the stall rule that the operator makes when the spec has none.
-pub const DEFAULT_STALL_RULE: &str = "operator-stall";
+pub(crate) const DEFAULT_STALL_RULE: &str = "operator-stall";
 /// The name of the slow rule that the operator makes when the spec has none.
-pub const DEFAULT_SLOW_RULE: &str = "operator-slow";
+pub(crate) const DEFAULT_SLOW_RULE: &str = "operator-slow";
 
 /// Which torrents a rule applies to.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, JsonSchema)]
@@ -53,11 +53,13 @@ pub struct CleanuparrQueueCleaner {
     #[serde(default = "default_queue_strikes")]
     pub downloading_metadata_max_strikes: u16,
     /// Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
-    /// The operator never deletes or turns off a rule that it made before.
+    /// The operator turns off, and does not delete, a rule that it made when the rule leaves
+    /// the spec.
     #[serde(default)]
     pub(crate) stall_rules: Option<Vec<CleanuparrStallRule>>,
     /// Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
-    /// The operator never deletes or turns off a rule that it made before.
+    /// The operator turns off, and does not delete, a rule that it made when the rule leaves
+    /// the spec.
     #[serde(default)]
     pub(crate) slow_rules: Option<Vec<CleanuparrSlowRule>>,
 }

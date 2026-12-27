@@ -54,6 +54,17 @@ kubectl describe pod -l app.kubernetes.io/name=servarr-operator | grep -A5 Event
 
 Verify the ClusterRoleBinding references the correct ServiceAccount name and namespace.
 
+**`StaleNetworkPolicyNotDeleted` Warning Event:** an app turned `networkPolicy` off, and the operator cannot delete the old policy.
+Upgrade the Helm chart, which grants `get` and `delete` on NetworkPolicies, or delete the policy by hand.
+
+**`CleanupFinalizerNotAdded` Warning Event:** the operator cannot list the ServarrApps, so an app can miss its Prowlarr or Seerr cleanup finalizer.
+Grant the operator `list` on `servarrapps`, or correct the fault that the operator log names.
+The next reconcile tries again.
+
+**`CredentialsRolloutSkipped` Warning Event:** the operator cannot read the admin credentials Secret, so the pods do not roll when it changes.
+Grant the operator `get` on Secrets, or correct the fault that the message names.
+The next reconcile tries again.
+
 **CRD not installed:** The operator does not install or register the CRD itself -- it only reads the installed CRD at startup to warn if it looks stale relative to the operator build. Install (or upgrade) the CRD manually:
 
 ```bash
@@ -844,6 +855,8 @@ The table in [Cleanuparr first-run setup](configuration.md#cleanuparr-first-run-
 2. `BootstrapRecoveryRequired`: open the Cleanuparr UI and finish the setup. The operator does not claim an account that it did not make.
 3. `BootstrapCredentialsRejected`: change the `adminCredentials` Secret to the credentials of the account.
 4. `BootstrapMfaRequired` or `BootstrapOidcOnly`: copy the API key from the Cleanuparr UI to the `apiKeySecret` Secret.
+5. `AdminCredentialsSecretMissing` or `AdminCredentialsIncomplete`: make the Secret of `adminCredentials`, with non-empty `username` and `password` keys.
+6. `AdminCredentialsSecretUnreadable`: check the RBAC of the operator for Secrets in the namespace. The operator tries again by itself.
 
 ### Note
 
@@ -878,9 +891,10 @@ The `reason` names the step that stopped. The table in [`appConfig` variant `Cle
 A `ConfigurationRequired` message can also name a `transmissionRef` of a cleanup rule.
 Check that each `transmissionRef` of `seedingRules`, `deadTorrents`, and `unlinked` names a Transmission app that Cleanuparr has as a download client.
 A `ReadbackMismatch` message names each rule that Cleanuparr does not hold, such as `stallRule/operator-stall`.
+A message with `did not make` names a rule that you made with the same name as a rule in the spec.
+Rename the rule in the spec, or delete the rule in Cleanuparr. The name match ignores case.
 The operator never deletes a cleanup rule.
-A rule that you remove from the spec stays in Cleanuparr until you delete it in the UI.
-The operator matches a rule by its name, and the match ignores case.
+It turns off a rule that it made when the rule leaves the spec, and the rule stays in the Cleanuparr UI.
 Cleanuparr accepts 0 or at least 3 strikes for a rule, and the webhook rejects other values.
 
 ## 15. Houndarr Bootstrap Does Not Finish
@@ -908,7 +922,7 @@ The table in [Houndarr first-run setup](configuration.md#houndarr-first-run-setu
    Before the first login works, only the operator can reach the Service.
    Open the UI with `kubectl port-forward`.
 4. `BootstrapSetupRejected`: Houndarr refused the setup form. Check the Houndarr pod log.
-5. `BootstrapRateLimited`: Houndarr limits the login rate. The operator waits and tries again.
+5. `BootstrapRateLimited`: Houndarr limits the request rate. The operator tries again at the time that the condition names. To try at once, restart the operator.
 
 ### Note
 

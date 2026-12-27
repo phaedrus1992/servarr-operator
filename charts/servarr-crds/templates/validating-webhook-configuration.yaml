@@ -32,7 +32,26 @@ webhooks:
           - servarrapps
     failurePolicy: Fail
     sideEffects: None
-  # NOTE: MediaStack validation is not yet implemented in the operator webhook
-  # server. When added, a second webhook entry should be added here for
-  # mediastacks resources.
+  - name: validate.mediastack.servarr.dev
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: servarr-operator-webhook
+        namespace: {{ .Values.operatorNamespace }}
+        path: /validate-mediastack
+    rules:
+      - apiGroups:
+          - servarr.dev
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - mediastacks
+    # Ignore lets an older operator, which has no such route, accept a MediaStack during an
+    # upgrade. The ServarrApp webhook still checks each app that the stack makes.
+    failurePolicy: Ignore
+    sideEffects: None
 {{- end }}

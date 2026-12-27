@@ -62,11 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sign both published Helm charts with cosign keyless signing. See `docs/image-verification.md` to verify a chart (#1114).
 - Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
-- Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator matches a rule by name, and never deletes a rule, see issue 971.
+- Add Cleanuparr cleanup rules to `appConfig.cleanuparr`: failed-import and metadata strikes, stall and slow rules, seeding rules, dead-torrent and unlinked settings, and the strikes of each *arr app. The defaults add one stall rule and one slow rule. The operator records the rules that it makes, and turns a rule off when it leaves the spec. It reports a rule of yours with the same name and does not change it, and it never deletes a rule (#971, #979).
 - Set up the Cleanuparr account and its API key. With `adminCredentials` and `apiKeySecret` on a Cleanuparr app, the operator makes the account on first run, reads the key from Cleanuparr, and stores it in the Secret. The new `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#785).
 - Set up the Houndarr admin account. With `adminCredentials` on a Houndarr app, the operator makes the account on first run and logs in to verify it. The `BootstrapReady` condition reports the result. Sync waits for it, and so does the Gateway route (#786).
+- Publish a `FirstRunRoutesOpen` Warning Event when a Cleanuparr or Houndarr app with `adminCredentials` has no verified login and no NetworkPolicy restriction applies (#1000).
 - Report in the new `RpcAuthEnforced` condition whether Transmission asks for the credentials when `adminCredentials` is set (#942).
 - Add `downloadLoopDetection` for Sonarr, Radarr, and Lidarr. It reports items that are downloaded again and again in a ConfigMap, two conditions, Events, and a metric. Upgrade both charts with the operator (#841).
 - Add `tagDetectedItems` to `downloadLoopDetection`. When `true`, the operator adds a `looping` tag to the parent entity of each detected item. Sonarr tags the series, Radarr the movie, and Lidarr the artist. The operator keeps every existing tag and never removes one. A tag write failure is visible and does not remove the detection result (#933).
@@ -97,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Accept a cosign signature only from the refs that sign a release: a `v*` tag for the images and charts, and `main` or a release branch for the file server image (#1128).
 - A public key that you remove from a user now also leaves the `authorized-keys` Secret. Releases before 2.0.0 kept it, so the SSH bastion still accepted the key (#1060).
 - Close the holes of the SSH bastion file users. An `rsync` login could change files or skip its limit, and the `sftp` and `scp` modes gave a normal shell. Those modes are gone, and the file server limits each user with read-only mounts and `sshd` settings (#1060).
 
@@ -118,6 +121,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
+- The CRD drift hook now fails when `git status` fails.
+- A variable of `spec.env` with the name of an operator credential variable no longer gives two variables of that name, which the API server refused.
+- A Sonarr or Radarr in deletion is no longer the primary of its kind for the Bazarr sync.
+- A deleted app now gets a `CleanupSkipped` Warning Event when its registration can stay in Prowlarr or Seerr.
+- A failed delete of the in-cluster NFS server now fails the MediaStack reconcile instead of only a log line.
+- A restore no longer scales the app to zero before it calls the restore API of the app, so the call can reach the app. The operator then restarts the app, and it does not repeat a restore call that did not confirm success. A `restore-from` annotation on an app type with no restore API now reports a failure.
+- Report `ApiKeyRejected` when an app refuses the admin account with a 401 and the API key. The condition disappeared before.
+- Apply the Subgen Jellyfin variables with a field manager of their own, so the patch cannot remove other fields of the Deployment. A `JELLYFIN_SERVER` or `JELLYFIN_TOKEN` in `spec.env` now wins over the sync.
+- Refuse a `subgenSync.namespaceScope` that names another namespace. The status said success, and the pod could not read the Secret (#1129).
+- Report `NoApiKey` when an app with no `apiKeySecret` refuses the admin account with a 401 (#1127).
+- Name the first-run risk when a NetworkPolicy stays on an app that turns it off (#1115).
+- Remember that the operator made the Cleanuparr account when later passes fail, in the new `AdminAccountCreated` condition (#1110).
+- Refuse, at admission, a new `mountPath` with an empty segment, such as `/config//x`. A stored object keeps a path that it already holds (#1131).
+- Refuse an empty or relative media path in `spec.nfs` of a `MediaStack`. A stored stack with such a path, or with a bad `storageSize`, is not reconciled until you fix it (#1132).
+- Keep the phase and the app statuses of a `MediaStack` that the operator refuses, and say that the stack is not reconciled (#1132).
+- Keep the mapping of a renamed Houndarr instance that still has the old URL of its app, and report the old URL in `ExistingRegistrationUnmanaged` instead of registering a duplicate. An instance that loses its app after a rename is now reported also when no instance takes the app name (#1044, #1085).
+- Apply each ConfigMap that a pod mounts before the Deployment. A ConfigMap that the API server refuses now also holds back the Deployment, and the Event names it (#1065).
+- A rate-limited admin login now delays only the next login, and the sync that needs it. Health checks, status and backups of the app run on time, and `BootstrapRateLimited` states when the operator logs in again (#1045). Each of these waits follows the `Retry-After` of the app. A rate limit on the Cleanuparr account request shows as `BootstrapCreateRateLimited` (#1140).
+- Keep the skipped apps and the earlier failures in a failed Maintainerr or Subgen sync. A deleted app is now removed from each Prowlarr or Seerr that syncs its namespace, also one of another namespace. An instance with `autoRemove: false` keeps the entry, and a `CleanupSkipped` Event says when no instance matches (#1130, #1135).
+- Say why a Cleanuparr or Prowlarr call failed, or why the operator did not send a Maintainerr call. The status said "operation rejected by API" (#1133).
+- Skip the download-loop check of an app with no `metadata.uid`, and say so. Such apps shared one state (#1032).
+- Say why a Houndarr call failed, in the log and the status condition. It said "operation rejected by API" for a refused login, a rate limit or a failed search-mode change (#1025, #1056).
+- Say why a redirect was refused: another server, a status other than 307 or 308, or too many redirects (#1033).
+- Mark a Houndarr registration as refused when no connection was made, so a same-name instance that a user creates later is not adopted (#1055).
+- Refuse a claim size that is empty, not a quantity, or not above zero, on a `ServarrApp` and on a `MediaStack`. A `MediaStack` now has its own admission check of its quantities (#1084).
+- Refuse an empty, `.` or `..` part in an NFS mount path and in `ignoredRootDirs`. An NFS mount path must be absolute. `ignoredRootDirs` must not hold the root `/`. An object that is stored with such a path is refused at its next spec change, also a change that the operator makes. A stored `ignoredRootDirs` entry that breaks this rule stops the Cleanuparr settings sync at once (#1062).
+- Remove only the owner reference of the removed app when a `MediaStack` detaches a claim. It removed every owner of the claim (#1120).
+- Name each app that a Maintainerr, Bazarr or Subgen sync skips, and why, in the status condition. The condition said that all apps were synced. Each sync now picks the instance with no `spec.instance` first, then by name, and Bazarr names its failed writes (#1122, #1123).
+- Refuse an empty `service.ports` list. A sync used port 80 for such an app without a report (#1124).
+- **Breaking:** the Helm values of Node Feature Discovery are under `nfd`, and the chart refuses the old `node-feature-discovery` key. Move each value before the upgrade.
+- Install the operator chart with `nfd.enabled=true`. The values schema refused it, and the `nfd` settings never reached the subchart. NFD now applies the documented GPU detection settings, and its resource names do not change (#1114).
+- Refuse an empty or blank value in every Secret that the operator reads. The operator sent an empty login or key, and the app answered with a late error. A Transmission app with no `rpc-password` Secret now stays in `ContainerCreating` until the admin Secret has a password. An existing app keeps the last password (#1109).
+- Run the reconcile again when the list of apps for a cleanup finalizer fails. The app got no finalizer, and a delete left its Prowlarr or Seerr registration (#1118).
+- Publish a `CredentialsRolloutSkipped` Warning Event when the admin Secret cannot be read. The pods did not roll, and only the operator log said so (#1119).
+- Refuse a signed `Retry-After` value (#1112).
+- Name a second Seerr or Tautulli in the `MaintainerrSyncReady` message. Maintainerr holds one of each, and the operator skipped the others without a report (#1086).
+- Keep the Prowlarr cleanup finalizer when one reconcile also adds the Seerr finalizer. An app that was deleted before the next reconcile could keep its Prowlarr registration (#1116).
+- Delete the NetworkPolicy of an app that turns `networkPolicy` off. The old policy stayed in the cluster and kept restricting the app. Upgrade the Helm chart too, because the delete needs new RBAC verbs (#1000).
+- Read a user name and a password from one Secret with one request, so a rotation during a reconcile cannot mix an old value with a new one (#1027).
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
 - Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
 - Report a Houndarr instance that loses its app, after a rename in Houndarr when another instance has the app name, in the `ExistingRegistrationUnmanaged` condition (#1011).

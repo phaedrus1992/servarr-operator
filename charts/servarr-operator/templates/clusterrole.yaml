@@ -62,10 +62,10 @@ rules:
   - apiGroups: ["batch"]
     resources: ["cronjobs"]
     verbs: ["get", "list"]
-  # NetworkPolicies: SSA create/patch
+  # NetworkPolicies: SSA create/patch, and delete of the policy that an app turns off
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
-    verbs: ["create", "patch"]
+    verbs: ["get", "create", "patch", "delete"]
   # Gateway API routes: SSA create/patch
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "tcproutes"]

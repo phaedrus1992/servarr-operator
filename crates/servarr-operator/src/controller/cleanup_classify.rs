@@ -107,12 +107,13 @@ impl ClassifyCleanupSeverity for servarr_api::k8s::SecretError {
     fn cleanup_severity(&self) -> CleanupSeverity {
         match self {
             Self::Kube(e) => e.cleanup_severity(),
-            // The Secret exists but is missing data/the key, or the value isn't UTF-8 — a
-            // configuration problem, not proof the downstream state is absent. Keep retrying:
+            // The Secret exists but is missing data/the key, or the value is empty or not UTF-8. A
+            // configuration fault is not proof the downstream state is absent. Keep retrying:
             // an operator fixing the Secret shouldn't need the app re-deleted to unstick cleanup.
-            Self::NoData { .. } | Self::KeyNotFound { .. } | Self::InvalidUtf8 { .. } => {
-                CleanupSeverity::Transient
-            }
+            Self::NoData { .. }
+            | Self::KeyNotFound { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::EmptyValue { .. } => CleanupSeverity::Transient,
         }
     }
 
@@ -121,9 +122,10 @@ impl ClassifyCleanupSeverity for servarr_api::k8s::SecretError {
             Self::Kube(e) => e.retry_outlook(),
             // Same reasoning as `cleanup_severity` above: this needs a human to fix the
             // Secret's contents, not a passive retry.
-            Self::NoData { .. } | Self::KeyNotFound { .. } | Self::InvalidUtf8 { .. } => {
-                RetryOutlook::NeedsManualFix
-            }
+            Self::NoData { .. }
+            | Self::KeyNotFound { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::EmptyValue { .. } => RetryOutlook::NeedsManualFix,
         }
     }
 }
@@ -158,6 +160,7 @@ impl ClassifyCleanupSeverity for servarr_api::ApiError {
             // behavior for both. Any other ApiResponse status (5xx, 429, or unmapped) is a
             // server-side condition that can plausibly clear on its own.
             Self::ApiResponse { .. }
+            | Self::RateLimited { .. }
             | Self::Request(_)
             | Self::OperationFailed { .. }
             | Self::IncompleteSnapshot(_)
@@ -264,6 +267,23 @@ pub(super) fn cleanup_err_new(e: String, ctx: &str) -> CleanupFailure {
 #[cfg(test)]
 mod redirect_outlook_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_secret_value_keeps_retrying_and_needs_a_manual_fix() {
+        let error = servarr_api::k8s::SecretError::EmptyValue {
+            name: "admin".to_string(),
+            key: "password".to_string(),
+        };
+
+        assert!(matches!(
+            error.cleanup_severity(),
+            CleanupSeverity::Transient
+        ));
+        assert!(matches!(
+            error.retry_outlook(),
+            RetryOutlook::NeedsManualFix
+        ));
+    }
 
     #[test]
     fn a_refused_redirect_needs_a_manual_fix() {

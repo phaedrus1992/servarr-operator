@@ -364,6 +364,11 @@ async fn adopt_existing_registers_a_new_instance() {
             .any(|r| r.method.as_str() == "POST" && r.url.path() == "/settings/instances"),
         "expected a register POST"
     );
+    let saved = saved_maps(&server).await;
+    let last = saved.last().expect("the registration writes the map");
+    assert!(
+        last.contains("urls") && last.contains(&discovered("sonarr-1", AppType::Sonarr).base_url())
+    );
 }
 
 #[tokio::test]
@@ -438,6 +443,7 @@ async fn adopt_existing_reports_an_unmanaged_instance_when_adopt_is_off() {
 #[tokio::test]
 async fn adopt_existing_updates_the_modes_of_a_mapped_instance() {
     let server = MockServer::start().await;
+    mount_configmap_patch_ok(&server).await;
     // The mapping already points at instance 42.
     mount_configmap_list(
         &server,
@@ -618,10 +624,17 @@ async fn adopt_existing_does_not_write_modes_onto_a_reset_database_instance() {
     let unmanaged = adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
-    assert!(unmanaged.is_empty());
+    assert_eq!(
+        unmanaged,
+        ["sonarr-2 (Houndarr id 42, not managed by any app)"]
+    );
 
     // The operator must not write modes onto the unrelated instance 42.
     assert_eq!(posted_paths(&server).await, ["/settings/instances"]);
+    // The unrelated instance is reported, and the map remembers it.
+    let saved = saved_maps(&server).await;
+    assert!(!saved.is_empty(), "the pass writes the map");
+    assert!(saved.iter().any(|m| m.contains("orphaned")), "{saved:?}");
 }
 
 #[tokio::test]
@@ -769,6 +782,34 @@ async fn adopt_existing_reports_a_name_that_matches_two_instances() {
     assert!(error.contains("more than one instance"), "{error}");
 }
 
+/// Instance 42, named `name`, reports old search modes once and the desired ones after that.
+/// Its edit form and its update are mounted.
+async fn mount_mode_change(server: &MockServer, name: &str, others: &[Value]) {
+    let status = |on: bool| {
+        let mut instances = vec![json!({
+            "id": 42, "name": name, "type": "sonarr",
+            "missing_enabled": on, "cutoff_enabled": false, "upgrade_enabled": on,
+        })];
+        instances.extend_from_slice(others);
+        ResponseTemplate::new(200).set_body_json(json!({ "instances": instances }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(status(false))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(status(true))
+        .mount(server)
+        .await;
+    let url = "http://sonarr-1.media.svc:8989";
+    let html = form_html(name, "sonarr", url, 42, false, false, false);
+    mount_edit_form(server, 42, html).await;
+    mount_update_ok(server, 42).await;
+}
+
 /// A mapping of `uid-sonarr-1` to 42, where instance 42 now has `name`.
 async fn mapped_to_42_named(server: &MockServer, name: &str) {
     mount_configmap_list(
@@ -787,20 +828,146 @@ async fn mapped_to_42_named(server: &MockServer, name: &str) {
 #[tokio::test]
 async fn adopt_existing_keeps_the_id_of_a_renamed_instance() {
     let server = MockServer::start().await;
-    mapped_to_42_named(&server, "renamed").await;
-    let url = "http://sonarr-1.media.svc:8989";
-    let html = form_html("renamed", "sonarr", url, 42, false, false, false);
-    mount_edit_form(&server, 42, html).await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
+    )
+    .await;
+    mount_mode_change(&server, "renamed", &[]).await;
+    mount_configmap_patch_ok(&server).await;
     mount_register_ok(&server).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    let app = app(false, Some(defaults(true, false, true)));
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
 
-    assert!(posted_paths(&server).await.is_empty());
+    assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
+}
+
+/// The URL that a saved map records for `uid-sonarr-1`.
+fn saved_url(patch: &str) -> String {
+    let body: Value = serde_json::from_str(patch).expect("patch body");
+    let data = body["data"]["registrations.json"]
+        .as_str()
+        .expect("map data");
+    let map: Value = serde_json::from_str(data).expect("map");
+    map["urls"]["uid-sonarr-1"]
+        .as_str()
+        .expect("a recorded URL for uid-sonarr-1")
+        .to_owned()
+}
+
+const APP_URL: &str = "http://sonarr-1.media.svc:8989";
+const OLD_URL: &str = "http://sonarr-1.media.svc:1234";
+
+/// The result of one sync pass over the mapped instance 42.
+struct Pass {
+    report: Vec<String>,
+    posted: Vec<String>,
+    saved: Vec<String>,
+}
+
+/// Run a sync where instance 42 is `name` of `kind` at `url`, and the map records `recorded`.
+async fn sync_mapped(name: &str, kind: &str, url: &str, recorded: Option<&str>) -> Pass {
+    let server = MockServer::start().await;
+    let mut map = json!({ "entries": { "uid-sonarr-1": 42 } });
+    if let Some(recorded) = recorded {
+        map["urls"] = json!({ "uid-sonarr-1": recorded });
+    }
+    mount_configmap_list(&server, configmap_list(map)).await;
+    mount_status(
+        &server,
+        json!([{ "id": 42, "name": name, "type": "sonarr" }]),
+    )
+    .await;
+    let html = form_html(name, kind, url, 42, false, false, false);
+    mount_edit_form(&server, 42, html).await;
+    mount_register_ok(&server).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let report = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .unwrap_or_else(|e| vec![e.as_ref().to_string()]);
+    Pass {
+        report,
+        posted: posted_paths(&server).await,
+        saved: saved_maps(&server).await,
+    }
+}
+
+#[tokio::test]
+async fn a_renamed_instance_with_the_recorded_url_is_not_registered_again() {
+    let pass = sync_mapped("renamed", "sonarr", OLD_URL, Some(OLD_URL)).await;
+
+    let report = pass.report.join(", ");
+    assert!(report.contains("id 42 has an old URL"), "{report}");
+    assert!(pass.posted.is_empty(), "{:?}", pass.posted);
+}
+
+#[tokio::test]
+async fn a_renamed_instance_that_is_not_proven_ours_is_left_alone() {
+    let other = "http://other.media.svc:8989";
+    for (kind, url, recorded) in [
+        ("sonarr", other, Some(OLD_URL)),
+        ("radarr", OLD_URL, Some(OLD_URL)),
+        ("sonarr", OLD_URL, None),
+    ] {
+        let pass = sync_mapped("renamed", kind, url, recorded).await;
+
+        assert_eq!(pass.posted, ["/settings/instances"], "{kind} {url}");
+    }
+}
+
+#[tokio::test]
+async fn a_corrected_instance_updates_the_recorded_url() {
+    for name in ["renamed", "sonarr-1"] {
+        let pass = sync_mapped(name, "sonarr", APP_URL, Some(OLD_URL)).await;
+
+        assert!(pass.report.is_empty(), "{name}: {:?}", pass.report);
+        assert_eq!(pass.saved.len(), 1, "{name}: {:?}", pass.saved);
+        assert_eq!(saved_url(&pass.saved[0]), APP_URL, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_url_that_is_not_the_url_of_the_app_is_not_recorded() {
+    let typed = "http://user:secret@elsewhere:8989";
+
+    let pass = sync_mapped("sonarr-1", "sonarr", typed, None).await;
+
+    assert!(pass.saved.is_empty(), "{:?}", pass.saved);
+    assert!(pass.report.is_empty(), "{:?}", pass.report);
+}
+
+#[tokio::test]
+async fn an_instance_that_keeps_its_name_and_an_old_url_is_reported() {
+    let pass = sync_mapped("sonarr-1", "sonarr", OLD_URL, Some(OLD_URL)).await;
+
+    let report = pass.report.join(", ");
+    assert!(report.contains("id 42 has an old URL"), "{report}");
+}
+
+#[tokio::test]
+async fn a_failed_url_read_does_not_fail_the_sync() {
+    let server = MockServer::start().await;
+    mapped_to_42_named(&server, "sonarr-1").await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+    let report = adopt_existing(&client, &app(false, None), &houndarr, &apps)
+        .await
+        .expect("sync ok");
+
+    assert!(report.is_empty(), "{report:?}");
+    assert!(saved_maps(&server).await.is_empty());
 }
 
 #[tokio::test]
@@ -827,29 +994,28 @@ async fn adopt_existing_keeps_the_mapping_when_the_edit_form_read_fails() {
 #[tokio::test]
 async fn adopt_existing_manages_a_mapped_instance_whose_name_has_a_twin() {
     let server = MockServer::start().await;
+    mount_configmap_patch_ok(&server).await;
     mount_configmap_list(
         &server,
         configmap_list(json!({ "entries": { "uid-sonarr-1": 42 } })),
     )
     .await;
-    let twin = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
-    let other = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
-    mount_status(&server, json!([twin, other])).await;
+    let twin = json!({ "id": 43, "name": "sonarr-1", "type": "sonarr" });
+    mount_mode_change(&server, "sonarr-1", &[twin]).await;
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
+    let app = app(false, Some(defaults(true, false, true)));
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    adopt_existing(&client, &app, &houndarr, &apps)
         .await
         .expect("sync ok");
 
-    let posted = posted_paths(&server).await;
-    assert!(
-        !posted.iter().any(|p| p == "/settings/instances"),
-        "{posted:?}"
-    );
-    let requests = server.received_requests().await.expect("requests");
-    assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
+    assert_eq!(posted_paths(&server).await, ["/settings/instances/42"]);
+    // The one write records the URL of the mapping, and keeps the instance.
+    let saved = saved_maps(&server).await;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved_url(&saved[0]), "http://sonarr-1.media.svc:8989");
 }
 
 #[tokio::test]
@@ -1002,9 +1168,12 @@ async fn an_accepted_retry_clears_the_refusal_before_the_id_read() {
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    adopt_existing(&client, &app(false, None), &houndarr, &apps)
+    let error = adopt_existing(&client, &app(false, None), &houndarr, &apps)
         .await
         .expect_err("the read-back fails");
+    let message = error.to_string();
+    assert!(message.contains("read back sonarr-1: "), "{message}");
+    assert!(message.contains("500"), "{message}");
 
     let saved = saved_maps(&server).await;
     let last = saved.last().expect("a write");
@@ -1161,11 +1330,110 @@ async fn adopt_existing_saves_the_left_instance_when_it_adopts_the_new_name() {
     let houndarr = houndarr_client(&server).await;
     let apps = [discovered("sonarr-1", AppType::Sonarr)];
 
-    let _ = adopt_existing(&client, &app(true, None), &houndarr, &apps).await;
+    let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect("adopt");
 
-    let saved = saved_maps(&server).await;
-    assert!(
-        saved.iter().any(|body| body.contains("orphaned")),
-        "{saved:?}"
+    assert_eq!(
+        unmanaged,
+        ["old-name (Houndarr id 42, not managed by any app)"]
     );
+    let saved = last_saved_map(&server).await;
+    assert_eq!(saved["entries"], json!({ "uid-sonarr-1": 43 }));
+    assert_eq!(saved["orphaned"], json!({ "42": "sonarr" }));
+}
+
+/// The registration map of the last write.
+async fn last_saved_map(server: &MockServer) -> Value {
+    let saved = saved_maps(server).await;
+    let body: Value = serde_json::from_str(saved.last().expect("a write")).expect("body");
+    serde_json::from_str(body["data"]["registrations.json"].as_str().expect("map")).expect("map")
+}
+
+#[tokio::test]
+async fn an_orphan_that_an_app_manages_again_leaves_the_record() {
+    let server = MockServer::start().await;
+    mount_configmap_list(
+        &server,
+        configmap_list(json!({
+            "entries": { "uid-sonarr-1": 42 }, "orphaned": { "42": "sonarr" }
+        })),
+    )
+    .await;
+    let instance = json!({ "id": 42, "name": "sonarr-1", "type": "sonarr" });
+    // Radarr runs after Sonarr, so its adoption writes the map after the record is dropped.
+    let other = json!({ "id": 44, "name": "radarr-1", "type": "radarr" });
+    mount_status(&server, json!([instance, other])).await;
+    let url = "http://radarr-1.media.svc:8989";
+    let html = form_html("radarr-1", "radarr", url, 44, false, false, false);
+    mount_edit_form(&server, 44, html).await;
+    mount_configmap_patch_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let houndarr = houndarr_client(&server).await;
+    let apps = [
+        discovered("sonarr-1", AppType::Sonarr),
+        discovered("radarr-1", AppType::Radarr),
+    ];
+
+    let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+        .await
+        .expect("adopt");
+
+    assert!(unmanaged.is_empty(), "{unmanaged:?}");
+    let saved = last_saved_map(&server).await;
+    assert_eq!(saved.get("orphaned"), None, "{saved}");
+}
+
+#[tokio::test]
+async fn an_instance_with_another_name_or_url_is_not_adopted() {
+    for (name, url) in [
+        ("other", "http://sonarr-1.media.svc:8989"),
+        ("sonarr-1", "http://elsewhere.media.svc:8989"),
+    ] {
+        let server = MockServer::start().await;
+        mount_configmap_not_found(&server).await;
+        let listed = json!([{ "id": 42, "name": "sonarr-1", "type": "sonarr",
+                              "missing_enabled": false, "cutoff_enabled": false,
+                              "upgrade_enabled": false }]);
+        mount_status(&server, listed).await;
+        let form = form_html(name, "sonarr", url, 42, false, false, false);
+        mount_edit_form(&server, 42, form).await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let houndarr = houndarr_client(&server).await;
+        let apps = [discovered("sonarr-1", AppType::Sonarr)];
+
+        let unmanaged = adopt_existing(&client, &app(true, None), &houndarr, &apps)
+            .await
+            .expect("sync ok");
+
+        assert_eq!(unmanaged, ["sonarr-1"], "{name} {url}");
+        assert!(saved_maps(&server).await.is_empty(), "{name} {url}");
+    }
+}
+
+#[tokio::test]
+async fn a_connect_failure_is_a_rejection() {
+    let client = servarr_api::HttpClient::new("http://127.0.0.1:1", None).expect("a client");
+    let error = client
+        .get::<Value>("api")
+        .await
+        .expect_err("nothing listens");
+
+    assert!(super::is_rejection(&error), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_failure_after_a_sent_request_is_not_a_rejection() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not JSON"))
+        .mount(&server)
+        .await;
+    let client = servarr_api::HttpClient::new(&server.uri(), None).expect("a client");
+    let error = client
+        .get::<Value>("api")
+        .await
+        .expect_err("the body is not JSON");
+
+    assert!(!super::is_rejection(&error), "{error:?}");
 }

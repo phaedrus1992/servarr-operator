@@ -4,9 +4,9 @@ use tracing::debug;
 
 use crate::env::EnvError;
 
-pub(super) const DEFAULT_WEBHOOK_PORT: u16 = 9443;
+const DEFAULT_WEBHOOK_PORT: u16 = 9443;
 
-pub(super) const DEFAULT_TLS_DIR: &str = "/etc/webhook/tls";
+const DEFAULT_TLS_DIR: &str = "/etc/webhook/tls";
 
 /// Configuration for the webhook server.
 #[derive(Clone, Debug)]

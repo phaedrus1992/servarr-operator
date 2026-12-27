@@ -11,11 +11,11 @@ pub(super) mod report;
 /// For large batches (hundreds of torrents) the verify itself can take minutes, so the
 /// poll window must cover that (#537). 100 attempts × 500ms = 50s total, enough for
 /// batches of several hundred torrents to complete verification.
-pub(super) const VERIFY_POLL_ATTEMPTS: u8 = 100;
-pub(super) const VERIFY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const VERIFY_POLL_ATTEMPTS: u8 = 100;
+const VERIFY_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Transmission RPC status codes meaning "still hash-checking" (queued-to-verify, verifying).
-pub(super) const CHECKING_STATUSES: [i64; 2] = [1, 2];
+const CHECKING_STATUSES: [i64; 2] = [1, 2];
 
 /// `torrent-get` fields needed for self-heal detection and polling. A single shared list (not
 /// duplicated per call site) so `hashString` can never silently drop from one of the two calls —
@@ -38,9 +38,9 @@ pub(super) const TORRENT_HEALTH_FIELDS: [&str; 8] = [
 /// `errorString` text controlled by the torrent's tracker, not the local filesystem — matching
 /// on those would let a hostile tracker trigger removal of a perfectly healthy torrent by
 /// returning "no data found" in a `failure reason`/`warning message` (#483).
-pub(super) const TR_STAT_LOCAL_ERROR: i64 = 3;
+const TR_STAT_LOCAL_ERROR: i64 = 3;
 /// Transmission status for a stopped torrent.
-pub(super) const TR_STAT_STOPPED: i64 = 0;
+const TR_STAT_STOPPED: i64 = 0;
 
 /// Build an `Unknown` `DownloadDataHealthy` condition — used for every non-destructive
 /// failure path in [`check_download_client_health`] so a swallowed error still surfaces on
@@ -50,7 +50,7 @@ pub(super) const TR_STAT_STOPPED: i64 = 0;
 /// the struct directly. A direct struct literal would accept a raw `String` and skip the
 /// sanitized-message check that `Condition::ok` and `Condition::fail` enforce (#709), which
 /// would leave this the one unguarded way to write a tenant-visible Condition message. (#744)
-pub(super) fn download_health_unknown(
+fn download_health_unknown(
     reason: &str,
     message: impl Into<TenantSafeMessage>,
     now: &str,
@@ -160,7 +160,7 @@ pub(super) fn split_missing_hash(
 
 const MIN_TORRENTS_FOR_DIR_CHECK: usize = 2;
 
-pub(super) fn is_checking(t: &servarr_api::TorrentInfo) -> bool {
+fn is_checking(t: &servarr_api::TorrentInfo) -> bool {
     t.status
         .is_some_and(|status| CHECKING_STATUSES.contains(&status))
 }

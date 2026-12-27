@@ -4,6 +4,7 @@
 //! sync, and converts the result into a status condition. Returns `None` when
 //! the sync does not apply.
 
+use super::houndarr_login::Reach;
 use kube::runtime::events::Recorder;
 use kube::{Client, ResourceExt};
 use servarr_api::TenantSafeMessage;
@@ -11,6 +12,7 @@ use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
 use super::cleanuparr_bootstrap;
 use super::cross_app::{sync_cleanuparr_apps, sync_houndarr_apps};
+use super::discovery::with_skipped_suffix;
 use super::houndarr_bootstrap;
 use super::prowlarr_sync::sync_prowlarr_apps;
 use super::seerr_sync::sync_seerr_servers;
@@ -104,12 +106,16 @@ pub(super) async fn maybe_sync_bazarr(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_bazarr_apps(client, app, target_ns, base_url_override).await;
+    let ok_message = with_skipped(
+        "Bazarr sync complete",
+        result.as_deref().unwrap_or_default(),
+    );
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::BAZARR_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new("Sonarr and Radarr configured in Bazarr"),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Bazarr sync failed",
         },
@@ -135,12 +141,16 @@ pub(super) async fn maybe_sync_subgen(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_subgen_jellyfin(client, app, target_ns, base_url_override).await;
+    let ok_message = with_skipped(
+        "Jellyfin env vars injected into Subgen Deployment",
+        result.as_deref().unwrap_or_default(),
+    );
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::SUBGEN_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new("Jellyfin env vars injected into Subgen Deployment"),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Subgen Jellyfin sync failed",
         },
@@ -166,20 +176,32 @@ pub(super) async fn maybe_sync_maintainerr(
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
     let result = sync_maintainerr_servers(client, app, target_ns, base_url_override).await;
+    let ok_message = maintainerr_synced(result.as_deref().unwrap_or_default());
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::MAINTAINERR_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new(
-                "Sonarr, Radarr, Seerr, Tautulli, and Plex synced into Maintainerr",
-            ),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Maintainerr sync failed",
         },
         &app.name_any(),
         &now,
     ))
+}
+
+/// The message of a successful sync, which names each app that the sync skipped.
+fn maintainerr_synced(skipped: &[String]) -> TenantSafeMessage {
+    with_skipped(
+        "The apps of the namespace are synced into Maintainerr",
+        skipped,
+    )
+}
+
+/// The message of a sync that worked, with each app that it skipped.
+fn with_skipped(synced: &str, skipped: &[String]) -> TenantSafeMessage {
+    TenantSafeMessage::new(with_skipped_suffix(synced.to_string(), skipped))
 }
 
 /// Run the Cleanuparr cross-app sync when the app is a Cleanuparr with sync enabled.
@@ -230,7 +252,7 @@ pub(super) async fn maybe_sync_houndarr(
     app: &ServarrApp,
     ns: &str,
     bootstrap: &houndarr_bootstrap::Outcome,
-    base_url_override: Option<&str>,
+    reach: Reach<'_>,
 ) -> Vec<Condition> {
     if let Some(wait) = houndarr_bootstrap::sync_wait_condition(app, bootstrap) {
         return vec![wait];
@@ -246,7 +268,7 @@ pub(super) async fn maybe_sync_houndarr(
     }
     let target_ns = sync_spec.namespace_scope.as_deref().unwrap_or(ns);
     let now = chrono_now();
-    let sync_result = sync_houndarr_apps(client, app, target_ns, base_url_override).await;
+    let sync_result = sync_houndarr_apps(client, app, target_ns, &reach).await;
     let sync_condition = result_to_condition(
         sync_result.as_ref().map(|_| ()).map_err(|e| e.clone()),
         ConditionSpec {
@@ -269,7 +291,7 @@ pub(super) async fn maybe_sync_houndarr(
         Ok(unmanaged) => Condition::ok(
             condition_types::EXISTING_REGISTRATION_UNMANAGED,
             "InstancesUnmanaged",
-            TenantSafeMessage::new(format!("Not managed: {}", unmanaged.join(", "))),
+            TenantSafeMessage::new(format!("Check in Houndarr: {}", unmanaged.join(", "))),
             &now,
         ),
         Err(_) => Condition::unknown(
@@ -287,6 +309,7 @@ pub(super) async fn maybe_sync_houndarr(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::login_hold::LoginHolds;
     use crate::testutils::build_mock_client;
     use kube::runtime::events::Recorder;
     use servarr_crds::v1alpha1::{
@@ -308,20 +331,34 @@ mod tests {
     fn no_bootstrap() -> cleanuparr_bootstrap::Outcome {
         cleanuparr_bootstrap::Outcome {
             condition: None,
-            key_ready: false,
+            ready: false,
             retry: None,
         }
+    }
+
+    fn unheld(holds: &LoginHolds) -> Reach<'_> {
+        Reach { url: None, holds }
     }
 
     fn no_houndarr_bootstrap() -> houndarr_bootstrap::Outcome {
         houndarr_bootstrap::Outcome {
             condition: None,
-            login_ready: false,
+            ready: false,
             retry: None,
         }
     }
 
     // ---- Prowlarr sync (#977) ----
+
+    #[test]
+    fn the_maintainerr_message_names_each_skipped_instance() {
+        let skipped = ["seerr b".to_string(), "tautulli c".to_string()];
+
+        let message = maintainerr_synced(&skipped);
+
+        assert!(message.as_ref().ends_with("Skipped: seerr b, tautulli c"));
+        assert!(!maintainerr_synced(&[]).as_ref().contains("Skipped"));
+    }
 
     #[tokio::test]
     async fn prowlarr_sync_returns_none_for_wrong_app_type() {
@@ -643,8 +680,14 @@ mod tests {
             },
         );
         app.spec.houndarr_sync = Some(HoundarrSyncSpec::default());
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -658,8 +701,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -677,8 +726,14 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        let result =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
+        let result = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(result.is_empty());
     }
 
@@ -820,7 +875,7 @@ mod tests {
         let client = build_mock_client("http://localhost:1").await;
         let blocking = cleanuparr_bootstrap::Outcome {
             condition: Some(Condition::default()),
-            key_ready: false,
+            ready: false,
             retry: None,
         };
         let mut app = ServarrApp::new(
@@ -858,8 +913,14 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        let conditions =
-            maybe_sync_houndarr(&client, &app, "test", &no_houndarr_bootstrap(), None).await;
+        let conditions = maybe_sync_houndarr(
+            &client,
+            &app,
+            "test",
+            &no_houndarr_bootstrap(),
+            unheld(&LoginHolds::default()),
+        )
+        .await;
         assert!(!conditions.is_empty(), "the sync ran");
         let condition = conditions[0].clone();
         assert_sync_failed(condition, condition_types::HOUNDARR_SYNC_READY);

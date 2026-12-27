@@ -428,6 +428,10 @@ async fn a_rejected_write_names_the_section_and_stops_before_enabling() {
     let message = result.expect_err("failure").message;
     assert!(message.contains("failed: [contentBlocker]"), "{message}");
     assert!(
+        message.contains("no cleaner or content blocker was turned on"),
+        "{message}"
+    );
+    assert!(
         !plan::is_enabled(&fake.queue.lock().expect("lock")),
         "enabling did not start"
     );
@@ -452,7 +456,8 @@ async fn an_absent_cleanuparr_object_makes_no_request() {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
     let mut legacy = app(CleanuparrConfig::default());
     legacy.spec.app_config = None;
-    let bootstrap = cleanuparr_bootstrap::run(&client, &legacy, Some(&server.uri())).await;
+    let bootstrap =
+        cleanuparr_bootstrap::run(&client, &legacy, Some(&server.uri()), &Default::default()).await;
 
     let condition = check(&client, &legacy, &bootstrap, Some(&server.uri())).await;
 
@@ -477,7 +482,7 @@ async fn an_unfinished_bootstrap_stops_all_writes() {
             TenantSafeMessage::new("x"),
             "now",
         )),
-        key_ready: false,
+        ready: false,
         retry: None,
     };
 
@@ -506,7 +511,7 @@ async fn invalid_config_is_refused_without_a_request() {
     };
     let ready = Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     };
 
@@ -632,7 +637,7 @@ fn key_secret(value: &str) -> Value {
 fn ready() -> Outcome {
     Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     }
 }
@@ -813,6 +818,9 @@ async fn a_seeding_rule_that_differs_is_updated_in_place() {
         "maxRatio": 1, "minSeedTime": 0, "maxSeedTime": 168, "deleteSourceFiles": true,
         "priority": 4, "tagsAny": ["keep"]
     }]);
+    fake.own(
+        json!({format!("seeding/{CLIENT_ID}"): {"ids": ["5a1c0000-0000-0000-0000-000000000001"]}}),
+    );
     fake.mount(&server).await;
     mount_cluster(&server, json!([]), &[]).await;
     let cfg = only_rules(json!({"downloadCleaner": {"seedingRules": [
@@ -961,6 +969,9 @@ async fn a_rule_list_that_is_not_a_list_stops_every_queue_write() {
     assert!(!wrote(&server, "stall").await, "no copy of a rule is made");
     assert!(!wrote(&server, "queue_cleaner").await);
 }
+
+#[path = "cleanuparr_settings_tests/ownership.rs"]
+mod ownership;
 
 #[path = "cleanuparr_settings_tests/client_names.rs"]
 mod client_names;

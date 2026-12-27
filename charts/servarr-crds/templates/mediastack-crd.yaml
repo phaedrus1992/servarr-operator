@@ -409,7 +409,8 @@ spec:
                                 slowRules:
                                   description: |-
                                     Slow rules. Unset gives the rule `operator-slow`. An empty list makes no rule.
-                                    The operator never deletes or turns off a rule that it made before.
+                                    The operator turns off, and does not delete, a rule that it made when the rule leaves
+                                    the spec.
                                   items:
                                     description: A rule for a download that is too slow.
                                     properties:
@@ -465,7 +466,8 @@ spec:
                                 stallRules:
                                   description: |-
                                     Stall rules. Unset gives the rule `operator-stall`. An empty list makes no rule.
-                                    The operator never deletes or turns off a rule that it made before.
+                                    The operator turns off, and does not delete, a rule that it made when the rule leaves
+                                    the spec.
                                   items:
                                     description: A rule for a download that makes no progress.
                                     properties:
@@ -1194,7 +1196,9 @@ spec:
                             Take over Houndarr instances that exist by name but that the operator did not
                             create (#924). When false, such instances stay unmanaged and the operator
                             reports `ExistingRegistrationUnmanaged`. Adoption also needs an exact
-                            name/type/URL match and a unique upstream instance ID.
+                            name/type/URL match and a unique upstream instance ID. An instance of a
+                            registration that the operator started and did not record is adopted also
+                            when false, unless Houndarr refused that registration.
                           type: boolean
                         enabled:
                           default: false
@@ -1986,7 +1990,9 @@ spec:
                           description: Enable Subgen cross-app sync with Jellyfin.
                           type: boolean
                         namespaceScope:
-                          description: Namespace to discover Jellyfin in. Defaults to Subgen's own namespace.
+                          description: |-
+                            The operator refuses a namespace other than the one of Subgen, because the pod reads the
+                            Jellyfin API key from a Secret of its own namespace.
                           nullable: true
                           type: string
                       type: object
