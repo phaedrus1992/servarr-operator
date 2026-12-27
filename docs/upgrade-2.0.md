@@ -11,7 +11,8 @@
 2. Write a `FileServer` resource for those users.
 3. Move each Helm value under `node-feature-discovery` to `nfd`. The chart refuses the old key.
 4. Annotate each namespace that a `namespaceScope` names from another namespace. See [Sync into another namespace](configuration.md#sync-into-another-namespace).
-5. Upgrade `servarr-crds` first, then the operator. See [Installation: Upgrading](installation.md#upgrading).
+5. Check each Transmission app with no `adminCredentials`. It now refuses RPC clients outside `10.*`, `172.*`, and `192.168.*`. Set `adminCredentials`, or set `WHITELIST` in `env`. See [transmission](configuration.md#appconfig).
+6. Upgrade `servarr-crds` first, then the operator. See [Installation: Upgrading](installation.md#upgrading).
 
 ## What happens to each user
 

@@ -633,10 +633,12 @@ A `rpc-whitelist` of yours must also hold the addresses of the operator and of t
 The operator adds the loopback addresses `127.0.0.1` and `::1` for the health probe.
 With `rpc-host-whitelist-enabled`, the list must hold the Service name.
 The image turns the IP whitelist on only when the `WHITELIST` environment variable is set.
-When the app has no `adminCredentials`, the operator sets `WHITELIST` to `127.0.0.1,::1,10.*,172.*,192.168.*`.
+When the app has no `adminCredentials` and no `appConfig.transmission.auth`, the operator sets `WHITELIST` to `127.0.0.1,::1,10.*,172.*,192.168.*`.
 Transmission then refuses a client from another address range, such as `100.64.0.0/10` or an IPv6 pod network.
 Set `WHITELIST` in `env` to use another list.
-When the app has `adminCredentials`, the whitelist is off and the credentials control access.
+When the app has credentials, the whitelist is off unless `env` sets `WHITELIST`, and the credentials control access.
+The default list admits every pod of a `10.*`, `172.*`, or `192.168.*` network.
+Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
 
 When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
 The `RpcAuthEnforced` condition is `False` when Transmission accepts that request.
@@ -1302,6 +1304,8 @@ Without the annotation, the sync condition is `False` with reason `NamespaceNotA
 The operator needs `get` on `namespaces`, so upgrade the chart with the operator.
 An operator that watches one namespace has no such permission, and reports `NamespaceCheckFailed`.
 If you remove the annotation, the sync stops and the entries that it made stay.
+A delete of an app in that namespace then does not reach the instance, so remove its entry by hand.
+A new or removed annotation takes effect at the next reconcile, within five minutes.
 A sync within one namespace needs no annotation.
 
 ---
