@@ -1,0 +1,41 @@
+suite: optional values
+templates:
+  - templates/deployment.yaml
+  - templates/nodefeaturerules.yaml
+tests:
+  - it: sets no default storage class by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DEFAULT_CONFIG_STORAGE_CLASS
+          any: true
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/nodefeaturerules.yaml
+  - it: passes the default storage class to the operator
+    set:
+      defaultConfigStorageClass: openebs-hostpath
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DEFAULT_CONFIG_STORAGE_CLASS
+            value: openebs-hostpath
+        template: templates/deployment.yaml
+  - it: installs no GPU rule without NFD
+    set:
+      nfd.gpuRules.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/nodefeaturerules.yaml
+  - it: installs the GPU rules with NFD
+    set:
+      nfd.enabled: true
+      nfd.gpuRules.enabled: true
+    asserts:
+      - isKind:
+          of: NodeFeatureRule
+        template: templates/nodefeaturerules.yaml

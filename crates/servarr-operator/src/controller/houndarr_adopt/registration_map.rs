@@ -20,11 +20,15 @@ const MAP_KEY: &str = "registrations.json";
 /// One entry per managed instance. The operator writes an entry when it
 /// registers a new instance or adopts a name-only one, and reads it to find
 /// the instance to update on a later reconcile.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct RegistrationMap {
     /// The Kubernetes UID of each source app, mapped to its Houndarr ID.
     #[serde(default)]
     pub(super) entries: BTreeMap<String, i64>,
+    /// The last address of the app that the instance of each UID had. It proves that a
+    /// renamed instance with an old address is the one of the app (#1044).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) urls: BTreeMap<String, String>,
     /// The UIDs that the operator started to register and did not yet map.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) pending: BTreeSet<String>,
@@ -127,3 +131,7 @@ pub(super) async fn write_map(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "registration_map_tests.rs"]
+mod tests;

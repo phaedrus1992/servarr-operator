@@ -52,14 +52,14 @@ fn expired(previous: &BackupStatus) -> bool {
 }
 
 /// A pending backup command and what the settle step needs to know about it.
-pub(super) struct Pending<'a> {
+struct Pending<'a> {
     previous: &'a BackupStatus,
     id: i64,
     retention: u32,
 }
 
 /// The status and the command id of a backup that the app still runs.
-pub(super) fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> {
+fn pending_command(app: &ServarrApp) -> Option<(&BackupStatus, i64)> {
     let status = app.status.as_ref()?.backup_status.as_ref()?;
     Some((status, status.pending_command_id?))
 }
@@ -112,7 +112,7 @@ pub(super) fn base_url(app: &ServarrApp, base_url_override: Option<&str>) -> Opt
         return Some(url.to_owned());
     }
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let port = svc_spec.ports.first().map_or(80, |p| p.port);
+    let port = svc_spec.url_port();
     let ns = kube::ResourceExt::namespace(app).unwrap_or_else(|| "default".into());
     Some(format!("http://{app_name}.{ns}.svc:{port}"))
 }

@@ -401,3 +401,20 @@ proptest::proptest! {
         proptest::prop_assert_eq!(parse_quantity(&text), Err("is too large"));
     }
 }
+
+#[test]
+fn a_service_with_no_port_is_refused() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.service = Some(ServiceSpec {
+        ports: vec![],
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+
+    validate_port_ranges(&spec, &mut errors);
+
+    assert_eq!(
+        errors,
+        ["service.ports: give at least one port, or omit service"]
+    );
+}

@@ -4,6 +4,7 @@
 //! derived Secret as `password`, so the plaintext never reaches `settings.json`.
 
 use super::*;
+use crate::apply_error::apply_error;
 use k8s_openapi::api::core::v1::ObjectReference;
 use rand::distr::{Alphanumeric, SampleString as _};
 use servarr_resources::common::{RPC_PASSWORD_SECRET_SUFFIX, metadata};
@@ -92,8 +93,9 @@ async fn read_admin_password(
                     type_: EventType::Warning,
                     reason: "AdminCredentialsUnreadable",
                     note: TenantSafeMessage::new(format!(
-                        "The pod cannot start until the adminCredentials Secret has a readable \
-                         password: {}",
+                        "The RPC password is not updated, and a pod keeps the last one. A new pod \
+                         cannot start without a readable username, or when the app has no \
+                         rpc-password Secret yet. Correct the adminCredentials Secret: {}",
                         other.public_summary()
                     )),
                     action: "EnsureRpcPassword",
@@ -163,7 +165,7 @@ pub(super) async fn ensure_rpc_password_secret(
             &Patch::Apply(&secret),
         )
         .await
-        .map_err(Error::Kube)?;
+        .map_err(apply_error(format!("Secret {name}")))?;
     Ok(())
 }
 
@@ -588,7 +590,7 @@ mod tests {
 
         let err = run(&client, &app).await.unwrap_err();
 
-        assert!(matches!(err, Error::Kube(_)), "got {err:?}");
+        assert!(matches!(err, Error::Apply { .. }), "got {err:?}");
     }
 
     #[tokio::test]

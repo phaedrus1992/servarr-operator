@@ -157,6 +157,17 @@ pub struct ServiceSpec {
     pub ports: Vec<ServicePort>,
 }
 
+impl ServiceSpec {
+    /// The port of each URL to the app: the first one of the Service.
+    ///
+    /// The webhook refuses an empty list, and Kubernetes refuses a Service with no port. The
+    /// fallback is for an app that neither of them checks.
+    #[must_use]
+    pub fn url_port(&self) -> i32 {
+        self.ports.first().map_or(80, |p| p.port)
+    }
+}
+
 fn default_service_type() -> String {
     "ClusterIP".to_string()
 }
@@ -629,7 +640,8 @@ pub struct SubgenSyncSpec {
     /// Enable Subgen cross-app sync with Jellyfin.
     #[serde(default)]
     pub enabled: bool,
-    /// Namespace to discover Jellyfin in. Defaults to Subgen's own namespace.
+    /// The operator refuses a namespace other than the one of Subgen, because the pod reads the
+    /// Jellyfin API key from a Secret of its own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
 }
@@ -710,7 +722,9 @@ pub struct HoundarrSyncSpec {
     /// Take over Houndarr instances that exist by name but that the operator did not
     /// create (#924). When false, such instances stay unmanaged and the operator
     /// reports `ExistingRegistrationUnmanaged`. Adoption also needs an exact
-    /// name/type/URL match and a unique upstream instance ID.
+    /// name/type/URL match and a unique upstream instance ID. An instance of a
+    /// registration that the operator started and did not record is adopted also
+    /// when false, unless Houndarr refused that registration.
     #[serde(default)]
     pub adopt_existing_registrations: bool,
 }

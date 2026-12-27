@@ -1,5 +1,6 @@
 //! Registration of *arr apps into the companion apps Cleanuparr and Houndarr (#776, #789).
 
+use super::houndarr_login::{self, Reach};
 use kube::{Client, ResourceExt};
 use servarr_api::{HoundarrSearchModes, TenantSafeMessage};
 use servarr_crds::HoundarrSonarrSearchMode;
@@ -28,7 +29,7 @@ pub(super) struct SyncCounts {
     pub(super) registered: std::collections::HashMap<&'static str, u32>,
     pub(super) failures: u32,
     /// One entry per failure, with the kind, the instance, and a cause that a tenant may see.
-    pub(super) failed: Vec<String>,
+    failed: Vec<String>,
 }
 
 /// Log a failed registration change and keep it for the condition message.
@@ -257,7 +258,7 @@ pub(super) async fn sync_houndarr_apps(
     client: &Client,
     houndarr: &ServarrApp,
     target_ns: &str,
-    base_url_override: Option<&str>,
+    reach: &Reach<'_>,
 ) -> Result<Vec<String>, TenantSafeMessage> {
     let houndarr_name = houndarr.name_any();
     let ns = houndarr.namespace().unwrap_or_else(|| "default".into());
@@ -268,19 +269,12 @@ pub(super) async fn sync_houndarr_apps(
              set spec.adminCredentials.secretName",
         )
     })?;
-    let username = servarr_api::read_secret_key(client, &ns, creds_secret, "username")
+    let keys = ["username", "password"];
+    let account = servarr_api::read_secret_keys(client, &ns, creds_secret, keys)
         .await
         .map_err(|e| {
             TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin username: {}",
-                e.public_summary()
-            ))
-        })?;
-    let password = servarr_api::read_secret_key(client, &ns, creds_secret, "password")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Houndarr admin password: {}",
+                "failed to read the Houndarr admin account: {}",
                 e.public_summary()
             ))
         })?;
@@ -294,15 +288,13 @@ pub(super) async fn sync_houndarr_apps(
             "Houndarr service spec has no ports; check spec.service or app defaults",
         )
     })?;
-    let houndarr_url = base_url_override
+    let houndarr_url = reach
+        .url
         .map(str::to_owned)
         .unwrap_or_else(|| format!("http://{houndarr_app_name}.{ns}.svc:{port}"));
 
-    let houndarr_client = servarr_api::HoundarrClient::new(&houndarr_url, &username, &password)
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!("failed to log in to Houndarr: {}", e.log_summary()))
-        })?
+    let houndarr_client = houndarr_login::login(houndarr, reach.holds, &houndarr_url, &account)
+        .await?
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;

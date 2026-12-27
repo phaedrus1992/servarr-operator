@@ -8,7 +8,7 @@ use kube::Client;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::webhook::validation::validate_spec;
+use crate::webhook::validation::{validate_media_stack, validate_spec};
 
 #[derive(Clone)]
 pub(super) struct WebhookState {
@@ -75,14 +75,19 @@ pub(super) async fn validate_handler(
     };
 
     let uid = request.uid.clone();
-    let validation_result = validate_spec(
-        &request.object,
-        request.old_object.as_ref(),
-        &request.operation,
-        &request.namespace,
-        &_state.client,
-    )
-    .await;
+    let old_object = request.old_object.as_ref();
+    let validation_result = if request.object["kind"] == "MediaStack" {
+        validate_media_stack(&request.object, old_object)
+    } else {
+        validate_spec(
+            &request.object,
+            old_object,
+            &request.operation,
+            &request.namespace,
+            &_state.client,
+        )
+        .await
+    };
 
     let response = AdmissionReviewResponse {
         api_version: review.api_version,

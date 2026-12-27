@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use futures::StreamExt;
-use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Service};
-use kube::api::{Api, DeleteParams, ListParams, ObjectList, Patch, PatchParams};
+use k8s_openapi::api::core::v1::PersistentVolumeClaim;
+use kube::api::{Api, ListParams, ObjectList, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::watcher;
 use kube::{Client, Resource, ResourceExt};
@@ -27,6 +26,13 @@ use crate::metrics::{
 };
 use crate::stack_rejects;
 
+mod expand;
+mod nfs_server;
+mod rollout;
+mod status;
+use nfs_server::reconcile_nfs_server;
+use status::{patch_status, report_invalid};
+
 const FIELD_MANAGER: &str = "servarr-operator-stack";
 const TIER_TIMEOUT_SECS: i64 = 300; // 5 minutes
 
@@ -37,6 +43,19 @@ pub enum Error {
     /// needed for logging.
     #[error("Kubernetes API error: {}", kube_err_summary(.0))]
     Kube(#[source] kube::Error),
+    /// A failed apply names its object, so the log says which one to look at.
+    #[error("cannot apply {what}: {}", kube_err_summary(.source))]
+    Apply {
+        what: String,
+        #[source]
+        source: Box<kube::Error>,
+    },
+    #[error("cannot delete {what}: {}", kube_err_summary(.source))]
+    Delete {
+        what: String,
+        #[source]
+        source: Box<kube::Error>,
+    },
     #[error("Serialization error: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("Internal error: {0}")]
@@ -95,11 +114,23 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     info!(%name, %ns, "reconciling MediaStack");
     let start_time = std::time::Instant::now();
 
-    let defaults = stack.spec.defaults.as_ref();
+    // Each refusal must come before the first write, which is the NFS server.
+    let checked = expand::check_nfs(&stack.spec).and_then(|()| {
+        expand::expand_apps(&stack.spec, &name, &ns, stack.spec.nfs.as_ref()).map(|_| ())
+    });
+    if let Err(refusal) = checked {
+        return report_invalid(&stack, client, refusal).await;
+    }
 
     // Reconcile in-cluster NFS server StatefulSet and Service.
     // Returns the pod IP if the server is running (used below to bypass cluster DNS).
-    let nfs_pod_ip = reconcile_nfs_server(&stack, client, &name, &ns, &pp).await?;
+    // A refused delete of the server is returned after the apps and the status are done.
+    let (nfs_pod_ip, nfs_delete_failure) =
+        match reconcile_nfs_server(&stack, client, &name, &ns, &pp).await {
+            Ok(ip) => (ip, None),
+            Err(e @ Error::Delete { .. }) => (None, Some(e)),
+            Err(e) => return Err(e),
+        };
 
     // Build an effective NfsServerSpec: for in-cluster servers override the server
     // address with the pod IP so the kubelet can resolve it without cluster DNS.
@@ -116,59 +147,13 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
         _ => stack.spec.nfs.as_ref(),
     };
 
-    // Collect enabled apps and expand split4k entries
-    let mut expanded: Vec<(String, ServarrAppSpec, AppType, u8)> = Vec::new();
-    for app in stack.spec.apps.iter().filter(|a| a.enabled) {
-        match app.expand(&name, &ns, defaults, effective_nfs) {
-            Ok(pairs) => {
-                for (child_name, spec) in pairs {
-                    let tier = app.app.tier();
-                    let app_type = spec.app.clone();
-                    expanded.push((child_name, spec, app_type, tier));
-                }
-            }
-            Err(msg) => {
-                warn!(%name, error = %msg, "split4k validation failed");
-                let now = chrono_now();
-                let mut status = MediaStackStatus::default();
-                status.set_condition(Condition::fail(
-                    "Valid",
-                    "InvalidSplit4k",
-                    TenantSafeMessage::new(msg),
-                    &now,
-                ));
-                status.observed_generation = stack.metadata.generation.unwrap_or(0);
-                patch_status(client, &ns, &name, &status).await?;
-                increment_stack_reconcile_total("error");
-                return Ok(Action::requeue(Duration::from_secs(60)));
-            }
-        }
-    }
-
-    // Check for duplicate child names
-    {
-        let mut seen = HashSet::new();
-        for (child_name, _, _, _) in &expanded {
-            if !seen.insert(child_name.clone()) {
-                warn!(%name, child = %child_name, "duplicate app+instance in MediaStack");
-                let now = chrono_now();
-                let mut status = MediaStackStatus::default();
-                status.set_condition(Condition::fail(
-                    "Valid",
-                    "DuplicateApp",
-                    TenantSafeMessage::new(format!("Duplicate app+instance: {child_name}")),
-                    &now,
-                ));
-                status.observed_generation = stack.metadata.generation.unwrap_or(0);
-                patch_status(client, &ns, &name, &status).await?;
-                increment_stack_reconcile_total("error");
-                return Ok(Action::requeue(Duration::from_secs(60)));
-            }
-        }
-    }
+    let expanded = match expand::expand_apps(&stack.spec, &name, &ns, effective_nfs) {
+        Ok(expanded) => expanded,
+        Err(refusal) => return report_invalid(&stack, client, refusal).await,
+    };
 
     // Group by tier
-    let mut tiers: BTreeMap<u8, Vec<(String, ServarrAppSpec, AppType)>> = BTreeMap::new();
+    let mut tiers = rollout::Tiers::new();
     for (child_name, spec, app_type, tier) in expanded {
         tiers
             .entry(tier)
@@ -200,308 +185,14 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     let stuck_orphans =
         cleanup_orphaned_children(&sa_api, &pvc_api, &name, &desired_children, &existing).await;
 
-    let mut app_statuses: Vec<StackAppStatus> = Vec::new();
-    let mut ready_count: i32 = 0;
-    let mut current_tier: Option<u8> = None;
-    let mut all_previous_ready = true;
+    let rollout = rollout::roll_out(&stack, &sa_api, &pp, &tiers).await?;
 
-    // Previous-reconcile state needed for tier timeout logic.
-    let prev_current_tier = stack.status.as_ref().and_then(|s| s.current_tier);
-    let prev_tier_blocked_since = stack
-        .status
-        .as_ref()
-        .and_then(|s| s.tier_blocked_since.clone());
-    let prev_bypassed: HashSet<String> = stack
-        .status
-        .as_ref()
-        .map(|s| {
-            s.app_statuses
-                .iter()
-                .filter(|a| a.bypassed)
-                .map(|a| a.name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut rejected: Vec<String> = Vec::new();
-
-    // Iterate tiers in order
-    for (&tier, apps) in &tiers {
-        if tier > 0 && !all_previous_ready {
-            // Check if we should advance past this block due to timeout.
-            let timed_out = prev_tier_blocked_since
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_some_and(|since| {
-                    use chrono::Utc;
-                    (Utc::now() - since.with_timezone(&Utc)).num_seconds() >= TIER_TIMEOUT_SECS
-                });
-
-            if !timed_out {
-                // Previous tier not ready and not timed out — skip.
-                for (child_name, _, app_type) in apps {
-                    app_statuses.push(StackAppStatus {
-                        name: child_name.clone(),
-                        app_type: app_type.as_str().to_string(),
-                        tier,
-                        ready: false,
-                        enabled: true,
-                        bypassed: false,
-                    });
-                }
-                continue;
-            }
-
-            // Timeout elapsed: mark all currently-unready apps as bypassed so
-            // subsequent reconciles don't re-block on them.
-            warn!(
-                %name, tier,
-                timeout_secs = TIER_TIMEOUT_SECS,
-                "tier rollout timed out; advancing past unready apps"
-            );
-            for status in app_statuses.iter_mut() {
-                if !status.ready && !status.bypassed {
-                    status.bypassed = true;
-                }
-            }
-            all_previous_ready = true;
-        }
-
-        current_tier = Some(tier);
-
-        for (child_name, spec, app_type) in apps {
-            // Build child ServarrApp with ownerReferences and labels.
-            // A stack without a UID cannot own children; panic_in_result_fn
-            // denies the expect, so return an error instead.
-            let owner_ref = stack.controller_owner_ref(&()).ok_or(Error::Internal(
-                "MediaStack has no UID, so it cannot own child apps",
-            ))?;
-
-            let child = ServarrApp::new(child_name, spec.clone());
-            let mut child_value = serde_json::to_value(&child).map_err(Error::Serialization)?;
-
-            // Inject metadata. serde_json::to_value on a struct always produces
-            // an object, so these casts are guaranteed by the type system.
-            let child_obj = child_value.as_object_mut().ok_or(Error::Internal(
-                "serialized ServarrApp is not a JSON object",
-            ))?;
-            let meta = child_obj
-                .entry("metadata")
-                .or_insert_with(|| serde_json::json!({}));
-            let meta_obj = meta
-                .as_object_mut()
-                .ok_or(Error::Internal("metadata field is not a JSON object"))?;
-            meta_obj.insert("namespace".to_string(), serde_json::json!(ns));
-            meta_obj.insert(
-                "ownerReferences".to_string(),
-                serde_json::to_value(vec![&owner_ref]).map_err(Error::Serialization)?,
-            );
-            meta_obj.insert(
-                "labels".to_string(),
-                serde_json::json!({
-                    "servarr.dev/stack": name,
-                    "servarr.dev/tier": tier.to_string(),
-                    "app.kubernetes.io/managed-by": FIELD_MANAGER
-                }),
-            );
-
-            if let Err(e) = sa_api
-                .patch(child_name, &pp, &Patch::Apply(child_value))
-                .await
-            {
-                // One refused child must not stop the other apps (#931).
-                let Some(cause) = stack_rejects::rejection(&e) else {
-                    return Err(Error::Kube(e));
-                };
-                warn!(%name, child = %child_name, error = %kube_err_summary(&e),
-                    "the API server refused a child app");
-                rejected.push(format!("{child_name}: {cause}"));
-            }
-
-            // Read back child status.  Bypassed apps count as "ready" for tier
-            // advancement but the actual ready flag is preserved in status.
-            let was_bypassed = prev_bypassed.contains(child_name.as_str());
-            let actual_ready = read_child_ready(&sa_api, &name, child_name).await;
-
-            if actual_ready {
-                ready_count += 1;
-            }
-            if !actual_ready && !was_bypassed {
-                all_previous_ready = false;
-            }
-
-            app_statuses.push(StackAppStatus {
-                name: child_name.clone(),
-                app_type: app_type.as_str().to_string(),
-                tier,
-                ready: actual_ready,
-                enabled: true,
-                // Clear bypass once the app is actually ready.
-                bypassed: was_bypassed && !actual_ready,
-            });
-        }
-    }
-
-    // Add disabled apps to statuses
-    for app in &stack.spec.apps {
-        if !app.enabled {
-            app_statuses.push(StackAppStatus {
-                name: app.child_name(&name),
-                app_type: app.app.as_str().to_string(),
-                tier: app.app.tier(),
-                ready: false,
-                enabled: false,
-                bypassed: false,
-            });
-        }
-    }
-
-    // Compute phase (total_apps is the expanded count)
     let total_apps = desired_children.len() as i32;
-    let was_ready = stack
-        .status
-        .as_ref()
-        .is_some_and(|s| s.phase == StackPhase::Ready);
-
-    let phase = if total_apps == 0 {
-        StackPhase::Pending
-    } else if ready_count == total_apps {
-        StackPhase::Ready
-    } else if was_ready && ready_count < total_apps {
-        StackPhase::Degraded
-    } else if ready_count > 0 {
-        StackPhase::RollingOut
-    } else {
-        StackPhase::Pending
-    };
-
-    let now = chrono_now();
-
-    // Maintain tier_blocked_since: set when this tier first blocks, reset when
-    // the tier advances or all apps become ready.
-    let tier_blocked_since = if ready_count == total_apps {
-        None
-    } else if current_tier != prev_current_tier {
-        // Tier advanced — start a fresh timer for the new tier.
-        Some(now.clone())
-    } else if !all_previous_ready {
-        // Same tier, still blocked — preserve existing timer or start it.
-        prev_tier_blocked_since.or_else(|| Some(now.clone()))
-    } else {
-        None
-    };
-
-    let mut status = MediaStackStatus {
-        ready: phase == StackPhase::Ready,
-        phase: phase.clone(),
-        current_tier,
-        total_apps,
-        ready_apps: ready_count,
-        app_statuses,
-        conditions: Vec::new(),
-        observed_generation: stack.metadata.generation.unwrap_or(0),
-        tier_blocked_since,
-    };
-
-    status.set_condition(Condition::ok(
-        "Valid",
-        "Valid",
-        TenantSafeMessage::new("Spec is valid"),
-        &now,
-    ));
-    status.set_condition(stack_rejects::condition(&rejected, &now));
-
-    if stuck_orphans.is_empty() {
-        status.set_condition(Condition::ok(
-            "OrphanCleanupHealthy",
-            "NoStuckOrphans",
-            TenantSafeMessage::new("no orphaned children awaiting PVC detach"),
-            &now,
-        ));
-    } else {
-        // #610: distinguish a permission denial (won't self-resolve without a manual fix) from
-        // a transient failure (may clear on its own next reconcile) so on-call doesn't have to
-        // guess from operator logs alone. "Permission fix" rather than "RBAC fix": a 401/403 can
-        // also come from an expired credential, a ResourceQuota, or an admission policy, not
-        // only a Role/RoleBinding.
-        let mut causes = Vec::new();
-        if !stuck_orphans.forbidden.is_empty() {
-            causes.push(format!(
-                "{} awaiting a manual permission fix (will not self-resolve on retry): {}",
-                stuck_orphans.forbidden.len(),
-                stuck_orphans.forbidden.join(", ")
-            ));
-        }
-        if !stuck_orphans.transient.is_empty() {
-            causes.push(format!(
-                "{} awaiting retry (may self-resolve): {}",
-                stuck_orphans.transient.len(),
-                stuck_orphans.transient.join(", ")
-            ));
-        }
-        if !stuck_orphans.delete_failed.is_empty() {
-            // #722: detach succeeded here -- the child delete itself failed, so this bucket
-            // needs its own message rather than being folded into "awaiting PVC detach".
-            causes.push(format!(
-                "{} whose delete failed after a successful PVC detach (will retry next \
-                 reconcile): {}",
-                stuck_orphans.delete_failed.len(),
-                stuck_orphans.delete_failed.join(", ")
-            ));
-        }
-        status.set_condition(Condition::fail(
-            "OrphanCleanupHealthy",
-            "PvcDetachFailed",
-            TenantSafeMessage::new(format!(
-                "{} orphaned child(ren) not yet cleaned up: {}",
-                stuck_orphans.len(),
-                causes.join("; ")
-            )),
-            &now,
-        ));
-    }
-
-    match &phase {
-        StackPhase::Ready => {
-            status.set_condition(Condition::ok(
-                "Ready",
-                "AllAppsReady",
-                TenantSafeMessage::new(format!("{ready_count}/{total_apps} apps ready")),
-                &now,
-            ));
-        }
-        StackPhase::RollingOut => {
-            status.set_condition(Condition::fail(
-                "Ready",
-                "RollingOut",
-                TenantSafeMessage::new(format!(
-                    "{ready_count}/{total_apps} apps ready, rolling out tier {}",
-                    current_tier.unwrap_or(0)
-                )),
-                &now,
-            ));
-        }
-        StackPhase::Degraded => {
-            status.set_condition(Condition::fail(
-                "Ready",
-                "Degraded",
-                TenantSafeMessage::new(format!(
-                    "{ready_count}/{total_apps} apps ready (was fully ready)"
-                )),
-                &now,
-            ));
-        }
-        StackPhase::Pending => {
-            status.set_condition(Condition::fail(
-                "Ready",
-                "Pending",
-                TenantSafeMessage::new("No apps ready yet"),
-                &now,
-            ));
-        }
-    }
-
+    let status = status::rolled_out(&stack, rollout, total_apps, &stuck_orphans);
     patch_status(client, &ns, &name, &status).await?;
+    if let Some(e) = nfs_delete_failure {
+        return Err(e);
+    }
 
     // Update managed-stacks gauge
     let gauge_api = if let Some(ref ns) = ctx.watch_namespace {
@@ -515,7 +206,9 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
     observe_stack_reconcile_duration(duration);
     increment_stack_reconcile_total("success");
 
-    info!(%name, %phase, ready = ready_count, total = total_apps, "MediaStack reconciliation complete");
+    let phase = status.phase;
+    info!(%name, %phase, ready = status.ready_apps, total = total_apps,
+        "MediaStack reconciliation complete");
 
     // Requeue interval based on phase
     let requeue = match phase {
@@ -555,111 +248,6 @@ async fn update_managed_stacks_gauge(gauge_api: &Api<MediaStack>) {
     }
 }
 
-/// Apply (or clean up) the in-cluster NFS server StatefulSet and Service.
-///
-/// When `nfs.deploy_in_cluster()` is true, both resources are created/updated
-/// via server-side apply. When NFS is absent or external, any previously-created
-/// in-cluster resources are deleted so they don't linger.
-///
-/// Returns the NFS server pod IP if the pod is currently running, or `None`
-/// if the pod is not yet scheduled/running. Callers should use this IP directly
-/// instead of the service hostname because the kubelet mounts volumes from the
-/// host network namespace where cluster-internal DNS may not be available.
-async fn reconcile_nfs_server(
-    stack: &MediaStack,
-    client: &Client,
-    name: &str,
-    ns: &str,
-    pp: &PatchParams,
-) -> Result<Option<String>, Error> {
-    let nfs_name = format!("{name}-nfs-server");
-    let ss_api = Api::<StatefulSet>::namespaced(client.clone(), ns);
-    let svc_api = Api::<Service>::namespaced(client.clone(), ns);
-
-    let deploy = stack
-        .spec
-        .nfs
-        .as_ref()
-        .is_some_and(|n| n.deploy_in_cluster());
-
-    if deploy {
-        // `deploy` is true only when `spec.nfs` is Some, so the as_ref()
-        // cannot be None here. panic_in_result_fn denies the expect, so
-        // return an error instead.
-        let Some(nfs) = stack.spec.nfs.as_ref() else {
-            return Err(Error::Internal(
-                "in-cluster deploy requested but spec.nfs is absent",
-            ));
-        };
-        let owner_ref = stack.controller_owner_ref(&()).ok_or(Error::Internal(
-            "MediaStack has no UID, so it cannot own the NFS server",
-        ))?;
-
-        let statefulset =
-            servarr_resources::nfs_server::build_statefulset(name, ns, nfs, owner_ref.clone());
-        let service = servarr_resources::nfs_server::build_service(name, ns, owner_ref);
-
-        ss_api
-            .patch(
-                &nfs_name,
-                pp,
-                &Patch::Apply(serde_json::to_value(&statefulset).map_err(Error::Serialization)?),
-            )
-            .await
-            .map_err(Error::Kube)?;
-
-        svc_api
-            .patch(
-                &nfs_name,
-                pp,
-                &Patch::Apply(serde_json::to_value(&service).map_err(Error::Serialization)?),
-            )
-            .await
-            .map_err(Error::Kube)?;
-
-        info!(%name, %ns, "applied NFS server StatefulSet and Service");
-
-        // Look up the pod IP of the running NFS server pod.  The kubelet mounts
-        // volumes from the host network namespace where cluster-internal DNS may
-        // not resolve.  Using the pod IP directly bypasses that limitation.
-        let pod_api = Api::<Pod>::namespaced(client.clone(), ns);
-        let pod_name = format!("{nfs_name}-0");
-        let pod_ip = pod_api
-            .get_opt(&pod_name)
-            .await
-            .map_err(Error::Kube)?
-            .and_then(|p| p.status?.pod_ip);
-
-        if let Some(ref ip) = pod_ip {
-            info!(%name, %ns, pod_ip = %ip, "NFS server pod IP resolved");
-        } else {
-            info!(%name, %ns, "NFS server pod not yet running; will retry");
-        }
-
-        return Ok(pod_ip);
-    }
-
-    // NFS disabled or external — remove any in-cluster resources.
-    for result in [
-        ss_api
-            .delete(&nfs_name, &DeleteParams::default())
-            .await
-            .map(|_| ()),
-        svc_api
-            .delete(&nfs_name, &DeleteParams::default())
-            .await
-            .map(|_| ()),
-    ] {
-        if let Err(e) = result
-            && !is_not_found(&e)
-        {
-            warn!(%name, error = %kube_err_summary(&e), "failed to delete NFS server resource");
-        }
-    }
-
-    Ok(None)
-}
-
 /// Whether `e` proves the target the caller just tried to patch/delete is already gone, so the
 /// caller can drop it silently instead of warning.
 ///
@@ -675,8 +263,6 @@ fn is_not_found(e: &kube::Error) -> bool {
     servarr_api::k8s::is_kube_not_found(e)
 }
 
-/// Detaches the ownerReference from each named PVC, returning the most severe failure
-/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 /// Whether `pvc`'s ownerReferences include `child_uid`. Used by the #719 fallback lookup to
 /// scope a namespace-wide PVC list down to only what this specific child actually owns --
 /// stricter than a label match, which a third-party PVC (e.g. from Helm) could satisfy without
@@ -691,20 +277,62 @@ fn pvc_owned_by(pvc: &PersistentVolumeClaim, child_uid: Option<&str>) -> bool {
         .is_some_and(|refs| refs.iter().any(|r| r.uid == uid))
 }
 
+fn is_invalid(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(response) if response.code == 422)
+}
+
+async fn still_owned(
+    pvc_api: &Api<PersistentVolumeClaim>,
+    pvc_name: &str,
+    uid: &str,
+) -> Result<bool, kube::Error> {
+    let pvc = pvc_api.get_opt(pvc_name).await?;
+    Ok(pvc.is_some_and(|pvc| pvc_owned_by(&pvc, Some(uid))))
+}
+
+/// Detaches the ownerReference from each named PVC, returning the most severe failure
+/// encountered (if any). A 404 is treated as "already detached", not a failure (#670).
 async fn detach_pvc_owner_refs<'a>(
     pvc_api: &Api<PersistentVolumeClaim>,
     name: &str,
     child_name: &str,
+    child_uid: Option<&str>,
     pvc_names: impl Iterator<Item = &'a str>,
 ) -> Option<DetachFailureCause> {
+    // With no UID the detach matches no owner, and the child delete then takes its PVCs.
+    let Some(uid) = child_uid else {
+        warn!(%name, child = %child_name, "cannot detach PVCs: the child has no UID");
+        return Some(DetachFailureCause::Transient);
+    };
     let mut detach_failure: Option<DetachFailureCause> = None;
     for pvc_name in pvc_names {
-        let detach = serde_json::json!({ "metadata": { "ownerReferences": null } });
-        match pvc_api
-            .patch(pvc_name, &PatchParams::default(), &Patch::Merge(detach))
-            .await
-        {
-            Ok(_) => {}
+        // `ownerReferences` merges by UID, so the other owners of the PVC stay.
+        let detach = serde_json::json!({ "metadata": { "ownerReferences": [
+            { "$patch": "delete", "uid": uid }
+        ] } });
+        let patched = pvc_api
+            .patch(pvc_name, &PatchParams::default(), &Patch::Strategic(detach))
+            .await;
+        let error = match patched {
+            Ok(_) => continue,
+            // The API server answers 422 when the PVC has no owner reference to delete.
+            Err(e) if is_invalid(&e) => match still_owned(pvc_api, pvc_name, uid).await {
+                Ok(false) => {
+                    debug!(
+                        %name, child = %child_name, pvc = %pvc_name,
+                        "PVC is gone or has no such owner"
+                    );
+                    continue;
+                }
+                Ok(true) => e,
+                Err(read_error) => {
+                    warn!(
+                        %name, pvc = %pvc_name, error = %kube_err_summary(&e),
+                        "cannot read the PVC after a refused detach"
+                    );
+                    read_error
+                }
+            },
             Err(e) if is_not_found(&e) => {
                 // #670: a 404 here is ambiguous by construction -- it could mean the PVC was
                 // already detached (a prior reconcile's patch already succeeded, or the PVC was
@@ -718,17 +346,17 @@ async fn detach_pvc_owner_refs<'a>(
                     "PVC ownerReference detach returned 404 -- already detached/deleted, or the \
                      computed PVC name never matched a real PVC"
                 );
+                continue;
             }
-            Err(e) => {
-                let cause = DetachFailureCause::from_kube_error(&e);
-                detach_failure = Some(detach_failure.map_or(cause, |prev| prev.most_severe(cause)));
-                warn!(
-                    %name, child = %child_name, pvc = %pvc_name,
-                    error = %kube_err_summary(&e), cause = cause.as_str(),
-                    "failed to detach PVC ownership before orphan cleanup"
-                );
-            }
-        }
+            Err(e) => e,
+        };
+        let cause = DetachFailureCause::from_kube_error(&error);
+        detach_failure = Some(detach_failure.map_or(cause, |prev| prev.most_severe(cause)));
+        warn!(
+            %name, child = %child_name, pvc = %pvc_name,
+            error = %kube_err_summary(&error), cause = cause.as_str(),
+            "failed to detach PVC ownership before orphan cleanup"
+        );
     }
     detach_failure
 }
@@ -867,7 +495,14 @@ async fn cleanup_orphaned_children(
                 // refused config claim still detaches its ownerReference instead of being
                 // garbage-collected with the child (#820).
                 let pvc_names: Vec<&str> = plan.claim_names.iter().map(String::as_str).collect();
-                detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter()).await
+                detach_pvc_owner_refs(
+                    pvc_api,
+                    name,
+                    &child_name,
+                    child.metadata.uid.as_deref(),
+                    pvc_names.into_iter(),
+                )
+                .await
             }
             Err(e) => {
                 // Not a `kube::Error` -- `pvc::build_all` has two independent causes (see its
@@ -900,8 +535,14 @@ async fn cleanup_orphaned_children(
                             .filter(|pvc| pvc_owned_by(pvc, child_uid))
                             .filter_map(|pvc| pvc.metadata.name.as_deref())
                             .collect();
-                        detach_pvc_owner_refs(pvc_api, name, &child_name, pvc_names.into_iter())
-                            .await
+                        detach_pvc_owner_refs(
+                            pvc_api,
+                            name,
+                            &child_name,
+                            child_uid,
+                            pvc_names.into_iter(),
+                        )
+                        .await
                     }
                     Err(list_err) => {
                         warn!(
@@ -941,29 +582,6 @@ async fn cleanup_orphaned_children(
         }
     }
     stuck_orphans
-}
-
-async fn patch_status(
-    client: &Client,
-    ns: &str,
-    name: &str,
-    status: &MediaStackStatus,
-) -> Result<(), Error> {
-    let stacks = Api::<MediaStack>::namespaced(client.clone(), ns);
-    let status_patch = serde_json::json!({
-        "apiVersion": "servarr.dev/v1alpha1",
-        "kind": "MediaStack",
-        "status": status,
-    });
-    stacks
-        .patch_status(
-            name,
-            &PatchParams::apply(FIELD_MANAGER).force(),
-            &Patch::Apply(status_patch),
-        )
-        .await
-        .map_err(Error::Kube)?;
-    Ok(())
 }
 
 pub fn error_policy(_stack: Arc<MediaStack>, error: &Error, _ctx: Arc<Context>) -> Action {
@@ -1088,6 +706,7 @@ mod tests {
             watch_namespace: None,
             app_api_base_override: None,
             event_publish_tasks: tokio_util::task::TaskTracker::new(),
+            login_holds: Default::default(),
             default_config_storage_class: None,
             operator_namespace: None,
         })
@@ -1223,6 +842,35 @@ mod tests {
         let result = reconcile_nfs_server(&stack, &client, "my-stack", "test", &pp).await;
         assert!(result.is_ok(), "should succeed even on 404: {result:?}");
         assert_eq!(result.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_nfs_delete_names_the_server() {
+        use servarr_crds::MediaStackSpec;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(2)
+            .mount(&mock_server)
+            .await;
+        let mut stack = MediaStack::new("my-stack", MediaStackSpec::default());
+        stack.metadata.namespace = Some("test".into());
+        let pp = PatchParams::apply(FIELD_MANAGER).force();
+
+        let error = reconcile_nfs_server(&stack, &client, "my-stack", "test", &pp)
+            .await
+            .expect_err("the delete is refused");
+
+        assert!(
+            error
+                .to_string()
+                .starts_with("cannot delete NFS server my-stack-nfs-server"),
+            "{error}"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -1864,3 +1512,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "media_stack_detach_tests.rs"]
+mod detach_tests;

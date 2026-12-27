@@ -2530,10 +2530,10 @@ async fn test_media_stack_reconcile_orphan_cleanup_runs_before_apply() {
     let strip_body: serde_json::Value = requests[strip_pvc_owner_idx]
         .body_json()
         .expect("PVC patch body should be valid JSON");
-    assert!(
-        strip_body["metadata"]["ownerReferences"].is_null(),
-        "PVC patch must null out ownerReferences to detach it from the deleted child, got: \
-         {strip_body}"
+    assert_eq!(
+        strip_body["metadata"]["ownerReferences"],
+        serde_json::json!([{ "$patch": "delete", "uid": "sa-uid-orphan" }]),
+        "the patch must remove the reference of the deleted child only, got: {strip_body}"
     );
 
     let delete_body: serde_json::Value = requests[delete_orphan_idx]
@@ -4478,4 +4478,96 @@ async fn test_media_stack_nfs_external_does_not_create_in_cluster_resources() {
         "external NFS reconcile should succeed, got: {result:?}"
     );
     // _ss_mock drop verifies expect(0)
+}
+
+/// The list failure of the finalizer step is the result of the pass, after the other steps.
+#[tokio::test]
+async fn a_failed_app_list_fails_the_pass_after_the_other_steps() {
+    let mock_server = MockServer::start().await;
+    mount_common_mocks(&mock_server, "test-sonarr", "test", "Sonarr").await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+        ))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&mock_server)
+        .await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let app = Arc::new(make_sonarr_app("test-sonarr", "test"));
+
+    let result = servarr_operator::controller::reconcile(app, ctx).await;
+
+    assert!(result.is_err(), "{result:?}");
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.url.path().ends_with("/test-sonarr/status")),
+        "the status update must still run"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_admin_secret_publishes_the_skipped_rollout() {
+    let mock_server = MockServer::start().await;
+    mount_common_mocks(&mock_server, "test-sonarr", "test", "Sonarr").await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/test/secrets/admin"))
+        .respond_with(ResponseTemplate::new(403))
+        .with_priority(1)
+        .mount(&mock_server)
+        .await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut app = make_sonarr_app("test-sonarr", "test");
+    app.spec.admin_credentials = serde_json::from_value(json!({ "secretName": "admin" })).ok();
+
+    let _ = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    assert!(
+        requests
+            .iter()
+            .any(|r| String::from_utf8_lossy(&r.body).contains("CredentialsRolloutSkipped")),
+        "the skipped rollout must be published"
+    );
+}
+
+#[tokio::test]
+async fn test_media_stack_reports_a_bad_nfs_storage_size() {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut stack = make_media_stack("my-stack", "test");
+    stack.spec.nfs =
+        Some(serde_json::from_value(json!({ "storageSize": "0" })).expect("a valid NFS spec"));
+    stack.status = Some(
+        serde_json::from_value(json!({ "phase": "Ready", "readyApps": 2, "totalApps": 2, "tierBlockedSince": "2026-01-01T00:00:00Z" }))
+            .expect("a valid status"),
+    );
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/mediastacks/my-stack/status",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(mediastack_response("my-stack", "test")),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let result = servarr_operator::media_stack_controller::reconcile(Arc::new(stack), ctx).await;
+
+    assert_eq!(result.ok(), Some(Action::requeue(Duration::from_secs(60))));
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    let [status] = requests.as_slice() else {
+        panic!("only the status is written, got {}", requests.len());
+    };
+    let body = String::from_utf8_lossy(&status.body);
+    assert!(body.contains(r#""reason":"InvalidNfs""#), "{body}");
+    assert!(body.contains("spec.nfs.storageSize"), "{body}");
+    assert!(body.contains("not reconciled"), "{body}");
+    assert!(body.contains(r#""readyApps":2"#), "{body}");
+    assert!(body.contains(r#""ready":false"#), "{body}");
+    assert!(body.contains(r#""phase":"Degraded""#), "{body}");
+    assert!(body.contains(r#""reason":"InvalidSpec""#), "{body}");
+    assert!(!body.contains("tierBlockedSince"), "{body}");
 }

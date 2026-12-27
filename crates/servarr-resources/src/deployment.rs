@@ -1,15 +1,16 @@
+mod env;
+mod pod;
+use env::build_env_vars;
+
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
     EnvVarSource, LocalObjectReference, NFSVolumeSource, PersistentVolumeClaimVolumeSource,
-    PodSpec, PodTemplateSpec, ResourceRequirements as K8sResources, SecretKeySelector,
-    SecurityContext, Volume, VolumeMount,
+    PodSpec, PodTemplateSpec, SecretKeySelector, SecurityContext, Volume, VolumeMount,
 };
-use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
-use kube::ResourceExt;
 use servarr_crds::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::common;
 use crate::seerr_migration;
@@ -140,39 +141,7 @@ pub fn build(
     let readiness = build_probe(&effective_probes.readiness, svc_spec);
     let startup = build_startup_probe(&effective_probes.liveness, svc_spec);
 
-    let mut limits = BTreeMap::from([
-        ("cpu".into(), Quantity(resources.limits.cpu.clone())),
-        ("memory".into(), Quantity(resources.limits.memory.clone())),
-    ]);
-    let mut requests = BTreeMap::from([
-        ("cpu".into(), Quantity(resources.requests.cpu.clone())),
-        ("memory".into(), Quantity(resources.requests.memory.clone())),
-    ]);
-
-    // Merge GPU device plugin resources (limits == requests required by device plugins)
-    if let Some(ref gpu) = app.spec.gpu {
-        if let Some(n) = gpu.nvidia.filter(|&n| n > 0) {
-            let q = Quantity(n.to_string());
-            limits.insert("nvidia.com/gpu".into(), q.clone());
-            requests.insert("nvidia.com/gpu".into(), q);
-        }
-        if let Some(n) = gpu.intel.filter(|&n| n > 0) {
-            let q = Quantity(n.to_string());
-            limits.insert("gpu.intel.com/i915".into(), q.clone());
-            requests.insert("gpu.intel.com/i915".into(), q);
-        }
-        if let Some(n) = gpu.amd.filter(|&n| n > 0) {
-            let q = Quantity(n.to_string());
-            limits.insert("amd.com/gpu".into(), q.clone());
-            requests.insert("amd.com/gpu".into(), q);
-        }
-    }
-
-    let k8s_resources = K8sResources {
-        limits: Some(limits),
-        requests: Some(requests),
-        ..Default::default()
-    };
+    let k8s_resources = pod::resources(app, resources);
 
     let mut init_containers = build_init_containers(app, &image, &container_security, uid, gid);
     if matches!(app.spec.app, AppType::SshBastion) {
@@ -232,40 +201,7 @@ pub fn build(
         );
     }
 
-    // Merge user-provided nodeSelector with GPU NFD selectors.
-    // GPU selectors match the semantic labels produced by the NodeFeatureRule CRs
-    // (gpu.intel.com/i915, gpu.nvidia.com/present, gpu.amd.com/present).
-    // nodeSelector uses AND semantics: all entries must match on the same node.
-    // This is intentional — requesting multiple GPU types is unusual and would
-    // require a node that has all of them loaded simultaneously.
-    let mut node_selector: std::collections::BTreeMap<String, String> = app
-        .spec
-        .scheduling
-        .as_ref()
-        .map(|s| s.node_selector.clone())
-        .unwrap_or_default();
-
-    if let Some(ref gpu) = app.spec.gpu {
-        if gpu.intel.filter(|&n| n > 0).is_some() {
-            node_selector
-                .entry("gpu.intel.com/i915".into())
-                .or_insert("true".into());
-        }
-        if gpu.nvidia.filter(|&n| n > 0).is_some() {
-            node_selector
-                .entry("gpu.nvidia.com/present".into())
-                .or_insert("true".into());
-        }
-        if gpu.amd.filter(|&n| n > 0).is_some() {
-            node_selector
-                .entry("gpu.amd.com/present".into())
-                .or_insert("true".into());
-        }
-    }
-
-    if !node_selector.is_empty() {
-        pod_spec.node_selector = Some(node_selector);
-    }
+    pod_spec.node_selector = pod::node_selector(app);
 
     // A config volume has one writer. Two pods that share it can corrupt the app's
     // config, and the old daemon can save stale settings over the new pod's file.
@@ -296,44 +232,7 @@ pub fn build(
                 ..Default::default()
             },
             template: PodTemplateSpec {
-                metadata: Some({
-                    let mut pod_meta = ObjectMeta {
-                        labels: Some(selector_labels),
-                        ..Default::default()
-                    };
-                    let mut annotations = BTreeMap::new();
-                    if let Some(checksum) = config_checksum(app) {
-                        annotations.insert("servarr.dev/config-checksum".to_string(), checksum);
-                    }
-                    // Exclude NFS volumes from Velero fs-backup
-                    let nfs_volume_names: Vec<String> = persistence
-                        .nfs_mounts
-                        .iter()
-                        .map(|nfs| format!("nfs-{}", nfs.name))
-                        .collect();
-                    if !nfs_volume_names.is_empty() {
-                        annotations.insert(
-                            "backup.velero.io/backup-volumes-excludes".to_string(),
-                            nfs_volume_names.join(","),
-                        );
-                    }
-                    if let Some(ref user_annotations) = app.spec.pod_annotations {
-                        for (k, v) in user_annotations {
-                            if annotations.contains_key(k) {
-                                tracing::debug!(
-                                    annotation = %k,
-                                    "skipping user pod annotation that conflicts with operator-managed key"
-                                );
-                            } else {
-                                annotations.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                    if !annotations.is_empty() {
-                        pod_meta.annotations = Some(annotations);
-                    }
-                    pod_meta
-                }),
+                metadata: Some(pod::metadata(app, &persistence, selector_labels)),
                 spec: Some(pod_spec),
             },
             ..Default::default()
@@ -680,274 +579,6 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
     }
 
     volumes
-}
-
-fn build_env_vars(
-    app: &ServarrApp,
-    defaults: &AppDefaults,
-    uid: i64,
-    gid: i64,
-    persistence: &PersistenceSpec,
-) -> Vec<EnvVar> {
-    let mut env = Vec::new();
-
-    // LinuxServer PUID/PGID
-    if matches!(
-        app.spec
-            .security
-            .as_ref()
-            .unwrap_or(&defaults.security)
-            .profile_type,
-        SecurityProfileType::LinuxServer
-    ) {
-        env.push(EnvVar {
-            name: "PUID".into(),
-            value: Some(uid.to_string()),
-            ..Default::default()
-        });
-        env.push(EnvVar {
-            name: "PGID".into(),
-            value: Some(gid.to_string()),
-            ..Default::default()
-        });
-    }
-
-    // Default env from app defaults
-    for e in &defaults.env {
-        env.push(EnvVar {
-            name: e.name.clone(),
-            value: Some(e.value.clone()),
-            ..Default::default()
-        });
-    }
-
-    // Placed before the user env loop so spec.env can override DATA_DIR if needed.
-    if matches!(app.spec.app, AppType::Maintainerr) {
-        let config_vol = persistence.volumes.iter().find(|v| v.name == "config");
-        if config_vol.is_none() && !persistence.volumes.is_empty() {
-            tracing::warn!(
-                app = %app.spec.app,
-                "no persistence volume named 'config' found; \
-                 defaulting DATA_DIR=/opt/data — set DATA_DIR via spec.env to override"
-            );
-        }
-        let data_dir = config_vol.map_or("/opt/data", |v| v.mount_path.as_str());
-        env.retain(|e| e.name != "DATA_DIR");
-        env.push(EnvVar {
-            name: "DATA_DIR".into(),
-            value: Some(data_dir.to_string()),
-            ..Default::default()
-        });
-    }
-
-    // Env var names managed by the operator for SSH bastion security.
-    // User-specified env vars must not override these.
-    const SSH_MANAGED_ENV: &[&str] = &[
-        "SSH_USERS",
-        "SSH_ENABLE_PASSWORD_AUTH",
-        "TCP_FORWARDING",
-        "GATEWAY_PORTS",
-        "SFTP_MODE",
-        "SFTP_CHROOT",
-    ];
-
-    // User-specified env vars (override defaults, but not operator-managed keys)
-    for e in &app.spec.env {
-        if matches!(app.spec.app, AppType::SshBastion) && SSH_MANAGED_ENV.contains(&e.name.as_str())
-        {
-            tracing::warn!(
-                env = %e.name,
-                app = %app.spec.app,
-                "ignoring user env var that conflicts with operator-managed SSH setting"
-            );
-            continue;
-        }
-        // Remove any default with same name
-        env.retain(|existing| existing.name != e.name);
-        env.push(EnvVar {
-            name: e.name.clone(),
-            value: Some(e.value.clone()),
-            ..Default::default()
-        });
-    }
-
-    // SSH bastion env vars
-    if let Some(AppConfig::SshBastion(ref sc)) = app.spec.app_config {
-        // SSH_USERS: user1:uid1:gid1:shell,user2:uid2:gid2:shell
-        let ssh_users: Vec<String> = sc
-            .users
-            .iter()
-            .map(crate::ssh_bastion::ssh_users_entry)
-            .collect();
-        env.push(EnvVar {
-            name: "SSH_USERS".into(),
-            value: Some(ssh_users.join(",")),
-            ..Default::default()
-        });
-
-        if !sc.enable_password_auth {
-            env.push(EnvVar {
-                name: "SSH_ENABLE_PASSWORD_AUTH".into(),
-                value: Some("false".into()),
-                ..Default::default()
-            });
-        }
-        env.push(EnvVar {
-            name: "TCP_FORWARDING".into(),
-            value: Some("true".into()),
-            ..Default::default()
-        });
-        if sc.gateway_ports {
-            env.push(EnvVar {
-                name: "GATEWAY_PORTS".into(),
-                value: Some("true".into()),
-                ..Default::default()
-            });
-        }
-        if !sc.motd.is_empty() {
-            env.push(EnvVar {
-                name: "MOTD".into(),
-                value: Some(sc.motd.clone()),
-                ..Default::default()
-            });
-        }
-    }
-
-    // .NET *arr app API key from Secret.
-    // Sonarr, Radarr, Lidarr, and Prowlarr all support setting their API key
-    // via the double-underscore ASP.NET Core env var override pattern.  When
-    // apiKeySecret is set the operator creates the Secret (if absent) and
-    // injects the value here so the app uses the operator-managed key from
-    // the moment it first starts.
-    if let Some(ref secret_name) = app.spec.api_key_secret {
-        let apikey_env = match app.spec.app {
-            AppType::Sonarr => Some("SONARR__AUTH__APIKEY"),
-            AppType::Radarr => Some("RADARR__AUTH__APIKEY"),
-            AppType::Lidarr => Some("LIDARR__AUTH__APIKEY"),
-            AppType::Prowlarr => Some("PROWLARR__AUTH__APIKEY"),
-            _ => None,
-        };
-        if let Some(env_name) = apikey_env {
-            env.push(EnvVar {
-                name: env_name.into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: secret_name.clone(),
-                        key: "api-key".into(),
-                        optional: Some(false),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-        }
-    }
-
-    if let Some(ref ac) = app.spec.admin_credentials {
-        // Transmission: enable RPC authentication via the LSIO FILE__ mechanism.
-        //
-        // LSIO's init-transmission-config runs with `with-contenv bash`, reading
-        // from /run/s6/container_environment/. Kubernetes secretKeyRef env vars
-        // reach the container process env but do NOT reliably appear in the s6
-        // container env store because the built-in USER variable is overwritten
-        // by the login system during s6 init.
-        //
-        // FILE__USER / FILE__PASS tell LSIO's init-envfile script to read the
-        // secret files and write their contents into /run/s6/container_environment/
-        // as USER and PASS, overriding whatever was there. init-transmission-config
-        // (which runs after init-envfile) then sees the correct credentials and
-        // sets rpc-authentication-required = true in settings.json.
-        //
-        // The USER/PASS secretKeyRef vars are kept for exec probe compatibility
-        // (curl -sf -u "$USER:$PASS"). The volume is added in build_volumes.
-        if matches!(app.spec.app, AppType::Transmission) {
-            env.push(EnvVar {
-                name: "FILE__USER".into(),
-                value: Some("/run/secrets/admin/username".into()),
-                ..Default::default()
-            });
-            env.push(EnvVar {
-                name: "FILE__PASS".into(),
-                value: Some("/run/secrets/admin/password".into()),
-                ..Default::default()
-            });
-            env.push(EnvVar {
-                name: "USER".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: ac.secret_name.clone(),
-                        key: "username".into(),
-                        optional: Some(false),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-            env.push(EnvVar {
-                name: "PASS".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: ac.secret_name.clone(),
-                        key: "password".into(),
-                        optional: Some(false),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-        }
-    }
-
-    // Legacy Transmission auth from appConfig.transmission.auth.
-    // Deprecated since v1.3: when adminCredentials is also set, this block is skipped to
-    // avoid duplicate USER/PASS env vars (SSA rejects the apply with a 500). Emit a
-    // deprecation warning so the user knows to remove the legacy block (#542).
-    //
-    // Gated on the same `AppType::Transmission` predicate as the adminCredentials block
-    // above (not just the AppConfig variant): a CR whose `spec.app` and `spec.app_config`
-    // disagree is normally rejected by the validating webhook, but when the webhook is off
-    // this keeps both blocks making the same app-type decision, so neither one can end up
-    // skipped while the other never fires — which would silently drop both USER and PASS.
-    if matches!(app.spec.app, AppType::Transmission)
-        && let Some(AppConfig::Transmission(ref tc)) = app.spec.app_config
-        && let Some(ref auth) = tc.auth
-    {
-        if app.spec.admin_credentials.is_some() {
-            tracing::warn!(
-                app = %app.name_any(),
-                "appConfig.transmission.auth is deprecated since v1.3; spec.adminCredentials \
-                 takes precedence — skipping legacy auth block (adminCredentials already \
-                 provides USER/PASS)"
-            );
-        } else {
-            env.push(EnvVar {
-                name: "USER".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: auth.secret_name.clone(),
-                        key: "USER".into(),
-                        optional: Some(false),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-            env.push(EnvVar {
-                name: "PASS".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: auth.secret_name.clone(),
-                        key: "PASS".into(),
-                        optional: Some(false),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-        }
-    }
-
-    env
 }
 
 fn build_init_containers(

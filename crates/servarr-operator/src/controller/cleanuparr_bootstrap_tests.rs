@@ -130,7 +130,7 @@ async fn mount_login_and_key(server: &MockServer) {
 
 async fn run_with(server: &MockServer) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, &app(), Some(&server.uri())).await
+    run(&client, &app(), Some(&server.uri()), &Default::default()).await
 }
 
 async fn count(server: &MockServer, verb: &str, route: &str) -> usize {
@@ -180,7 +180,7 @@ async fn fresh_install_creates_account_stores_key_and_is_ready() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(
         outcome.condition.as_ref().expect("condition").status,
         "True"
@@ -219,7 +219,7 @@ async fn existing_valid_key_makes_no_account_call() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready);
+    assert!(outcome.ready);
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
 }
@@ -240,7 +240,7 @@ async fn replay_after_success_changes_nothing() {
     mount_key_check(&server).await;
 
     for _ in 0..2 {
-        assert!(run_with(&server).await.key_ready);
+        assert!(run_with(&server).await.ready);
     }
     assert_eq!(count(&server, "PATCH", &key_path).await, 0);
     assert_eq!(count(&server, "POST", SECRETS).await, 0);
@@ -263,7 +263,7 @@ async fn wrong_key_in_a_user_owned_secret_is_a_mismatch_and_is_never_overwritten
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "ApiKeyMismatch");
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
     assert_eq!(count(&server, "PATCH", &key_path).await, 0);
@@ -296,7 +296,7 @@ async fn wrong_key_in_an_operator_owned_secret_is_replaced_with_a_resource_versi
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     let patch = server
         .received_requests()
         .await
@@ -329,7 +329,7 @@ async fn crash_after_completion_logs_in_and_stores_the_key() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready);
+    assert!(outcome.ready);
     assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
@@ -345,7 +345,7 @@ async fn conflict_with_open_setup_asks_for_recovery_and_never_completes() {
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapRecoveryRequired");
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
@@ -377,7 +377,7 @@ async fn failed_create_with_completed_setup_continues_with_login() {
 
     let outcome = run_with(&server).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 0);
 }
 
@@ -401,7 +401,7 @@ async fn login_failures_become_distinct_reasons() {
         mount_status(&server, true).await;
         mount(&server, "POST", "/api/auth/login", status, body).await;
         let outcome = run_with(&server).await;
-        assert!(!outcome.key_ready);
+        assert!(!outcome.ready);
         assert_eq!(reason(&outcome), expected, "status {status}");
         assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 0);
     }
@@ -437,7 +437,7 @@ async fn a_missing_admin_password_stops_before_any_account_call() {
 
     let outcome = run_with(&server).await;
 
-    assert_eq!(reason(&outcome), "AdminCredentialsUnreadable");
+    assert_eq!(reason(&outcome), "AdminCredentialsIncomplete");
     assert_eq!(count(&server, "GET", "/api/auth/status").await, 0);
 }
 
@@ -488,7 +488,7 @@ async fn a_create_conflict_on_the_secret_is_reported_as_a_collision() {
 
     let outcome = run_with(&server).await;
 
-    assert!(!outcome.key_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "ApiKeySecretConflict");
 }
 
@@ -524,7 +524,7 @@ async fn no_bootstrap_without_admin_credentials() {
     let mut plain = app();
     plain.spec.admin_credentials = None;
 
-    let outcome = run(&client, &plain, Some(&server.uri())).await;
+    let outcome = run(&client, &plain, Some(&server.uri()), &Default::default()).await;
 
     assert!(outcome.condition.is_none());
     assert!(!outcome.blocks_sync());
@@ -592,7 +592,7 @@ async fn a_refused_create_is_reported_as_such_and_does_not_ask_for_recovery() {
 
 async fn run_app(server: &MockServer, app: &ServarrApp) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, app, Some(&server.uri())).await
+    run(&client, app, Some(&server.uri()), &Default::default()).await
 }
 
 #[tokio::test]
@@ -625,7 +625,47 @@ async fn an_account_that_this_operator_made_and_did_not_close_is_closed_on_the_n
 
     let outcome = run_app(&server, &previous).await;
 
-    assert!(outcome.key_ready, "{:?}", outcome.condition);
+    assert!(outcome.ready, "{:?}", outcome.condition);
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
+}
+
+#[tokio::test]
+async fn a_later_failed_pass_does_not_lose_the_record_of_the_made_account() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 409, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 200, json!({})).await;
+    mount_login_and_key(&server).await;
+    mount(
+        &server,
+        "POST",
+        SECRETS,
+        201,
+        secret_json("cleanuparr-key", &[("api-key", GOOD_KEY)], true),
+    )
+    .await;
+    let mut previous = app();
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(Condition::ok(
+        condition_types::ADMIN_ACCOUNT_CREATED,
+        "SetupOpen",
+        TenantSafeMessage::new("x"),
+        "now",
+    ));
+    status.set_condition(Condition::fail(
+        condition_types::BOOTSTRAP_READY,
+        "Unreachable",
+        TenantSafeMessage::new("x"),
+        "now",
+    ));
+    previous.status = Some(status);
+
+    let outcome = run_app(&server, &previous).await;
+
+    assert!(outcome.ready, "{:?}", outcome.condition);
     assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
 }
 
@@ -721,7 +761,7 @@ fn blocked() -> Outcome {
             TenantSafeMessage::new("x"),
             "now",
         )),
-        key_ready: false,
+        ready: false,
         retry: None,
     }
 }
@@ -752,7 +792,7 @@ fn the_sync_waits_only_for_an_enabled_sync_of_a_cleanuparr_app_with_an_open_boot
     );
     let ready = Outcome {
         condition: None,
-        key_ready: true,
+        ready: true,
         retry: None,
     };
     assert!(
@@ -792,7 +832,12 @@ async fn each_answer_to_the_create_request_gets_its_own_class() {
         classify_create(Ok(CreateOutcome::Conflict)),
         CreateAnswer::Exists
     ));
-    for status in [400, 403, 429, 499] {
+    let limited = ApiError::RateLimited { retry_after: None };
+    assert!(matches!(
+        classify_create(Err(limited)),
+        CreateAnswer::Limited(None)
+    ));
+    for status in [400, 403, 428, 430, 499] {
         let answer = classify_create(Err(ApiError::ApiResponse {
             status,
             body: String::new(),
@@ -834,4 +879,121 @@ async fn a_request_that_failed_after_the_connect_is_not_a_not_sent_answer() {
         classify_create(Err(error)),
         CreateAnswer::Unknown(_)
     ));
+}
+
+#[tokio::test]
+async fn a_held_cleanuparr_login_is_not_sent_again() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    mount(&server, "POST", "/api/auth/login", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = Default::default();
+
+    run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+
+    assert_eq!(count(&server, "POST", "/api/auth/login").await, 1);
+    assert_eq!(reason(&second), "BootstrapRateLimited");
+}
+
+#[tokio::test]
+async fn a_rate_limited_key_read_holds_the_login() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    let tokens = json!({"requiresTwoFactor": false, "tokens": {"accessToken": "tok", "refreshToken": "r", "expiresIn": 900}});
+    mount(&server, "POST", "/api/auth/login", 200, tokens).await;
+    mount(&server, "GET", "/api/account/api-key", 429, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapRateLimited");
+}
+
+/// A limited account request waits as long as the server asks, sends one request, and keeps
+/// the record of an account that the operator made.
+#[tokio::test]
+async fn a_rate_limited_create_holds_the_next_request_and_keeps_the_record() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/setup/account"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "900"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let mut app = app();
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(Condition::ok(
+        condition_types::ADMIN_ACCOUNT_CREATED,
+        "SetupOpen",
+        TenantSafeMessage::new("made"),
+        "t",
+    ));
+    app.status = Some(status);
+    let holds = crate::login_hold::LoginHolds::default();
+
+    for _ in 0..2 {
+        let outcome = run(&client, &app, Some(&server.uri()), &holds).await;
+        assert_eq!(reason(&outcome), "BootstrapCreateRateLimited");
+        let record =
+            crate::controller::admin_account::created_condition(&app, &outcome.condition, "t");
+        assert!(record.is_some(), "the record must stay");
+    }
+    let uid = app.metadata.uid.as_deref().expect("uid");
+    let held = holds.held(uid).expect("held").remaining();
+    assert!(held > std::time::Duration::from_secs(880), "{held:?}");
+    assert!(held <= std::time::Duration::from_secs(900), "{held:?}");
+}
+
+#[tokio::test]
+async fn a_rate_limited_setup_close_is_not_repeated_at_once() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, false).await;
+    mount(&server, "POST", "/api/auth/setup/account", 201, json!({})).await;
+    mount(&server, "POST", "/api/auth/setup/complete", 429, json!({})).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = crate::login_hold::LoginHolds::default();
+
+    let mut app = app();
+    let first = run(&client, &app, Some(&server.uri()), &holds).await;
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(first.condition.clone().expect("condition"));
+    app.status = Some(status);
+    let second = run(&client, &app, Some(&server.uri()), &holds).await;
+
+    assert_eq!(reason(&first), "BootstrapCompleteFailed");
+    assert_eq!(reason(&second), "BootstrapCompleteFailed");
+    let message = second.condition.expect("condition").message;
+    assert!(message.contains("did not close the setup"), "{message}");
+    assert_eq!(count(&server, "POST", "/api/auth/setup/account").await, 1);
+    assert_eq!(count(&server, "POST", "/api/auth/setup/complete").await, 1);
+}
+
+#[tokio::test]
+async fn a_failed_key_read_is_reported_and_holds_no_login() {
+    let server = MockServer::start().await;
+    mount_common(&server, &ADMIN).await;
+    mount_not_found(&server, &format!("{SECRETS}/cleanuparr-key")).await;
+    mount_key_check(&server).await;
+    mount_status(&server, true).await;
+    let tokens = json!({"requiresTwoFactor": false, "tokens": {"accessToken": "tok", "refreshToken": "r", "expiresIn": 900}});
+    mount(&server, "POST", "/api/auth/login", 200, tokens).await;
+    mount(&server, "GET", "/api/account/api-key", 500, json!({})).await;
+
+    let outcome = run_with(&server).await;
+
+    assert_eq!(reason(&outcome), "BootstrapKeyUnavailable");
 }

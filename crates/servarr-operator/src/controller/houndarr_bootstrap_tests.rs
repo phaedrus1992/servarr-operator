@@ -1,10 +1,12 @@
 use super::*;
+use crate::controller::bootstrap_common::RETRY_SOON;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde_json::{Value, json};
 use servarr_crds::{AdminCredentialsSpec, HoundarrSyncSpec, ServarrAppSpec};
 use std::collections::BTreeMap;
+use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -157,7 +159,7 @@ async fn mount_login_rate_limited(server: &MockServer, retry_after: &str) {
 
 async fn run_with(server: &MockServer) -> Outcome {
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    run(&client, &app(), Some(&server.uri())).await
+    run(&client, &app(), Some(&server.uri()), &Default::default()).await
 }
 
 async fn count(server: &MockServer, verb: &str, route: &str) -> usize {
@@ -192,7 +194,7 @@ fn message(outcome: &Outcome) -> String {
 fn outcome_not_requested_has_no_condition() {
     let outcome = Outcome::not_requested();
     assert!(outcome.condition.is_none());
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert!(outcome.retry.is_none());
 }
 
@@ -205,7 +207,7 @@ fn blocks_sync_requires_condition_and_not_ready() {
             TenantSafeMessage::new("test"),
             "2024-01-01T00:00:00Z",
         )),
-        login_ready: false,
+        ready: false,
         retry: None,
     };
     assert!(outcome.blocks_sync());
@@ -217,7 +219,7 @@ fn blocks_sync_requires_condition_and_not_ready() {
             TenantSafeMessage::new("test"),
             "2024-01-01T00:00:00Z",
         )),
-        login_ready: true,
+        ready: true,
         retry: None,
     };
     assert!(!outcome_ready.blocks_sync());
@@ -232,7 +234,7 @@ fn sync_waits_while_the_bootstrap_is_not_finished() {
             TenantSafeMessage::new("test"),
             "2024-01-01T00:00:00Z",
         )),
-        login_ready: false,
+        ready: false,
         retry: None,
     };
     let condition = sync_wait_condition(&app_with_sync(true), &outcome)
@@ -253,7 +255,7 @@ fn sync_runs_when_bootstrap_is_not_requested_or_ready() {
             TenantSafeMessage::new("test"),
             "2024-01-01T00:00:00Z",
         )),
-        login_ready: false,
+        ready: false,
         retry: None,
     };
     // Sync off: the wait condition does not apply.
@@ -270,7 +272,7 @@ fn sync_runs_when_bootstrap_is_not_requested_or_ready() {
             TenantSafeMessage::new("test"),
             "2024-01-01T00:00:00Z",
         )),
-        login_ready: true,
+        ready: true,
         retry: None,
     };
     assert!(sync_wait_condition(&app_with_sync(true), &ready).is_none());
@@ -369,7 +371,7 @@ async fn fresh_install_creates_the_account_and_is_ready() {
     mount_login_ok(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(outcome.login_ready);
+    assert!(outcome.ready);
     assert!(outcome.retry.is_none());
     let condition = outcome.condition.expect("condition");
     assert_eq!(condition.condition_type, condition_types::BOOTSTRAP_READY);
@@ -386,7 +388,7 @@ async fn an_existing_account_skips_the_setup_call() {
     mount_login_ok(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(outcome.login_ready);
+    assert!(outcome.ready);
     assert_eq!(count(&server, "POST", "/setup").await, 0);
 }
 
@@ -398,7 +400,7 @@ async fn a_conflict_setup_asks_for_recovery_and_never_completes() {
     mount_setup_conflict(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapRecoveryRequired");
     assert_eq!(outcome.retry, Some(RETRY_LATER));
     assert_eq!(count(&server, "POST", "/login").await, 0);
@@ -412,7 +414,7 @@ async fn a_rejected_setup_form_is_reported_as_such() {
     mount_setup_rejected(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapSetupRejected");
     assert_eq!(outcome.retry, Some(RETRY_LATER));
 }
@@ -425,7 +427,7 @@ async fn login_failures_become_distinct_reasons() {
     mount_login_invalid(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapCredentialsRejected");
     assert_eq!(outcome.retry, Some(RETRY_LATER));
 }
@@ -438,7 +440,7 @@ async fn a_rate_limited_login_reports_the_retry_wait() {
     mount_login_rate_limited(&server, "60").await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapRateLimited");
     assert_eq!(outcome.retry, Some(Duration::from_secs(60)));
 }
@@ -450,7 +452,7 @@ async fn an_unreachable_houndarr_is_retried_soon() {
     mount(&server, "GET", "/login", 500, json!({"error": "boom"})).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "HoundarrUnreachable");
     assert_eq!(outcome.retry, Some(RETRY_SOON));
 }
@@ -461,7 +463,7 @@ async fn an_answer_that_cannot_be_used_is_not_called_unreachable() {
     mount_secret(&server, &ADMIN).await;
     // No mock for GET /login: wiremock answers 404, which is not a server fault.
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "HoundarrUnexpectedResponse");
     assert_eq!(outcome.retry, Some(RETRY_SOON));
 }
@@ -472,7 +474,7 @@ async fn a_missing_secret_stops_before_any_account_call() {
     mount_secret_not_found(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "AdminCredentialsSecretMissing");
     assert_eq!(outcome.retry, Some(RETRY_LATER));
     assert_eq!(count(&server, "GET", "/login").await, 0);
@@ -491,7 +493,7 @@ async fn a_transient_secret_error_is_unreadable_not_missing() {
     .await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "AdminCredentialsSecretUnreadable");
     assert_eq!(outcome.retry, Some(RETRY_SOON));
     assert_eq!(count(&server, "GET", "/login").await, 0);
@@ -503,7 +505,7 @@ async fn an_incomplete_secret_stops_before_any_account_call() {
     mount_secret(&server, &[("username", "operator")]).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "AdminCredentialsIncomplete");
     assert_eq!(count(&server, "GET", "/login").await, 0);
 }
@@ -519,7 +521,7 @@ async fn short_credentials_stop_before_the_setup_call() {
     mount_uninitialized(&server).await;
 
     let outcome = run_with(&server).await;
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert_eq!(reason(&outcome), "BootstrapCredentialsInvalid");
     assert_eq!(outcome.retry, Some(RETRY_LATER));
     assert_eq!(count(&server, "POST", "/setup").await, 0);
@@ -547,9 +549,9 @@ async fn a_failed_bootstrap_says_that_the_route_waits_when_the_gateway_is_on() {
         ..Default::default()
     });
     let client = crate::testutils::build_mock_client(&server.uri()).await;
-    let outcome = run(&client, &app, Some(&server.uri())).await;
+    let outcome = run(&client, &app, Some(&server.uri()), &Default::default()).await;
 
-    assert!(!outcome.login_ready);
+    assert!(!outcome.ready);
     assert!(
         message(&outcome).contains("Gateway route"),
         "got {}",
@@ -567,17 +569,45 @@ async fn a_missing_gateway_flag_does_not_add_the_route_note() {
     assert!(!message(&outcome).contains("Gateway route"));
 }
 
-#[test]
-fn requeue_after_takes_the_shortest_retry_up_to_the_cap() {
-    let secs = std::time::Duration::from_secs;
-    assert_eq!(requeue_after(secs(300), [None, None]), secs(300));
-    assert_eq!(
-        requeue_after(secs(300), [Some(secs(15)), Some(secs(900))]),
-        secs(15)
-    );
-    assert_eq!(requeue_after(secs(300), [None, Some(secs(900))]), secs(900));
-    assert_eq!(
-        requeue_after(secs(300), [Some(secs(86400)), None]),
-        secs(3600)
-    );
+#[tokio::test]
+async fn a_held_login_is_not_sent_again_and_keeps_its_message() {
+    let server = MockServer::start().await;
+    mount_secret(&server, &ADMIN).await;
+    mount_initialized(&server).await;
+    mount_login_rate_limited(&server, "900").await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = Default::default();
+
+    let first = run(&client, &app(), Some(&server.uri()), &holds).await;
+    let second = run(&client, &app(), Some(&server.uri()), &holds).await;
+
+    assert_eq!(count(&server, "POST", "/login").await, 1);
+    assert_eq!(reason(&second), "BootstrapRateLimited");
+    let message = |o: &Outcome| o.condition.as_ref().map(|c| c.message.clone());
+    assert_eq!(message(&first), message(&second));
+    assert_eq!(second.retry, Some(RETRY_LATER));
+}
+
+/// The sync shares the login hold, and its rate limit does not undo a verified account.
+#[tokio::test]
+async fn a_hold_of_the_sync_keeps_a_verified_account_ready() {
+    let server = MockServer::start().await;
+    mount_secret(&server, &ADMIN).await;
+    mount_initialized(&server).await;
+    mount_login_ok(&server).await;
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let holds = crate::login_hold::LoginHolds::default();
+    let mut app = app();
+    app.metadata.uid = Some("uid-h".into());
+    let first = run(&client, &app, Some(&server.uri()), &holds).await;
+    let mut status = servarr_crds::ServarrAppStatus::default();
+    status.set_condition(first.condition.expect("condition"));
+    app.status = Some(status);
+    holds.hold("uid-h", Duration::from_secs(600));
+
+    let second = run(&client, &app, Some(&server.uri()), &holds).await;
+
+    assert!(second.ready);
+    assert_eq!(reason(&second), "LoginCheckDeferred");
+    assert_eq!(count(&server, "POST", "/login").await, 1);
 }

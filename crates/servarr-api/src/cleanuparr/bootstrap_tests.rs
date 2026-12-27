@@ -327,28 +327,6 @@ mod properties {
 
     proptest! {
         #[test]
-        fn retry_after_never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
-            if let Some(d) = parse_retry_after(&text) {
-                prop_assert!(d.as_secs() <= MAX_RETRY_AFTER_SECS);
-            }
-        }
-
-        #[test]
-        fn retry_after_reads_every_number_within_the_cap(
-            n in 0u64..=MAX_RETRY_AFTER_SECS,
-            lead in "[ \t]{0,3}",
-            trail in "[ \t]{0,3}",
-        ) {
-            let parsed = parse_retry_after(&format!("{lead}{n}{trail}"));
-            prop_assert_eq!(parsed, Some(Duration::from_secs(n)));
-        }
-
-        #[test]
-        fn retry_after_refuses_every_number_above_the_cap(n in (MAX_RETRY_AFTER_SECS + 1)..=u64::MAX) {
-            prop_assert_eq!(parse_retry_after(&n.to_string()), None);
-        }
-
-        #[test]
         fn account_limits_count_characters_not_bytes(
             user in "[a-zé世🙂]{0,60}",
             pass in "[a-zé世🙂]{0,140}",

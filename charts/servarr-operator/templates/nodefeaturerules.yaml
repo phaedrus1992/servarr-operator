@@ -1,7 +1,7 @@
 {{- if and .Values.nfd.enabled .Values.nfd.gpuRules.enabled }}
 ---
 # Intel GPU — requires both PCI display controller presence and i915 kernel module.
-# Produces: feature.node.kubernetes.io/gpu.intel.com/i915=true
+# Produces: gpu.intel.com/i915=true
 apiVersion: nfd.k8s.io/v1alpha1
 kind: NodeFeatureRule
 metadata:
@@ -29,7 +29,7 @@ spec:
               value: ["8086"]
 ---
 # NVIDIA GPU — requires PCI NVIDIA device (vendor 10de) and nvidia kernel module.
-# Produces: feature.node.kubernetes.io/gpu.nvidia.com/present=true
+# Produces: gpu.nvidia.com/present=true
 apiVersion: nfd.k8s.io/v1alpha1
 kind: NodeFeatureRule
 metadata:
@@ -57,7 +57,7 @@ spec:
               value: ["10de"]
 ---
 # AMD GPU — requires PCI AMD device (vendor 1002) and amdgpu kernel module.
-# Produces: feature.node.kubernetes.io/gpu.amd.com/present=true
+# Produces: gpu.amd.com/present=true
 apiVersion: nfd.k8s.io/v1alpha1
 kind: NodeFeatureRule
 metadata:

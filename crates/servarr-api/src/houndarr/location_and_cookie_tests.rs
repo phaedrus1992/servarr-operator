@@ -62,3 +62,16 @@ fn the_last_cookie_of_a_name_wins() {
     let session = extract_cookie_value(&headers, "houndarr_session");
     assert_eq!(session.as_deref(), Some("new"));
 }
+
+proptest::proptest! {
+    #[test]
+    fn the_last_header_of_a_repeated_name_decides(
+        values in proptest::collection::vec("[a-z0-9]{0,6}", 1..5),
+    ) {
+        let headers: Vec<String> =
+            values.iter().map(|value| format!("houndarr_session={value}; Path=/")).collect();
+        let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let last = values.last().filter(|value| !value.is_empty()).cloned();
+        proptest::prop_assert_eq!(extract_cookie_value(&headers, "houndarr_session"), last);
+    }
+}

@@ -26,7 +26,8 @@ fi
 grep -qF '^USER ' "$work/err" || fail "the refusal must name the missing USER line"
 
 cat Dockerfile >"$work/two-users"
-echo 'USER 1:1' >>"$work/two-users"
+# The newline in front keeps the line separate when the Dockerfile ends without one.
+printf '\nUSER 1:1\n' >>"$work/two-users"
 if bash scripts/release-dockerfile.sh "$work/two-users" >/dev/null 2>"$work/err"; then
   fail "a Dockerfile with two USER lines must be refused"
 fi

@@ -44,11 +44,11 @@ static READ_APPS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::defau
 /// What one reconcile adds to the status, and the note for items that started to loop.
 #[derive(Debug, Default)]
 pub(super) struct LoopStatus {
-    pub(super) conditions: Vec<Condition>,
+    conditions: Vec<Condition>,
     /// One note for all the new items, because Kubernetes merges Events of one reason.
-    pub(super) announcement: Option<String>,
+    announcement: Option<String>,
     /// The error from a tag write, when tagging is on and a write failed (#933).
-    pub(super) tagging_error: Option<String>,
+    tagging_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -97,7 +97,7 @@ pub(super) async fn check_and_announce(
 }
 
 /// Check one app. The arr client is made only when a read is due.
-pub(super) async fn check_download_loops(
+async fn check_download_loops(
     client: &Client,
     app: &ServarrApp,
     base_url: Result<String, String>,
@@ -108,14 +108,19 @@ pub(super) async fn check_download_loops(
     };
     let observed = current(app, condition_types::DOWNLOAD_LOOPS_OBSERVED);
     let text = now.to_string();
+    // The state is keyed on the uid.
+    let Some(uid) = app.uid().filter(|uid| !uid.is_empty()) else {
+        warn!(app = %app.name_any(), "app has no metadata.uid; skipping the download-loop check");
+        return failed(app, "the app has no metadata.uid, so it was skipped", &text);
+    };
     // The gate fails closed on a time that does not parse, so such a time is not throttled.
     if observed.is_some_and(|c| c.last_transition_time.parse::<Timestamp>().is_ok())
         && is_destructive_poll_throttled(observed, Some(spec.poll_interval_seconds), &text)
-        && read_apps().contains(&app.uid().unwrap_or_default())
+        && read_apps().contains(&uid)
     {
         return previous(app);
     }
-    read_apps().insert(app.uid().unwrap_or_default());
+    read_apps().insert(uid);
     if app.spec.api_key_secret.is_none() {
         return failed(app, "set spec.apiKeySecret to read the history", &text);
     }
@@ -484,7 +489,9 @@ fn record(app: &ServarrApp, succeeded: bool) {
 
 /// Drop the series of an app that is deleted or no longer checked.
 pub(crate) fn remove_series(app: &ServarrApp) {
-    read_apps().remove(&app.uid().unwrap_or_default());
+    if let Some(uid) = app.uid() {
+        read_apps().remove(&uid);
+    }
     let (namespace, name) = labels(app);
     // Removal fails only for a series that does not exist, which is the wanted state.
     for app_type in ["sonarr", "radarr", "lidarr"] {

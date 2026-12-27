@@ -33,7 +33,6 @@
 //! pending #775's investigation into a proper upstream JSON API.
 
 use crate::bounded_body::BoundedBody;
-use serde::Deserialize;
 
 use crate::client::ApiError;
 use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
@@ -41,6 +40,7 @@ use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 mod bootstrap;
 mod cookies;
 mod edit_form;
+mod instances;
 mod read_back;
 mod search_modes;
 
@@ -51,6 +51,7 @@ pub use bootstrap::{
     validate_account,
 };
 pub use edit_form::{InstanceForm, SearchModeFlags};
+pub use instances::RegisteredInstance;
 pub use search_modes::HoundarrSearchModes;
 
 const SESSION_COOKIE_NAME: &str = "houndarr_session";
@@ -95,44 +96,6 @@ impl std::fmt::Debug for HoundarrClient {
     }
 }
 
-#[derive(Deserialize)]
-struct StatusEnvelope {
-    instances: Vec<StatusInstance>,
-}
-
-#[derive(Deserialize)]
-struct StatusInstance {
-    /// The upstream instance ID. Houndarr always reports it; the default only
-    /// keeps an older or trimmed status payload from failing the whole read.
-    #[serde(default)]
-    id: i64,
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    missing_enabled: bool,
-    #[serde(default)]
-    cutoff_enabled: bool,
-    #[serde(default)]
-    upgrade_enabled: bool,
-}
-
-/// A registered instance as `/api/status` reports it (#924).
-///
-/// The status endpoint gives the upstream ID, the name, the kind, and the
-/// three search modes, but not the URL. The URL comes from the edit form.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredInstance {
-    /// The upstream instance ID.
-    pub id: i64,
-    /// The instance name.
-    pub name: String,
-    /// The *arr kind (`sonarr`, `radarr`, ...).
-    pub kind: String,
-    /// The three search modes the instance currently runs.
-    pub modes: SearchModeFlags,
-}
-
 impl HoundarrClient {
     /// Log in and establish a session with Houndarr.
     ///
@@ -140,10 +103,10 @@ impl HoundarrClient {
     ///
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` on invalid credentials (401),
-    /// rate limiting (429), or if the login response is missing either
-    /// expected cookie. Returns `ApiError::ApiResponse` for any other
-    /// non-redirect status. See [`ApiError`] for other failure modes.
+    /// Returns `ApiError::Rejected` on invalid credentials (401) or if the login response
+    /// is missing either expected cookie. Returns `ApiError::RateLimited` on rate limiting
+    /// (429) and `ApiError::ApiResponse` for any other non-redirect status. See [`ApiError`]
+    /// for other failure modes.
     pub async fn new(base_url: &str, username: &str, password: &str) -> Result<Self, ApiError> {
         let base_url = base_url.trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()
@@ -161,22 +124,17 @@ impl HoundarrClient {
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login rejected: invalid credentials".to_string(),
-            });
+            return Err(ApiError::Rejected(
+                "Houndarr login rejected: invalid credentials".into(),
+            ));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::OperationFailed {
-                message: "Houndarr login rate-limited; retry later".to_string(),
+            return Err(ApiError::RateLimited {
+                retry_after: crate::retry_after::retry_after(&resp, "Houndarr"),
             });
         }
         if !status.is_redirection() {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
+            return Err(response_error(resp).await);
         }
 
         let set_cookie: Vec<&str> = resp
@@ -193,14 +151,10 @@ impl HoundarrClient {
             })
             .collect();
         let session = extract_cookie_value(&set_cookie, SESSION_COOKIE_NAME).ok_or_else(|| {
-            ApiError::OperationFailed {
-                message: "Houndarr login succeeded but set no session cookie".to_string(),
-            }
+            ApiError::Rejected("Houndarr login succeeded but set no session cookie".into())
         })?;
         let csrf = extract_cookie_value(&set_cookie, CSRF_COOKIE_NAME).ok_or_else(|| {
-            ApiError::OperationFailed {
-                message: "Houndarr login succeeded but set no CSRF cookie".to_string(),
-            }
+            ApiError::Rejected("Houndarr login succeeded but set no CSRF cookie".into())
         })?;
 
         Ok(Self {
@@ -239,163 +193,21 @@ impl HoundarrClient {
         if SUPPORTED_KINDS.contains(&kind) {
             Ok(())
         } else {
-            Err(ApiError::OperationFailed {
-                message: format!("Houndarr does not support *arr kind: {kind}"),
-            })
-        }
-    }
-
-    /// Fetch `/api/status` and return the instances it reports.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Request`] when the request fails,
-    /// [`ApiError::Rejected`] when Houndarr redirects to `/login`, and
-    /// [`ApiError::ApiResponse`] for any other non-success status.
-    async fn status_instances(&self) -> Result<Vec<StatusInstance>, ApiError> {
-        let resp = self
-            .client
-            .get(format!("{}/api/status", self.base_url))
-            .header(reqwest::header::COOKIE, &self.cookie_header)
-            .send()
-            .await
-            .map_err(ApiError::from)?;
-        refuse_login_redirect(&resp)?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
-        }
-
-        let envelope: StatusEnvelope = resp.bounded_json().await?;
-        Ok(envelope.instances)
-    }
-
-    /// List the registered instances of one kind, with their IDs and search
-    /// modes (#924).
-    ///
-    /// `/api/status` does not report the URL. The caller that needs the URL
-    /// reads the edit form with [`HoundarrClient::get_instance_form`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::OperationFailed`] if `kind` is not one Houndarr
-    /// supports, and [`ApiError::Rejected`] when Houndarr redirects to `/login`.
-    /// See [`ApiError`] for other failure modes.
-    pub async fn list_instances(&self, kind: &str) -> Result<Vec<RegisteredInstance>, ApiError> {
-        Self::validate_kind(kind)?;
-        Ok(self
-            .status_instances()
-            .await?
-            .into_iter()
-            .filter(|i| i.kind == kind)
-            .map(|i| RegisteredInstance {
-                id: i.id,
-                name: i.name,
-                kind: i.kind,
-                modes: SearchModeFlags {
-                    missing: i.missing_enabled,
-                    cutoff: i.cutoff_enabled,
-                    upgrade: i.upgrade_enabled,
-                },
-            })
-            .collect())
-    }
-
-    /// Read and validate the edit form of one instance (#924).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
-    /// [`ApiError::ApiResponse`] for any other non-success status (404 when
-    /// the instance is gone), and [`ApiError::UnexpectedPage`] when the page
-    /// is not the expected edit form. See [`crate::edit_form`] for the
-    /// validation rules.
-    pub async fn get_instance_form(&self, instance_id: i64) -> Result<InstanceForm, ApiError> {
-        let resp = self
-            .client
-            .get(format!(
-                "{}/settings/instances/{instance_id}/edit",
-                self.base_url
+            Err(ApiError::Rejected(
+                format!("Houndarr does not support *arr kind: {kind}").into(),
             ))
-            .header(reqwest::header::COOKIE, &self.cookie_header)
-            .send()
-            .await
-            .map_err(ApiError::from)?;
-        refuse_login_redirect(&resp)?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
         }
-
-        let html = resp.bounded_text().await?;
-        edit_form::parse_edit_form(&html, instance_id)
     }
+}
 
-    /// Set the three search modes of one instance, changing nothing else
-    /// (#924).
-    ///
-    /// Reads the edit form, compares its modes with `desired`, and writes the
-    /// form back only when they differ. The write preserves every unmodeled
-    /// control, keeps the stored API key, and sets `connection_verified`.
-    /// After the write it reads `/api/status` back and checks the three
-    /// booleans, so a success status alone is not proof.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Rejected`] when Houndarr redirects to `/login`,
-    /// [`ApiError::OperationFailed`] when the readback disagrees, and
-    /// [`ApiError::UnexpectedPage`] when the page is not the expected edit form.
-    /// See [`ApiError`] for other failure modes.
-    pub async fn update_instance_search_modes(
-        &self,
-        instance_id: i64,
-        desired: SearchModeFlags,
-    ) -> Result<(), ApiError> {
-        let form = self.get_instance_form(instance_id).await?;
-        if form.modes() == desired {
-            tracing::debug!(
-                instance_id,
-                "Houndarr instance already has the desired search modes"
-            );
-            return Ok(());
-        }
-
-        let resp = self
-            .client
-            .post(format!(
-                "{}/settings/instances/{instance_id}",
-                self.base_url
-            ))
-            .header(reqwest::header::COOKIE, &self.cookie_header)
-            .header("X-CSRF-Token", self.csrf_token.as_str())
-            .form(&form.update_body(desired))
-            .send()
-            .await
-            .map_err(ApiError::from)?;
-
-        refuse_login_redirect(&resp)?;
-        let status = resp.status();
-        if !status.is_redirection() && !status.is_success() {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            return Err(ApiError::ApiResponse { status, body });
-        }
-
-        self.confirm_instance_modes(instance_id, desired).await
-    }
+/// The error of a response with a status that the call does not accept.
+async fn response_error(resp: reqwest::Response) -> ApiError {
+    let status = resp.status().as_u16();
+    let body = resp.bounded_text().await.unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "failed to read Houndarr error response body");
+        String::new()
+    });
+    ApiError::ApiResponse { status, body }
 }
 
 /// A redirect to `/login` means the session expired or the CSRF token rotated.
@@ -409,7 +221,7 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
             .is_some_and(|location| location_is_path(location, "/login"));
     if redirects_to_login {
         return Err(ApiError::Rejected(
-            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync",
+            "Houndarr redirected to /login; session expired or CSRF token rotated mid-sync".into(),
         ));
     }
     Ok(())
@@ -418,7 +230,7 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
 impl CrossAppSync for HoundarrClient {
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr
+    /// Returns `ApiError::Rejected` if `kind` is not one Houndarr
     /// supports. See [`ApiError`] for other failure modes.
     async fn list_registered(&self, kind: &str) -> Result<Vec<String>, ApiError> {
         Self::validate_kind(kind)?;
@@ -433,8 +245,8 @@ impl CrossAppSync for HoundarrClient {
 
     /// # Errors
     ///
-    /// Returns `ApiError::OperationFailed` if `kind` is not one Houndarr supports,
-    /// [`ApiError::Rejected`] when Houndarr redirects to `/login` or creates no instance,
+    /// Returns [`ApiError::Rejected`] if `kind` is not one Houndarr supports, or when
+    /// Houndarr redirects to `/login` or creates no instance,
     /// [`ApiError::ApiResponse`] for a failure status of the create form, and
     /// [`ApiError::Transport`] when the read-back fails. See [`ApiError`] for other modes.
     async fn register(&self, kind: &str, instance: &RegisteredArrInstance) -> Result<(), ApiError> {
@@ -465,12 +277,7 @@ impl CrossAppSync for HoundarrClient {
         if status.is_redirection() || status.is_success() {
             self.confirm_registered(kind, &instance.name).await
         } else {
-            let status = status.as_u16();
-            let body = resp.bounded_text().await.unwrap_or_else(|e| {
-                tracing::debug!(error = %e, "failed to read Houndarr error response body");
-                String::new()
-            });
-            Err(ApiError::ApiResponse { status, body })
+            Err(response_error(resp).await)
         }
     }
 }
@@ -584,10 +391,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("invalid credentials"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -596,7 +403,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/login"))
-            .respond_with(ResponseTemplate::new(429).set_body_string("Too many attempts."))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
             .mount(&server)
             .await;
 
@@ -604,10 +411,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
-                assert!(message.contains("rate-limited"), "got: {message}");
+            ApiError::RateLimited { retry_after } => {
+                assert_eq!(retry_after, Some(std::time::Duration::from_secs(60)));
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected RateLimited, got: {other}"),
         }
     }
 
@@ -628,10 +435,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
+            ApiError::Rejected(message) => {
                 assert!(message.contains("session cookie"), "got: {message}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -673,8 +480,8 @@ mod tests {
             .unwrap();
         let err = client.list_registered("plex").await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -963,8 +770,8 @@ mod tests {
         };
         let err = client.register("plex", &instance).await.unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => assert!(message.contains("plex")),
-            other => panic!("expected OperationFailed, got: {other}"),
+            ApiError::Rejected(message) => assert!(message.contains("plex")),
+            other => panic!("expected Rejected, got: {other}"),
         }
     }
 
@@ -1277,10 +1084,10 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::OperationFailed { message } => {
-                assert!(message.contains("still reports"), "got: {message}");
+            ApiError::Transport { detail, .. } => {
+                assert!(detail.contains("still reports"), "got: {detail}");
             }
-            other => panic!("expected OperationFailed, got: {other}"),
+            other => panic!("expected Transport, got: {other}"),
         }
     }
 

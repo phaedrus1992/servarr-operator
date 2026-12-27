@@ -34,6 +34,14 @@ nfd:
     enabled: true   # installs NodeFeatureRule CRs for semantic GPU labels
 ```
 
+Helm installs the CRDs of a subchart on the first install only.
+Before you turn on NFD in a release that already exists, apply the CRDs:
+
+```sh
+helm show crds oci://registry.k8s.io/nfd/charts/node-feature-discovery --version 0.18.3 \
+  | kubectl apply --server-side -f -
+```
+
 ```sh
 helm upgrade --install servarr-operator oci://ghcr.io/phaedrus1992/charts/servarr-operator \
   --namespace servarr-system --create-namespace \
@@ -66,7 +74,7 @@ Install the plugin for your GPU vendor before configuring apps.
 
 ## Step 3 — How labels are produced
 
-With `nfd.gpuRules.enabled=true`, three `NodeFeatureRule` CRs are installed. Each rule
+With both `nfd.enabled=true` and `nfd.gpuRules.enabled=true`, three `NodeFeatureRule` CRs are installed. Each rule
 requires **both** a matching PCI device and a loaded kernel module:
 
 | Rule | PCI vendor | Kernel module | Label applied |
@@ -229,3 +237,4 @@ kubectl get crd nodefeaturerules.nfd.k8s.io -o jsonpath='{.metadata.annotations}
 ```
 
 If missing, upgrade or reinstall NFD.
+For the subchart in a release that already exists, apply the CRDs with `helm show crds`, as Step 1 shows.

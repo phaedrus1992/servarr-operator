@@ -113,7 +113,7 @@ pub(super) fn match_cleaner_refs(
 }
 
 /// Every `transmissionRef` that the download cleaner rules use: seeding, dead-torrent, unlinked.
-pub(super) fn cleaner_refs(cfg: &CleanuparrConfig) -> BTreeSet<&str> {
+fn cleaner_refs(cfg: &CleanuparrConfig) -> BTreeSet<&str> {
     let cleaner = &cfg.download_cleaner;
     cleaner
         .seeding_rules
@@ -172,21 +172,25 @@ pub(super) async fn read_queue_state(
     Ok(state)
 }
 
-/// Read the seeding rules of each matched download client.
+/// Read the seeding rules of each download client in `clients`, and of each client that a
+/// seeding rule of the spec names in `ids`.
 pub(super) async fn read_seeding_state(
     api: &CleanuparrClient,
     cfg: &CleanuparrConfig,
     ids: &BTreeMap<String, String>,
+    clients: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Value>, Failure> {
     let read_err = |what: &str, e: servarr_api::ApiError| {
         failure("ReadFailed", format!("read {what}: {}", e.log_summary()))
     };
     let mut seeding = BTreeMap::new();
     if cfg.download_cleaner_enabled {
-        for rule in &cfg.download_cleaner.seeding_rules {
-            let Some(id) = ids.get(&rule.transmission_ref) else {
-                continue;
-            };
+        let named = cfg
+            .download_cleaner
+            .seeding_rules
+            .iter()
+            .filter_map(|rule| ids.get(&rule.transmission_ref));
+        for id in named.chain(clients) {
             if seeding.contains_key(id) {
                 continue;
             }
@@ -238,9 +242,9 @@ pub(super) async fn send(api: &CleanuparrClient, op: &RuleOp) -> Result<(), serv
         RuleOp::DeadTorrent { client_id, body } => api.write_dead_torrent(client_id, body).await,
         RuleOp::Unlinked { client_id, body } => api.write_unlinked(client_id, body).await,
         RuleOp::Arr { kind, body } => api.write_arr_config(kind, body).await,
-        RuleOp::Unwritable { reason } => Err(servarr_api::ApiError::OperationFailed {
-            message: reason.clone(),
-        }),
+        RuleOp::Unwritable { reason } => {
+            Err(servarr_api::ApiError::Rejected(reason.clone().into()))
+        }
     }
 }
 

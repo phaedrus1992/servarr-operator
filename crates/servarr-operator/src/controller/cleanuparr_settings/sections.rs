@@ -5,15 +5,16 @@
 
 mod mounts;
 
-use servarr_api::{CleanuparrClient, ConfigSection};
+use servarr_api::ConfigSection;
 use servarr_crds::{CleanuparrConfig, ServarrApp};
 
 use self::mounts::{data_mounts, outside_mounts};
 use super::plan::OrphanedError;
 use super::queue_doc;
+use super::rule_sync::{self, QueueRuleState};
 use super::{
-    Failure, Snapshot, Target, Write, WriteKind, failure, orphaned_write, plan, rule_sync, rules,
-    section_write,
+    DOWNLOAD_CLEANER, Failure, QUEUE_CLEANER, Snapshot, Target, Write, WriteKind, failure,
+    orphaned_write, plan, rules, section_write,
 };
 
 /// The writes of one feature section, and the failures that stopped its preparation (#981).
@@ -90,12 +91,12 @@ pub(super) fn combine(failures: Vec<Failure>) -> Failure {
 }
 
 /// The queue cleaner section: the failed-import settings, the stall and slow rules, and the flag.
-pub(super) async fn queue(
-    api: &CleanuparrClient,
+pub(super) fn queue(
     cfg: &CleanuparrConfig,
     snap: &Snapshot,
+    state: Result<QueueRuleState, Failure>,
 ) -> Section {
-    let state = match rule_sync::read_queue_state(api, cfg).await {
+    let state = match state {
         Ok(state) => state,
         Err(f) => return Section::failed(vec![prefix("queueCleaner", f)]),
     };
@@ -118,7 +119,7 @@ pub(super) async fn queue(
     let mut enable = Vec::new();
     if let Some(on) = plan::with_enabled(&doc, true) {
         enable.push(section_write(
-            "queueCleaner",
+            QUEUE_CLEANER,
             ConfigSection::QueueCleaner,
             on,
         ));
@@ -150,12 +151,12 @@ pub(super) fn content(cfg: &CleanuparrConfig, snap: &Snapshot) -> Section {
 }
 
 /// The download cleaner section: the seeding rules, dead-torrent, unlinked, and the flag.
-pub(super) async fn download(
-    api: &CleanuparrClient,
+pub(super) fn download(
     cfg: &CleanuparrConfig,
     ids: &std::collections::BTreeMap<String, String>,
     saved: &[servarr_api::SavedDownloadClient],
     snap: &Snapshot,
+    seeding: Result<std::collections::BTreeMap<String, serde_json::Value>, Failure>,
 ) -> Section {
     // Resolve each cleaner ref to a client id. A duplicate name or an unmatched ref
     // fails this section only (#981).
@@ -169,7 +170,7 @@ pub(super) async fn download(
             prefix_text("downloadCleaner", unmatched.join("; ")),
         )]);
     }
-    let seeding = match rule_sync::read_seeding_state(api, cfg, &matched).await {
+    let seeding = match seeding {
         Ok(seeding) => seeding,
         Err(f) => return Section::failed(vec![prefix("downloadCleaner", f)]),
     };
@@ -183,7 +184,7 @@ pub(super) async fn download(
     let mut enable = Vec::new();
     if let Some(on) = plan::with_enabled(&snap.download, true) {
         enable.push(section_write(
-            "downloadCleaner",
+            DOWNLOAD_CLEANER,
             ConfigSection::DownloadCleaner,
             on,
         ));

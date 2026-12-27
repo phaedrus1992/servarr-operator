@@ -25,6 +25,7 @@ use tracing::warn;
 use super::DiscoveredApp;
 use super::cross_app::{HOUNDARR_KINDS, failure_message, record_failure};
 
+mod instance_url;
 mod registration_map;
 use registration_map::{RegistrationMap, read_map, write_map};
 
@@ -140,10 +141,13 @@ impl SyncContext<'_> {
     ) -> bool {
         let named_elsewhere = instances.iter().any(|i| i.name == app.name);
         let live = match instances.iter().find(|i| i.id == instance_id) {
-            Some(i) if i.name == app.name => true,
+            Some(i) if i.name == app.name => {
+                self.check_named_url(app, kind, instance_id).await;
+                true
+            }
             Some(_) if !named_elsewhere => {
                 match self.houndarr.get_instance_form(instance_id).await {
-                    Ok(form) => same_target(&form, app, kind),
+                    Ok(form) => self.check_url(&form, app, kind).await,
                     Err(e) => {
                         record_failure(
                             &mut self.failed,
@@ -161,17 +165,22 @@ impl SyncContext<'_> {
             self.update_modes(app, instance_id).await;
             return false;
         }
+        let id_exists = instances.iter().any(|i| i.id == instance_id);
         tracing::warn!(
             app = %app.name,
             instance_id,
-            "a Houndarr mapping no longer matches an instance"
+            id_exists,
+            named_elsewhere,
+            has_recorded_url = self.map.urls.contains_key(&app.uid),
+            "removing a Houndarr mapping: no instance has this ID, name, kind and URL together"
         );
-        // Only an app name on another instance proves a rename in Houndarr. Without it, the ID can
-        // belong to an unrelated instance of a reset Houndarr database.
-        if named_elsewhere && instances.iter().any(|i| i.id == instance_id) {
+        // The ID can belong to an unrelated instance of a reset Houndarr database. The report
+        // only says that no app manages it, which is true in both cases (#1085).
+        if id_exists {
             self.map.orphaned.insert(instance_id, kind.to_owned());
         }
         self.map.entries.remove(&app.uid);
+        self.map.urls.remove(&app.uid);
         true
     }
 
@@ -233,7 +242,7 @@ impl SyncContext<'_> {
             self.unmanaged.push(app.name.clone());
             return;
         }
-        if let Err(e) = self.record(app.uid.clone(), instance.id).await {
+        if let Err(e) = self.record(app, instance.id).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
             return;
         }
@@ -280,7 +289,7 @@ impl SyncContext<'_> {
                 return;
             }
         };
-        if let Err(e) = self.record(app.uid.clone(), instance_id).await {
+        if let Err(e) = self.record(app, instance_id).await {
             self.failed.push(format!("{kind} {}: {e}", app.name));
         }
     }
@@ -319,11 +328,12 @@ impl SyncContext<'_> {
         }
     }
 
-    /// Record one UID to instance ID in the mapping and write it out (#924).
-    async fn record(&mut self, uid: String, instance_id: i64) -> Result<(), String> {
-        self.map.pending.remove(&uid);
-        self.map.refused.remove(&uid);
-        self.map.entries.insert(uid, instance_id);
+    /// Record the instance of one app in the mapping and write it out (#924).
+    async fn record(&mut self, app: &DiscoveredApp, instance_id: i64) -> Result<(), String> {
+        self.map.pending.remove(&app.uid);
+        self.map.refused.remove(&app.uid);
+        self.map.entries.insert(app.uid.clone(), instance_id);
+        self.map.urls.insert(app.uid.clone(), app.base_url());
         write_map(self.kube, self.app, &self.map).await
     }
 
@@ -341,9 +351,9 @@ impl SyncContext<'_> {
         match matches.len() {
             0 => Ok(None),
             1 => Ok(Some(matches[0])),
-            _ => Err(ApiError::OperationFailed {
-                message: format!("Houndarr reports {name} more than once"),
-            }),
+            _ => Err(ApiError::UnexpectedPage(format!(
+                "Houndarr reports {name} more than once; delete or rename the extras"
+            ))),
         }
     }
 }
@@ -407,7 +417,9 @@ pub(super) async fn adopt_existing(
 /// error does not, because Houndarr can still finish the request.
 fn is_rejection(error: &ApiError) -> bool {
     match error {
-        ApiError::Rejected(_) => true,
+        ApiError::Rejected(_) | ApiError::RateLimited { .. } => true,
+        // No request reached Houndarr.
+        ApiError::Request(error) => error.is_connect(),
         ApiError::ApiResponse { status, .. } => (400..500).contains(status) && *status != 408,
         _ => false,
     }

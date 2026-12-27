@@ -10,6 +10,10 @@ pub(super) fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<Strin
     };
 
     if let Some(ref svc) = spec.service {
+        // A Service needs a port, and each URL to the app uses the first one.
+        if svc.ports.is_empty() {
+            errors.push("service.ports: give at least one port, or omit service".to_string());
+        }
         for p in &svc.ports {
             check_port(p.port, &format!("service.ports[{}].port", p.name), errors);
             if let Some(cp) = p.container_port {

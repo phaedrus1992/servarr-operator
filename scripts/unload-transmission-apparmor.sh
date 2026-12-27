@@ -40,15 +40,15 @@ loaded_profiles() {
 main() {
   local mode=${1:-} names name
   case "$mode" in
-    '' | --check) ;;
-    -h | --help)
-      echo "Usage: $0 [--check]"
-      return 0
-      ;;
-    *)
-      echo "ERROR: unknown argument: $mode. Usage: $0 [--check]" >&2
-      return 2
-      ;;
+  '' | --check) ;;
+  -h | --help)
+    echo "Usage: $0 [--check]"
+    return 0
+    ;;
+  *)
+    echo "ERROR: unknown argument: $mode. Usage: $0 [--check]" >&2
+    return 2
+    ;;
   esac
   if [[ ! -e "$APPARMOR_DIR/profiles" ]]; then
     echo "AppArmor is not enabled on this host"

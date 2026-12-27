@@ -41,14 +41,17 @@ PCI class codes:
 - `0300` — VGA compatible controller / Display controller
 - `0302` — 3D controller (used by some integrated GPUs and discrete chips)
 
-### Kernel module labels (`kernel-loadedmodule.<module>`)
+### GPU labels
 
-| Driver             | Label                                                          |
-|--------------------|----------------------------------------------------------------|
-| Intel i915         | `feature.node.kubernetes.io/kernel-loadedmodule.i915`         |
-| Intel Xe (newer)   | `feature.node.kubernetes.io/kernel-loadedmodule.xe`           |
-| NVIDIA proprietary | `feature.node.kubernetes.io/kernel-loadedmodule.nvidia`       |
-| AMD open-source    | `feature.node.kubernetes.io/kernel-loadedmodule.amdgpu`       |
+NFD does not label loaded kernel modules.
+With both `nfd.enabled=true` and `nfd.gpuRules.enabled=true`, the chart installs rules that match the PCI device and the loaded module.
+The rules add these labels:
+
+| GPU    | Label                                          |
+|--------|------------------------------------------------|
+| Intel  | `gpu.intel.com/i915`     |
+| NVIDIA | `gpu.nvidia.com/present` |
+| AMD    | `gpu.amd.com/present`    |
 
 ## Device plugins
 
