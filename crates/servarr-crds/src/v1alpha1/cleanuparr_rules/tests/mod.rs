@@ -245,3 +245,26 @@ fn the_text_of_a_size_or_speed_may_hold_32_characters() {
         "minSpeed"
     ));
 }
+
+#[test]
+fn a_rule_name_with_a_space_at_an_end_is_refused() {
+    let q = queue(json!({"stallRules": [{"name": "tv "}]}));
+    let d = download(json!({"seedingRules": [
+        {"transmissionRef": "t", "name": " tv", "categories": ["tv"]}]}));
+
+    assert!(has(&problems(&q), "space at its start or end"));
+    assert!(has(&d.validate("d"), "space at its start or end"));
+}
+
+proptest! {
+    #[test]
+    fn a_padded_name_is_refused_for_each_rule_kind(name in "[ ]{0,2}[a-z]{1,4}[ ]{0,2}") {
+        let padded = name.starts_with(' ') || name.ends_with(' ');
+        let q = queue(json!({"stallRules": [{"name": name}]}));
+        let d = download(json!({"seedingRules": [
+            {"transmissionRef": "t", "name": name, "categories": ["tv"]}]}));
+
+        prop_assert_eq!(has(&problems(&q), "space at its start or end"), padded);
+        prop_assert_eq!(has(&d.validate("d"), "space at its start or end"), padded);
+    }
+}

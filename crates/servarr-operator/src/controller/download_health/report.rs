@@ -52,7 +52,7 @@ pub(in crate::controller) async fn report_stale_torrents(
 
 /// Build the event note for a stale-torrent batch, truncating the id list if necessary
 /// to stay within the 1024-char limit on `events.k8s.io/v1` notes (#538).
-pub(in crate::controller) fn build_stale_torrent_note(
+fn build_stale_torrent_note(
     ids: &[i64],
     stale_count: usize,
     outcome: &RemediationOutcome,

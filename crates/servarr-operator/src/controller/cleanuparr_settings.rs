@@ -2,9 +2,11 @@
 //!
 //! Design: docs/designs/792-expose-cleanuparr-s-own-feature-toggles-in-the-crd-default-them-on.md
 
+use std::collections::BTreeMap;
+
 use kube::{Client, ResourceExt};
 use serde_json::Value;
-use servarr_api::{CleanuparrClient, ConfigSection, TenantSafeMessage};
+use servarr_api::{CleanuparrClient, ConfigSection, SavedDownloadClient, TenantSafeMessage};
 use servarr_crds::{
     AppConfig, AppType, CleanuparrConfig, CleanuparrOrphanedFiles, Condition, ServarrApp,
     condition_types,
@@ -17,16 +19,28 @@ use super::cleanuparr_bootstrap::{self, Outcome};
 mod plan;
 mod prerequisites;
 mod queue_doc;
+mod rule_ownership;
+mod rule_retire;
 mod rule_sync;
 mod rules;
 mod sections;
+mod tracked;
 mod verify;
+mod writes;
+
+use writes::{Report, disable_writes, orphaned_write, run_writes, section_write};
 
 /// The type name that Cleanuparr gives a Transmission download client.
 const TRANSMISSION: &str = "Transmission";
 
+pub(super) use rule_ownership::owned_config_map_watch;
+
+/// The names of the two cleaners that run rules. Their enable writes use these names.
+const QUEUE_CLEANER: &str = "queueCleaner";
+const DOWNLOAD_CLEANER: &str = "downloadCleaner";
+
 /// The reason and the text of a step that stopped the reconcile.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Failure {
     reason: &'static str,
     message: String,
@@ -142,72 +156,65 @@ async fn apply(
     reconcile(client, app, cfg, &api).await
 }
 
+/// The connections and the spec of one reconcile.
+struct Env<'a> {
+    client: &'a Client,
+    app: &'a ServarrApp,
+    cfg: &'a CleanuparrConfig,
+    api: &'a CleanuparrClient,
+}
+
+/// What the cluster and Cleanuparr hold before the first write.
+struct Found<'a> {
+    snap: Snapshot,
+    saved: Vec<SavedDownloadClient>,
+    ids: BTreeMap<String, String>,
+    targets: Vec<Target<'a>>,
+}
+
+/// The writes that wait for the prerequisite checks, and the failures so far.
+struct Batch {
+    config: Vec<Write>,
+    enable: Vec<Write>,
+    failures: Vec<Failure>,
+    /// The download cleaner section prepared its writes without a failure.
+    download_ready: bool,
+}
+
 async fn reconcile(
     client: &Client,
     app: &ServarrApp,
     cfg: &CleanuparrConfig,
     api: &CleanuparrClient,
 ) -> Result<String, Failure> {
-    let snap = read_snapshot(api).await?;
-    let saved = api.list_download_clients().await.map_err(|e| {
-        failure(
-            "ReadFailed",
-            format!("list download clients: {}", e.log_summary()),
-        )
-    })?;
-    let ids = rule_sync::read_client_ids(client, app).await?;
-    let targets = rule_sync::resolve_targets(cfg, &ids, &saved, &snap);
+    let env = Env {
+        client,
+        app,
+        cfg,
+        api,
+    };
+    let found = read_found(&env).await?;
 
     // An explicit false is always actionable, whatever the other prerequisites say.
-    let disables = disable_writes(cfg, &snap, &targets);
     let mut report = Report::default();
+    let disables = disable_writes(cfg, &found.snap, &found.targets);
     run_writes(api, disables, &mut report).await;
+    // A rule of the operator that left the spec is turned off like any explicit disable.
+    let (mut tracked, mut lists) = tracked::prepare(&env, &found).await;
+    run_writes(api, std::mem::take(&mut lists.retire), &mut report).await;
 
-    // Each section prepares on its own, so one bad reference or one failed read
-    // does not stop the other sections (#981).
-    let mut prepared: Vec<sections::Section> = Vec::new();
-    if cfg.queue_cleaner_enabled {
-        prepared.push(sections::queue(api, cfg, &snap).await);
-    }
-    if cfg.content_blocker_enabled {
-        prepared.push(sections::content(cfg, &snap));
-    }
-    if cfg.download_cleaner_enabled {
-        prepared.push(sections::download(api, cfg, &ids, &saved, &snap).await);
-    }
-    if cfg.orphaned_files_enabled {
-        prepared.push(sections::orphaned(app, &targets));
-    }
-
-    let mut failures = Vec::new();
-    let mut config = Vec::new();
-    let mut enable = Vec::new();
-    for section in prepared {
-        failures.extend(section.failures);
-        config.extend(section.config);
-        enable.extend(section.enable);
-    }
+    let mut batch = gather(&env, &found, lists);
+    let (held, conflicts) = tracked.conflicts(&mut batch.config);
+    batch.enable.retain(|w| !held.contains(w.name.as_str()));
+    batch.failures.extend(conflicts);
     // A scan that the spec turns off must not be skipped without a message.
     if !cfg.orphaned_files_enabled {
         let refs = cfg.orphaned_files.iter().map(|e| &e.transmission_ref);
-        failures.extend(refs.filter_map(|r| rule_sync::find_client(&ids, &saved, r).err()));
+        batch
+            .failures
+            .extend(refs.filter_map(|r| rule_sync::find_client(&found.ids, &found.saved, r).err()));
     }
-    let prerequisite = if config.is_empty() && enable.is_empty() {
-        Ok(())
-    } else {
-        prerequisites::check(client, app, cfg, api, &saved).await
-    };
-    match prerequisite {
-        Err(f) => failures.push(f),
-        // A failed section holds no writes, so the other sections still apply (#981).
-        Ok(()) => {
-            // Non-destructive settings first, so a failed enable leaves the safe state.
-            run_writes(api, config, &mut report).await;
-            if report.failed.is_empty() {
-                run_writes(api, enable, &mut report).await;
-            }
-        }
-    }
+    let mut failures = apply_batch(&env, &found, &mut tracked, batch, &mut report).await;
     if !report.failed.is_empty() {
         failures.push(failure("ApplyFailed", report.describe()));
     }
@@ -216,56 +223,115 @@ async fn reconcile(
     }
     // The rules of a disabled cleaner are not applied, so there is nothing to match (#1018).
     let matched = if cfg.download_cleaner_enabled {
-        rule_sync::match_cleaner_refs(cfg, &ids, &saved)?.0
+        tracked.matched.clone()
     } else {
-        std::collections::BTreeMap::new()
+        BTreeMap::new()
     };
-    verify::verify(api, cfg, &targets, &matched).await
+    verify::verify(api, cfg, &found.targets, &matched, tracked.record()).await
 }
 
-#[derive(Default)]
-struct Report {
-    done: Vec<String>,
-    failed: Vec<String>,
-    first_error: Option<String>,
-}
-
-impl Report {
-    fn describe(&self) -> String {
-        let cause = self
-            .first_error
-            .as_ref()
-            .map(|e| format!("; cause: {e}"))
-            .unwrap_or_default();
-        format!(
-            "written: [{}]; failed: [{}]{}",
-            self.done.join(", "),
-            self.failed.join(", "),
-            cause
+async fn read_found<'a>(env: &Env<'a>) -> Result<Found<'a>, Failure> {
+    let snap = read_snapshot(env.api).await?;
+    let saved = env.api.list_download_clients().await.map_err(|e| {
+        failure(
+            "ReadFailed",
+            format!("list download clients: {}", e.log_summary()),
         )
-    }
+    })?;
+    let ids = rule_sync::read_client_ids(env.client, env.app).await?;
+    let targets = rule_sync::resolve_targets(env.cfg, &ids, &saved, &snap);
+    Ok(Found {
+        snap,
+        saved,
+        ids,
+        targets,
+    })
 }
 
-async fn run_writes(api: &CleanuparrClient, writes: Vec<Write>, report: &mut Report) {
-    for write in writes {
-        let result = match &write.kind {
-            WriteKind::Section(section, doc) => api.write_section(*section, doc).await,
-            WriteKind::Orphaned(id, doc) => api.write_orphaned_files(id, doc).await,
-            WriteKind::Rule(op) => rule_sync::send(api, op).await,
-        };
-        match result {
-            Ok(()) => report.done.push(write.name),
-            Err(e) => {
-                let summary = e.log_summary();
-                tracing::warn!(section = %write.name, error = %summary,
-                    "Cleanuparr rejected a settings write");
-                if report.first_error.is_none() {
-                    report.first_error = Some(summary);
-                }
-                report.failed.push(write.name);
-            }
+/// The writes of each section. Each section prepares on its own, so one bad reference or one
+/// failed read does not stop the other sections (#981).
+fn gather(env: &Env<'_>, found: &Found<'_>, lists: tracked::Lists) -> Batch {
+    let (cfg, app) = (env.cfg, env.app);
+    let mut prepared: Vec<sections::Section> = Vec::new();
+    if cfg.queue_cleaner_enabled {
+        prepared.push(sections::queue(cfg, &found.snap, lists.queue));
+    }
+    if cfg.content_blocker_enabled {
+        prepared.push(sections::content(cfg, &found.snap));
+    }
+    let mut download_ready = false;
+    if cfg.download_cleaner_enabled {
+        let section = sections::download(cfg, &found.ids, &found.saved, &found.snap, lists.seeding);
+        download_ready = section.failures.is_empty();
+        prepared.push(section);
+    }
+    if cfg.orphaned_files_enabled {
+        prepared.push(sections::orphaned(app, &found.targets));
+    }
+    let mut batch = Batch {
+        config: Vec::new(),
+        enable: Vec::new(),
+        failures: Vec::new(),
+        download_ready,
+    };
+    for section in prepared {
+        batch.failures.extend(section.failures);
+        batch.config.extend(section.config);
+        batch.enable.extend(section.enable);
+    }
+    batch
+}
+
+/// Check the prerequisites, then write the settings and, when each succeeds, the enable flags.
+async fn apply_batch(
+    env: &Env<'_>,
+    found: &Found<'_>,
+    tracked: &mut tracked::Tracked,
+    batch: Batch,
+    report: &mut Report,
+) -> Vec<Failure> {
+    let Batch {
+        mut config,
+        mut enable,
+        mut failures,
+        download_ready,
+    } = batch;
+    if !config.is_empty() || !enable.is_empty() {
+        let checked =
+            prerequisites::check(env.client, env.app, env.cfg, env.api, &found.saved).await;
+        if let Err(f) = checked {
+            failures.push(f);
+            return failures;
         }
     }
+    // A rule that is not on record would later be taken for a rule of the user.
+    if let Err(f) = tracked.claim(env, &config, download_ready).await {
+        failures.push(failure(
+            f.reason,
+            format!(
+                "{}; no cleanup rule was created or updated, and no cleaner was turned on",
+                f.message
+            ),
+        ));
+        config.retain(|w| !matches!(w.kind, WriteKind::Rule(_)));
+        enable.retain(|w| w.name != QUEUE_CLEANER && w.name != DOWNLOAD_CLEANER);
+    }
+    // Non-destructive settings first, so a failed enable leaves the safe state.
+    run_writes(env.api, config, report).await;
+    for (cleaner, f) in tracked.settle_after_writes(env).await {
+        enable.retain(|w| w.name != cleaner);
+        failures.push(failure(
+            f.reason,
+            format!("{}; {cleaner} was not turned on", f.message),
+        ));
+    }
+    if report.failed.is_empty() {
+        run_writes(env.api, enable, report).await;
+    } else if !enable.is_empty() {
+        let message = "no cleaner or content blocker was turned on, because a write failed";
+        failures.push(failure("ApplyFailed", message.to_owned()));
+    }
+    failures
 }
 
 async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
@@ -289,60 +355,6 @@ async fn read_snapshot(api: &CleanuparrClient) -> Result<Snapshot, Failure> {
         download: read(ConfigSection::DownloadCleaner).await?,
         malware: read(ConfigSection::MalwareBlocker).await?,
     })
-}
-
-fn disable_writes(cfg: &CleanuparrConfig, snap: &Snapshot, targets: &[Target<'_>]) -> Vec<Write> {
-    let mut writes = Vec::new();
-    let sections = [
-        (
-            cfg.queue_cleaner_enabled,
-            "queueCleaner",
-            ConfigSection::QueueCleaner,
-            &snap.queue,
-        ),
-        (
-            cfg.download_cleaner_enabled,
-            "downloadCleaner",
-            ConfigSection::DownloadCleaner,
-            &snap.download,
-        ),
-        (
-            cfg.content_blocker_enabled,
-            "contentBlocker",
-            ConfigSection::MalwareBlocker,
-            &snap.malware,
-        ),
-    ];
-    for (wanted, name, section, doc) in sections {
-        if !wanted && let Some(off) = plan::with_enabled(doc, false) {
-            writes.push(section_write(name, section, off));
-        }
-    }
-    if !cfg.orphaned_files_enabled {
-        for target in targets {
-            let (Some(id), Some(existing)) = (&target.client_id, &target.existing) else {
-                continue;
-            };
-            if let Some(off) = plan::with_enabled(existing, false) {
-                writes.push(orphaned_write(target.entry, id, off));
-            }
-        }
-    }
-    writes
-}
-
-fn section_write(name: &str, section: ConfigSection, doc: Value) -> Write {
-    Write {
-        name: name.to_owned(),
-        kind: WriteKind::Section(section, doc),
-    }
-}
-
-fn orphaned_write(entry: &CleanuparrOrphanedFiles, id: &str, doc: Value) -> Write {
-    Write {
-        name: format!("orphanedFiles/{}", entry.transmission_ref),
-        kind: WriteKind::Orphaned(id.to_owned(), doc),
-    }
 }
 
 #[cfg(test)]

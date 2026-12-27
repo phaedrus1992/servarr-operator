@@ -285,6 +285,30 @@ async fn refuses_to_register_anonymously_when_env_sets_credentials() {
     assert!(error.contains("adminCredentials"));
 }
 
+#[tokio::test]
+async fn refuses_to_register_when_the_named_secret_is_not_readable() {
+    let partial = json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": { "name": "admin", "namespace": "media" },
+        "data": { "username": "dXNlcg==" },
+    });
+    for (status, answer) in [(404, json!({})), (200, partial)] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/media/secrets/admin"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = crate::testutils::build_mock_client(&server.uri()).await;
+        let mut tx = app("transmission", AppType::Transmission);
+        tx.spec.admin_credentials = serde_json::from_value(json!({ "secretName": "admin" })).ok();
+
+        assert!(desired_settings(&client, &tx).await.is_err(), "{status}");
+    }
+}
+
 proptest! {
     #[test]
     fn filter_targets_accounts_for_every_reference(

@@ -271,12 +271,18 @@ On the next reconciliation the operator:
 
 1. Reads the `servarr.dev/restore-from` annotation.
 2. Parses the value as an integer backup ID.
-3. Calls `POST /api/v3/system/backup/restore/{id}` against the app.
+3. Calls `POST /api/v3/system/backup/restore/{id}` against the app, and then `POST /api/v3/system/restart`.
+   Lidarr and Prowlarr use `/api/v1`.
 4. Removes the annotation from the ServarrApp to prevent re-triggering.
 5. Records the restore result in Prometheus metrics
    (`servarr_operator_backup_operations_total` with `operation="restore"`).
 
-The app will restart automatically as part of its internal restore process.
+The app must run, because it takes the restore call over its API.
+The restart loads the restored database.
+When the restore call fails, the operator does not send it again, because the app can have accepted it.
+It records `servarr.dev/restore-attempted` on the ServarrApp.
+Check the app, then remove that annotation to try again.
+An app type with no restore API gets `RestoreReady=False`.
 
 ## Limitations
 

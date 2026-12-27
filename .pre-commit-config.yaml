@@ -39,6 +39,14 @@ repos:
         files: ^charts/
         stages: [pre-push]
 
+      - id: push-chart-test
+        name: chart push script tests
+        entry: scripts/push-chart_test.sh
+        language: script
+        pass_filenames: false
+        files: ^(scripts/push-chart(_test)?\.sh|\.github/workflows/(_publish|file-server-image)\.yaml|docs/image-verification\.md)$
+        stages: [pre-push]
+
       - id: renovate-config-validator
         name: renovate config validator
         entry: npx --yes --package renovate -- renovate-config-validator --strict .github/renovate.json5
@@ -98,7 +106,7 @@ repos:
 
       - id: cargo-hawk
         name: cargo hawk (dead/unnecessary-pub surface)
-        entry: bash scripts/hawk-hook.sh
+        entry: bash scripts/hawk.sh check
         language: system
         pass_filenames: false
         stages: [pre-push]
@@ -137,7 +145,7 @@ repos:
 
       - id: crd-drift
         name: CRD drift check
-        entry: bash -c 'scripts/generate-crds.sh && git diff --exit-code charts/servarr-crds/templates/ || { echo "CRD files are out of date. Run scripts/generate-crds.sh and commit the result."; exit 1; }'
+        entry: bash -c 'scripts/generate-crds.sh && out=$(git status --porcelain -- charts/servarr-crds/templates/) && test -z "$out" || { echo "CRD files are out of date, or the check did not run. Run scripts/generate-crds.sh, read its output and commit the result."; exit 1; }'
         language: system
         pass_filenames: false
         files: ^(crates/servarr-crds/|crates/servarr-resources/|charts/servarr-crds/)
@@ -185,4 +193,20 @@ repos:
         language: system
         pass_filenames: false
         files: ^scripts/smoke-test-local(_test)?\.sh$
+        stages: [pre-push]
+
+      - id: hawk-script-tests
+        name: tests for hawk.sh
+        entry: bash scripts/hawk_test.sh
+        language: system
+        pass_filenames: false
+        files: ^scripts/hawk(_test)?\.sh$
+        stages: [pre-push]
+
+      - id: python-script-tests
+        name: tests for the Python scripts
+        entry: uv run --locked pytest -q
+        language: system
+        pass_filenames: false
+        files: ^(scripts/.*\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci(-fork)?\.yaml)$
         stages: [pre-push]

@@ -2,80 +2,30 @@
 //!
 //! Design: docs/designs/786-automate-houndarr-first-run-admin-account-setup.md
 
-use std::time::Duration;
-
 use kube::{Client, ResourceExt};
-use servarr_api::k8s::is_kube_not_found;
 use servarr_api::{
     ApiError, HoundarrBootstrap, HoundarrCreateOutcome, HoundarrLoginOutcome, HoundarrSetupStatus,
-    SecretError, TenantSafeMessage, read_secret_key, validate_houndarr_account,
+    TenantSafeMessage, validate_houndarr_account,
 };
 use servarr_crds::{AppType, Condition, ServarrApp, condition_types};
 
+pub(super) use super::bootstrap_common::Outcome;
+use super::bootstrap_common::{
+    Account, RETRY_LATER, Stop, answer_stop, check_hold, hold_login, note_held_route, read_account,
+    ready_before, stop, wait_condition,
+};
 use super::chrono_now;
-
-/// How long to wait before a retry of a step that failed for a reason that may pass.
-const RETRY_SOON: Duration = Duration::from_secs(15);
-/// How long to wait when the user must act first.
-const RETRY_LATER: Duration = Duration::from_secs(300);
-
-/// What the bootstrap step tells the reconcile loop.
-pub(super) struct Outcome {
-    /// `None` when the app does not ask for bootstrap.
-    pub condition: Option<Condition>,
-    /// `true` when the admin account exists and login works.
-    pub login_ready: bool,
-    /// The wait before the next try, when the step did not finish.
-    pub retry: Option<Duration>,
-}
-
-impl Outcome {
-    fn not_requested() -> Self {
-        Self {
-            condition: None,
-            login_ready: false,
-            retry: None,
-        }
-    }
-
-    /// `true` when the app asks for bootstrap and login is not ready yet.
-    pub(super) fn blocks_sync(&self) -> bool {
-        self.condition.is_some() && !self.login_ready
-    }
-}
+use crate::login_hold::LoginHolds;
 
 /// The sync condition while the bootstrap is not finished. `None` when the sync may run.
 pub(super) fn sync_wait_condition(app: &ServarrApp, outcome: &Outcome) -> Option<Condition> {
     let sync_on = app.spec.houndarr_sync.as_ref().is_some_and(|s| s.enabled);
-    if app.spec.app != AppType::Houndarr || !sync_on || !outcome.blocks_sync() {
-        return None;
-    }
-    Some(Condition::fail(
+    wait_condition(
+        app.spec.app == AppType::Houndarr && sync_on,
+        outcome,
         condition_types::HOUNDARR_SYNC_READY,
-        "WaitingForBootstrap",
-        TenantSafeMessage::new("The Houndarr admin bootstrap is not finished"),
-        &chrono_now(),
-    ))
-}
-
-/// A step that stopped the bootstrap, with the reason that the user sees.
-struct Stop {
-    reason: &'static str,
-    message: TenantSafeMessage,
-    retry: Duration,
-}
-
-fn stop(reason: &'static str, message: &str, retry: Duration) -> Stop {
-    Stop {
-        reason,
-        message: TenantSafeMessage::new(message),
-        retry,
-    }
-}
-
-struct Account {
-    username: String,
-    password: String,
+        "The Houndarr admin bootstrap is not finished",
+    )
 }
 
 /// `true` when the app asks for bootstrap and the previous reconcile did not finish it.
@@ -84,17 +34,29 @@ pub(super) fn holds_route(app: &ServarrApp) -> bool {
     if app.spec.app != AppType::Houndarr || app.spec.admin_credentials.is_none() {
         return false;
     }
-    let ready = app.status.as_ref().is_some_and(|status| {
-        status
-            .conditions
-            .iter()
-            .any(|c| c.condition_type == condition_types::BOOTSTRAP_READY && c.status == "True")
-    });
-    !ready
+    !ready_before(app)
+}
+
+/// The condition of a verified account. While a rate limit holds the login, it says that
+/// the result is from an earlier pass.
+fn verified(app: &ServarrApp, holds: &LoginHolds, now: &str) -> Condition {
+    let (reason, message) = if check_hold(holds, app, "Houndarr").is_ok() {
+        (
+            "LoginVerified",
+            "The Houndarr admin account exists and login works",
+        )
+    } else {
+        (
+            "LoginCheckDeferred",
+            "An earlier login worked; the next check waits for the request rate limit",
+        )
+    };
+    let message = TenantSafeMessage::new(message);
+    Condition::ok(condition_types::BOOTSTRAP_READY, reason, message, now)
 }
 
 /// The root URL of the Houndarr Service, or the test override.
-pub(super) fn service_url(
+fn service_url(
     app: &ServarrApp,
     base_url_override: Option<&str>,
 ) -> Result<String, TenantSafeMessage> {
@@ -119,13 +81,15 @@ pub(super) async fn run(
     client: &Client,
     app: &ServarrApp,
     base_url_override: Option<&str>,
+    holds: &LoginHolds,
 ) -> Outcome {
-    if app.spec.app != AppType::Houndarr || app.spec.admin_credentials.is_none() {
+    let admin = app.spec.admin_credentials.as_ref();
+    let Some(admin) = admin.filter(|_| app.spec.app == AppType::Houndarr) else {
         return Outcome::not_requested();
-    }
+    };
     let now = chrono_now();
     let result = match service_url(app, base_url_override) {
-        Ok(url) => drive(client, app, &url).await,
+        Ok(url) => drive(client, app, &admin.secret_name, &url, holds).await,
         Err(message) => Err(Stop {
             reason: "ServiceUnavailable",
             message,
@@ -134,27 +98,12 @@ pub(super) async fn run(
     };
     match result {
         Ok(()) => Outcome {
-            condition: Some(Condition::ok(
-                condition_types::BOOTSTRAP_READY,
-                "LoginVerified",
-                TenantSafeMessage::new("The Houndarr admin account exists and login works"),
-                &now,
-            )),
-            login_ready: true,
+            condition: Some(verified(app, holds, &now)),
+            ready: true,
             retry: None,
         },
         Err(mut stopped) => {
-            if app
-                .spec
-                .gateway
-                .as_ref()
-                .is_some_and(|g| g.enabled == Some(true))
-            {
-                stopped.message = TenantSafeMessage::new(format!(
-                    "{} The Gateway route is not made until this passes.",
-                    stopped.message
-                ));
-            }
+            note_held_route(app, &mut stopped);
             tracing::warn!(app = %app.name_any(), reason = stopped.reason,
                 message = %stopped.message, "Houndarr bootstrap did not finish");
             Outcome {
@@ -164,136 +113,53 @@ pub(super) async fn run(
                     stopped.message,
                     &now,
                 )),
-                login_ready: false,
+                ready: false,
                 retry: Some(stopped.retry),
             }
         }
     }
 }
 
-async fn drive(client: &Client, app: &ServarrApp, base_url: &str) -> Result<(), Stop> {
-    let account = read_account(client, app).await?;
+async fn drive(
+    client: &Client,
+    app: &ServarrApp,
+    admin_secret: &str,
+    base_url: &str,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    let ns = servarr_resources::common::app_namespace(app);
+    let account = read_account(client, &ns, admin_secret).await?;
     let boot = HoundarrBootstrap::new(base_url).map_err(|e| api_stop(&e))?;
 
     // Check whether setup is needed
     let status = boot.status().await.map_err(|e| api_stop(&e))?;
     if status == HoundarrSetupStatus::Uninitialized {
-        create_account(&boot, &account).await?;
+        create_account(&boot, &account, app, holds).await?;
     }
 
     // Verify login works with the supplied credentials
-    verify_login(&boot, &account).await
+    verify_login(&boot, &account, app, holds).await
 }
 
 /// The reason follows the kind of error: no answer, or an answer that the operator cannot use.
 fn api_stop(error: &ApiError) -> Stop {
-    match error {
-        ApiError::Request(_)
-        | ApiError::Transport { .. }
-        | ApiError::ApiResponse {
-            status: 500..=599, ..
-        } => unreachable_stop(error),
-        _ => Stop {
-            reason: "HoundarrUnexpectedResponse",
-            message: TenantSafeMessage::new(format!(
-                "Houndarr gave an answer that the operator cannot use: {}",
-                error.log_summary()
-            )),
-            retry: RETRY_SOON,
-        },
-    }
-}
-
-/// The longest wait that a bootstrap can put on the reconcile of an app. A
-/// server can ask for a day, and the rest of the app must not stall that long.
-const MAX_BOOTSTRAP_WAIT: Duration = Duration::from_secs(3600);
-
-/// The requeue wait: the shortest bootstrap retry, or `default` without one.
-pub(super) fn requeue_after(default: Duration, retries: [Option<Duration>; 2]) -> Duration {
-    retries
-        .into_iter()
-        .flatten()
-        .min()
-        .map_or(default, |wait| wait.min(MAX_BOOTSTRAP_WAIT))
-}
-
-fn unreachable_stop(error: &ApiError) -> Stop {
-    Stop {
-        reason: "HoundarrUnreachable",
-        message: TenantSafeMessage::new(format!("Cannot reach Houndarr: {}", error.log_summary())),
-        retry: RETRY_SOON,
-    }
-}
-
-/// Read the admin account from the Secret named by `spec.adminCredentials.secretName`.
-async fn read_account(client: &Client, app: &ServarrApp) -> Result<Account, Stop> {
-    let secret_name = app.spec.houndarr_admin_secret().ok_or_else(|| {
-        stop(
-            "AdminCredentialsMissing",
-            "spec.adminCredentials.secretName is required when houndarrSync is enabled",
-            RETRY_LATER,
-        )
-    })?;
-    let ns = servarr_resources::common::app_namespace(app);
-
-    let username = read_account_field(client, &ns, secret_name, "username").await?;
-    let password = read_account_field(client, &ns, secret_name, "password").await?;
-
-    if username.is_empty() || password.is_empty() {
-        return Err(stop(
-            "AdminCredentialsIncomplete",
-            "the admin credentials Secret must have non-empty 'username' and 'password' keys",
-            RETRY_LATER,
-        ));
-    }
-    Ok(Account { username, password })
-}
-
-/// Read one key from the admin credentials Secret.
-///
-/// A missing Secret is `AdminCredentialsSecretMissing`. A Secret that exists but has no usable
-/// key is `AdminCredentialsIncomplete`. A transient API error is
-/// `AdminCredentialsSecretUnreadable`, with a short retry, so a 403 or a timeout does not read
-/// as a missing Secret (#999).
-async fn read_account_field(
-    client: &Client,
-    ns: &str,
-    secret: &str,
-    key: &str,
-) -> Result<String, Stop> {
-    read_secret_key(client, ns, secret, key)
-        .await
-        .map_err(|e| match &e {
-            SecretError::Kube(inner) if !is_kube_not_found(inner) => stop(
-                "AdminCredentialsSecretUnreadable",
-                &format!(
-                    "cannot read the admin credentials Secret: {}",
-                    e.public_summary()
-                ),
-                RETRY_SOON,
-            ),
-            SecretError::Kube(_) => stop(
-                "AdminCredentialsSecretMissing",
-                &format!(
-                    "the admin credentials Secret is not found: {}",
-                    e.public_summary()
-                ),
-                RETRY_LATER,
-            ),
-            other => stop(
-                "AdminCredentialsIncomplete",
-                &format!(
-                    "the admin credentials Secret is not usable: {}",
-                    other.public_summary()
-                ),
-                RETRY_LATER,
-            ),
-        })
+    answer_stop(
+        "Houndarr",
+        "HoundarrUnreachable",
+        "HoundarrUnexpectedResponse",
+        error,
+    )
 }
 
 /// Create the admin account. A later call to this function is safe: it ends in
 /// `BootstrapRecoveryRequired` when an account exists that this call did not make.
-async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(), Stop> {
+async fn create_account(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    check_hold(holds, app, "Houndarr")?;
     validate_houndarr_account(&account.username, &account.password)
         .map_err(|m| stop("BootstrapCredentialsInvalid", m, RETRY_LATER))?;
 
@@ -313,12 +179,24 @@ async fn create_account(boot: &HoundarrBootstrap, account: &Account) -> Result<(
             "Houndarr rejected the setup form; check the user name and password limits",
             RETRY_LATER,
         )),
+        Err(ApiError::RateLimited { retry_after }) => {
+            Err(hold_login(holds, app, "Houndarr", retry_after))
+        }
         Err(e) => Err(api_stop(&e)),
     }
 }
 
 /// Verify that login works with the supplied credentials.
-async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(), Stop> {
+async fn verify_login(
+    boot: &HoundarrBootstrap,
+    account: &Account,
+    app: &ServarrApp,
+    holds: &LoginHolds,
+) -> Result<(), Stop> {
+    if let Err(held) = check_hold(holds, app, "Houndarr") {
+        // The sync shares the hold. Its rate limit says nothing about the account.
+        return if ready_before(app) { Ok(()) } else { Err(held) };
+    }
     let outcome = boot
         .login(&account.username, &account.password)
         .await
@@ -332,12 +210,7 @@ async fn verify_login(boot: &HoundarrBootstrap, account: &Account) -> Result<(),
             RETRY_LATER,
         )),
         HoundarrLoginOutcome::RateLimited { retry_after } => {
-            let retry = retry_after.unwrap_or(RETRY_LATER).max(RETRY_SOON);
-            Err(stop(
-                "BootstrapRateLimited",
-                "Houndarr is rate-limiting login attempts; wait and try again",
-                retry,
-            ))
+            Err(hold_login(holds, app, "Houndarr", retry_after))
         }
     }
 }

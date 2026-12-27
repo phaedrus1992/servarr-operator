@@ -42,6 +42,8 @@
 | `subgenSync` | `SubgenSyncSpec` | No | -- |
 | `maintainerrSync` | `MaintainerrSyncSpec` | No | -- |
 
+The credential variables that the operator sets, such as `USER`, `PASS` and `SONARR__AUTH__APIKEY`, win over an `env` entry of the same name.
+
 ---
 
 ## Field Details
@@ -172,6 +174,8 @@ Configures the Kubernetes Service created for the app. When omitted, the operato
 |---|---|---|
 | `serviceType` | `string` | `"ClusterIP"` |
 | `ports` | `[]ServicePort` | Per-app defaults |
+
+Give at least one port, or omit `service`. Each URL to the app uses the first port.
 
 **ServicePort fields:**
 
@@ -409,7 +413,8 @@ the next reconcile if the admission webhook is disabled) when:
   `/watch`, or `/run/secrets/admin` when `adminCredentials` is set), or a reserved mount spelled
   through a known base-image symlink alias (e.g. `/var/run/...` for a mount reserved at
   `/run/...`)
-- its `mountPath` contains a literal `..` segment, even one that doesn't collide with anything
+- its `mountPath` contains a literal `.` or `..` segment, even one that doesn't collide with anything
+- its `mountPath` contains an empty segment, such as `/config//x` (the admission webhook only)
 - its `name` matches another entry's, or an operator-reserved volume name -- an NFS mount's name
   collides under the `nfs-<name>` prefix it actually gets in the pod spec, so e.g. `nfs-data` and
   an NFS mount named `data` collide even though the `PersistenceSpec` names differ
@@ -538,6 +543,8 @@ spec:
 Simple toggle to create a NetworkPolicy for the app. When `true`, the operator generates a policy with both Ingress and Egress rules: ingress on the app's service ports from the same namespace, plus egress for same-namespace pod-to-pod traffic and DNS resolution.
 
 For fine-grained control, use `networkPolicyConfig` instead (it takes precedence over this field).
+
+When an app turns its NetworkPolicy off, the operator deletes the policy that it made.
 
 ```yaml
 spec:
@@ -927,14 +934,20 @@ Set `stallRules: []` or `slowRules: []` to make no rule of that kind.
 
 An empty object removes each failed import of a public torrent after about 1 hour.
 In the default mode `Exclude`, a pattern protects a download from removal.
-The operator owns a rule by its name, and the match ignores case.
-A rule in Cleanuparr that has the same name as a rule of the spec is taken over, and the operator replaces its fields.
 `deleteSourceFiles` is `true` by default, so a seeding rule that you copy removes the files of a torrent. Set it to `false` to keep them.
 The operator creates a rule that is missing and updates a rule that differs.
 The operator changes only the fields that this spec names, and keeps the other fields of the rule.
-The operator never deletes a rule, so a rule that you remove from the spec stays in Cleanuparr.
+The operator records the id of each rule that it makes, in the ConfigMap `<app>-rule-ids`.
+When a rule that it made leaves the spec, the operator turns the rule off and does not delete it.
+If a `transmissionRef` does not name one saved client, the operator keeps each seeding rule with a name from that ref. It also keeps the dead-torrent or unlinked settings until each ref of that list resolves.
+When two saved clients have the name of one cleaner ref, no cleaner ref counts as resolved.
+A delete of the ConfigMap `<app>-rule-ids` removes the record. The operator then treats its earlier rules as yours.
+A turned-off seeding rule has the category `servarr-operator-disabled` and `deleteSourceFiles: false`, because Cleanuparr has no `enabled` field for it.
+A rule in the spec with the name of a rule that you made is not changed. The condition reason is then `ConfigurationRequired`.
+The name match ignores case. A rule name has no space at its start or end.
+The dead-torrent and unlinked settings have no name, so a spec entry for a client takes them over.
 A seeding rule, a dead-torrent entry, or an unlinked entry that names a Transmission app that Cleanuparr does not know gives `ConfigurationRequired`.
-The operator writes the rules after the prerequisites pass and before it turns a feature on.
+The operator creates and updates the rules after the prerequisites pass and before it turns a feature on. A turn-off of a removed rule runs before the prerequisite checks.
 
 The operator reads each section, changes only the fields that it owns, and writes it back.
 It keeps every other field, such as retention, exclusions, and seeding rules.
@@ -1054,10 +1067,15 @@ An existing route stays in place.
 The first-run setup routes of Cleanuparr need no login.
 The operator sets a NetworkPolicy that limits these routes to the operator pods until the first login works (#973).
 The `AdminAccountVerified` condition records that login, and a later `BootstrapReady` failure does not restrict the app again.
+The `AdminAccountCreated` condition records that the operator made the account and has not seen its setup closed.
+It names no account, so remove the status condition if you reset the Cleanuparr data while it is present.
 If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
+When a NetworkPolicy of another owner has the name of the app, the Event is `FirstRunRoutesUnknown`.
+When the operator cannot check or delete the old policy, the `StaleNetworkPolicyNotDeleted` Event names the risk.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1066,17 +1084,27 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapInProgress` | The operator is making the account. |
 | `ApiKeySecretMissing` | `apiKeySecret` is not set. |
 | `ApiKeyMismatch` | A Secret that the operator does not own holds a rejected key. |
-| `AdminCredentialsUnreadable` | The `username` or `password` of `adminCredentials` cannot be read. |
+| `AdminCredentialsSecretMissing` | The Secret of `adminCredentials` is not found. |
+| `AdminCredentialsSecretUnreadable` | The API server did not give the Secret. The operator tries again soon. |
+| `AdminCredentialsIncomplete` | The Secret has no usable `username` or `password`. |
 | `BootstrapCredentialsInvalid` | The user name or password is outside the Cleanuparr limits. |
 | `BootstrapCredentialsRejected` | Cleanuparr rejects the credentials of an existing account. |
 | `BootstrapMfaRequired` | The account has a second factor. |
 | `BootstrapOidcOnly` | Cleanuparr accepts OIDC login only. |
-| `BootstrapRateLimited` | Cleanuparr limits the login rate. The operator waits. |
+| `BootstrapRateLimited` | Cleanuparr limits the request rate. The message names the time of the next attempt, at most one hour ahead. A changed `adminCredentials` Secret does not shorten the wait; a restart of the operator ends it. |
+| `BootstrapCreateRateLimited` | Cleanuparr limits the request that makes the account. The message names the time of the next attempt. |
 | `BootstrapRecoveryRequired` | An account with open setup exists that the operator did not make. Finish the setup in the UI. |
 | `BootstrapCompleteFailed` | The account exists but the setup is open. |
 | `ApiKeySecretWriteFailed` | The operator cannot write the Secret. The account is not changed. |
 | `ApiKeySecretConflict` | Another writer changed the Secret. The operator tries again. |
 | `CleanuparrUnreachable` | Cleanuparr gives no answer. |
+| `CleanuparrUnexpectedResponse` | Cleanuparr gives an answer that the operator cannot use. |
+| `ServiceUnavailable` | The operator cannot build the Cleanuparr Service URL. |
+| `ApiKeySecretUnreadable` | The operator cannot read the Secret of `apiKeySecret`. |
+| `BootstrapStatusWriteFailed` | The operator cannot record the bootstrap step in the status. |
+| `BootstrapCreateRejected` | Cleanuparr refused to make the account. Check the `adminCredentials` values. |
+| `BootstrapKeyUnavailable` | The operator logged in but cannot read the API key. |
+| `BootstrapVerifyFailed` | Cleanuparr rejects the key that it just returned. |
 
 ---
 
@@ -1245,6 +1273,12 @@ Configures Prowlarr cross-app synchronization. Only applies to `Prowlarr`-type a
 
 When `autoRemove` is true, apps are removed from Prowlarr when their corresponding ServarrApp CRs are deleted.
 
+A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
+While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+An instance with no `apiKeySecret`, or with a missing Secret, can keep the registration. The deleted app gets a `CleanupSkipped` Warning Event, and the delete goes on.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
+
 ```yaml
 spec:
   app: Prowlarr
@@ -1270,6 +1304,12 @@ Configures Seerr cross-app synchronization. Only applies to `Seerr`-type apps. W
 
 When `autoRemove` is true, servers are removed from Seerr when their corresponding ServarrApp CRs are deleted.
 
+A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
+While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
+An instance with no `apiKeySecret`, or with a missing Secret, can keep the registration. The deleted app gets a `CleanupSkipped` Warning Event, and the delete goes on.
+To release the app, repair that instance, or set `enabled: false` in its sync settings.
+With `autoRemove: false`, the delete of an app leaves its entry in place.
+
 ```yaml
 spec:
   app: Seerr
@@ -1293,6 +1333,8 @@ Configures Bazarr cross-app synchronization. Only applies to `Bazarr`-type apps.
 | `namespaceScope` | `string` | Same namespace as the Bazarr CR |
 | `autoRemove` | `bool` | `true` |
 
+Bazarr holds one Sonarr and one Radarr. The operator writes the primary app: the one with no `spec.instance`, then the first by name. When the primary has no readable API key, the operator writes no other app in its place, and `BazarrSyncReady` is False. The message of `BazarrSyncReady` names each app that was skipped, and why.
+
 When `autoRemove` is true, Sonarr/Radarr are disabled in Bazarr when their corresponding ServarrApp CRs are deleted.
 
 ```yaml
@@ -1309,7 +1351,7 @@ spec:
 
 **Type:** `SubgenSyncSpec` -- **Optional**
 
-Configures Subgen-to-Jellyfin synchronization. Only applies to `Subgen`-type apps. When enabled, the operator discovers a Jellyfin instance in the target namespace and injects its connection details (URL and API key) as environment variables into the Subgen Deployment for Whisper AI subtitle generation.
+Configures Subgen-to-Jellyfin synchronization. Only applies to `Subgen`-type apps. When enabled, the operator discovers a Jellyfin instance in the target namespace and injects its connection details (URL and API key) as environment variables into the Subgen Deployment for Whisper AI subtitle generation. When the namespace has more than one Jellyfin, the operator uses the one with no `spec.instance`, then the first by name. After a sync that works, the message of `SubgenSyncReady` names the others.
 
 | Sub-field | Type | Default |
 |---|---|---|
@@ -1323,13 +1365,19 @@ spec:
     enabled: true
 ```
 
+Subgen reads the Jellyfin API key from a Secret of its own namespace.
+The operator refuses a `namespaceScope` that names another namespace.
+When you turn `subgenSync` off, the operator removes the Jellyfin variables that the sync set.
+A `JELLYFIN_SERVER` or `JELLYFIN_TOKEN` entry in `spec.env` wins over the sync.
+The sync then does not set that variable, and the message of `SubgenSyncReady` names it.
+
 ---
 
 ### `maintainerrSync`
 
 **Type:** `MaintainerrSyncSpec` -- **Optional**
 
-Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. The operator manages Maintainerr's API key automatically -- no `apiKeySecret` is required. Registration is idempotent: already-registered servers are skipped on subsequent reconciles. Sync results are reported via the `MaintainerrSyncReady` status condition.
+Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. The operator manages Maintainerr's API key automatically -- no `apiKeySecret` is required. Registration is idempotent: already-registered servers are skipped on subsequent reconciles. Maintainerr holds one Seerr, one Tautulli and one Plex. For Seerr and Tautulli, the operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
 
 | Sub-field | Type | Default | Description |
 |---|---|---|---|
@@ -1439,6 +1487,8 @@ The metric `servarr_operator_looping_items{namespace,app,app_type,kind}` counts 
 When `tagDetectedItems` is `true`, the operator adds a `looping` tag to the parent entity of each detected item.
 Sonarr tags the series, Radarr the movie, and Lidarr the artist.
 The operator keeps every existing tag and never removes one.
+To add a tag, the operator reads the series, movie, or artist and writes the whole item back.
+The *arr app has no revision check, so a change that you make in its UI in the same moment can be lost.
 A tag write failure is visible and does not remove the detection result.
 A `DownloadLoopTagFailed` Event appears when a tag write fails.
 
@@ -1478,11 +1528,20 @@ spec:
 
 `searchDefaults` applies when the operator registers an instance (#924).
 For an instance that the operator already manages, only the three search modes apply.
+To change the search modes, the operator reads the edit form of the instance and sends the whole form back.
+Houndarr has no revision check, so a change that you make in the UI in the same moment can be lost.
 `batchSize`, `hourlyCap`, and `sonarrSearchMode` do not change on an existing instance.
 The operator keeps a mapping from the source app UID to the Houndarr instance ID in a ConfigMap owned by the Houndarr CR.
 When `adoptExistingRegistrations` is `true`, the operator adopts instances that exist by name only, after checking that the name, kind, and URL match the discovered app.
 When `adoptExistingRegistrations` is `false`, or when the identity does not match, the instance stays unmanaged and the `ExistingRegistrationUnmanaged` condition names it.
-The same condition names an instance that lost its app, which happens when you rename it in Houndarr and another instance has the app name.
+One case ignores the `false` value: the operator started a registration and did not save the instance ID.
+The operator then adopts that instance when its identity matches, unless Houndarr refused the registration.
+The same condition names an instance that lost its app, which happens when you rename it in Houndarr and the operator cannot tell that it belongs to the app.
+The mapping also holds the last URL of the app that each instance had.
+A renamed instance that still has that URL stays mapped after the URL of the app changes, unless another instance has the app name.
+`ExistingRegistrationUnmanaged` then says that the instance has an old URL. Set the new URL in the Houndarr UI.
+The same report covers an instance that keeps its name and has the old URL.
+The operator does not record a URL that you type in Houndarr, so this proof does not cover it.
 An instance that an earlier operator version registered has all search modes off. Turn them on in the Houndarr UI, or delete the instance so that the operator registers it again.
 
 #### Houndarr first-run setup
@@ -1506,6 +1565,9 @@ If you delete the data volume of the app, the restriction does not return.
 The NetworkPolicy uses the `OPERATOR_NAMESPACE` env var, set via the downward API in the Helm chart, to identify the operator namespace.
 When `OPERATOR_NAMESPACE` is not set, the restriction does not apply, so run a fresh install only in a network that you trust.
 The restriction also does not apply with `networkPolicy: false` and no `networkPolicyConfig`.
+In both cases, the operator publishes a `FirstRunRoutesOpen` Warning Event until it verifies a login.
+When a NetworkPolicy of another owner has the name of the app, the Event is `FirstRunRoutesUnknown`.
+When the operator cannot check or delete the old policy, the `StaleNetworkPolicyNotDeleted` Event names the risk.
 
 The reasons of `BootstrapReady` when it is `False`:
 
@@ -1518,7 +1580,8 @@ The reasons of `BootstrapReady` when it is `False`:
 | `BootstrapSetupRejected` | Houndarr rejects the setup form. |
 | `BootstrapCredentialsRejected` | Houndarr rejects the credentials of an existing account. |
 | `BootstrapRecoveryRequired` | Houndarr has an account that the operator did not make. Verify the credentials or reset the account. |
-| `BootstrapRateLimited` | Houndarr limits the login rate. The operator waits. |
+| `BootstrapRateLimited` | Houndarr limits the request rate. The message names the time of the next attempt, at most one hour ahead. A changed Secret does not shorten the wait; a restart of the operator ends it. |
+| `LoginCheckDeferred` | The status is `True` from an earlier login. A rate limit holds the next login check. |
 | `HoundarrUnreachable` | Houndarr gives no answer. |
 | `HoundarrUnexpectedResponse` | Houndarr gives an answer that the operator cannot use. |
 | `ServiceUnavailable` | The operator cannot build the Houndarr Service URL. |

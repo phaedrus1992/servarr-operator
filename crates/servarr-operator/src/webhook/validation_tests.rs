@@ -157,7 +157,7 @@ async fn validate_spec_allows_an_object_that_is_being_deleted() {
 }
 
 #[tokio::test]
-async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
+async fn validate_spec_skips_only_an_unchanged_spec() {
     let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
     let object = |cpu: &str, deleted: serde_json::Value| {
         serde_json::json!({
@@ -177,9 +177,226 @@ async fn validate_spec_checks_a_deleting_object_whose_spec_changes() {
         &client,
     )
     .await;
-    assert!(changed.is_err(), "{changed:?}");
+    let message = changed.expect_err("a changed spec is checked");
+    assert!(message.contains("cpu"), "{message}");
 
     let null = object("-1", serde_json::Value::Null);
     let result = validate_spec(&null, Some(&null), "UPDATE", "media", &client).await;
-    assert!(result.is_err(), "{result:?}");
+    assert_eq!(
+        result,
+        Ok(()),
+        "a metadata write of an unchanged spec passes"
+    );
+}
+
+#[tokio::test]
+async fn validate_spec_checks_a_deleting_object_with_no_old_object() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = serde_json::json!({
+        "metadata": { "deletionTimestamp": "2026-01-01T00:00:00Z" },
+        "spec": { "app": "Sonarr", "resources": {
+            "limits": { "cpu": "-1", "memory": "1Gi" },
+            "requests": { "cpu": "1", "memory": "1Gi" },
+        }},
+    });
+
+    let result = validate_spec(&object, None, "UPDATE", "media", &client).await;
+
+    let message = result.expect_err("without an old object the delete skip does not apply");
+    assert!(message.contains("cpu"), "{message}");
+}
+
+#[test]
+fn a_media_stack_names_each_bad_quantity() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "storageSize": "lots" },
+            "apps": [{
+                "app": "Sonarr",
+                "resources": { "limits": { "cpu": "fast" } }
+            }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("two bad quantities");
+
+    assert!(message.contains("nfs.storageSize (lots)"), "{message}");
+    assert!(message.contains("resources.limits.cpu (fast)"), "{message}");
+}
+
+#[test]
+fn a_media_stack_with_good_quantities_passes() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Sonarr" }] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}
+
+#[test]
+fn a_media_stack_skips_a_disabled_app() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Lidarr", "enabled": false, "split4k": true }] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}
+
+#[test]
+fn a_media_stack_names_the_child_that_it_makes() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "metadata": { "name": "home", "namespace": "media" },
+        "spec": { "apps": [{ "app": "Sonarr", "resources": { "limits": { "cpu": "fast" } } }] }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a bad quantity");
+
+    assert!(message.contains("home-sonarr: "), "{message}");
+}
+
+#[test]
+fn a_media_stack_app_with_a_reserved_mount_path_is_refused() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "apps": [{ "app": "Transmission", "persistence": {
+            "volumes": [{ "name": "override", "mountPath": "/watch", "size": "1Gi" }]
+        } }] }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a reserved path");
+
+    assert!(message.contains("reserved by the operator"), "{message}");
+}
+
+#[tokio::test]
+async fn validate_spec_checks_nfs_paths_and_volume_sizes() {
+    let client = crate::testutils::build_mock_client("http://127.0.0.1:1").await;
+    let object = serde_json::json!({ "spec": { "app": "Sonarr", "persistence": {
+        "volumes": [{ "name": "scratch", "mountPath": "/scratch", "size": "0" }],
+        "nfsMounts": [{ "name": "tv", "server": "nas", "path": "tv", "mountPath": "/tv" }]
+    } } });
+
+    let result = validate_spec(&object, None, "UPDATE", "media", &client).await;
+
+    let message = result.expect_err("a bad size and a bad path");
+    assert!(message.contains("'scratch': size (0)"), "{message}");
+    assert!(message.contains("must be absolute"), "{message}");
+}
+
+#[test]
+fn a_media_stack_checks_child_paths_and_only_a_used_storage_size() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "externalServer": "nas", "storageSize": "0" },
+            "apps": [{ "app": "Sonarr", "persistence": {
+                "volumes": [{ "name": "scratch", "mountPath": "/scratch", "size": "0" }]
+            } }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a bad child size");
+
+    assert!(message.contains("'scratch': size (0)"), "{message}");
+    assert!(!message.contains("nfs.storageSize"), "{message}");
+}
+
+#[test]
+fn a_media_stack_names_a_relative_media_path_once() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "externalServer": "nas", "externalPath": "/volume1", "moviesPath": "movies" },
+            "apps": [{ "app": "Radarr" }, { "app": "Transmission" }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("a relative path");
+
+    assert_eq!(
+        message,
+        "spec.nfs.moviesPath 'movies': the path must be absolute"
+    );
+}
+
+#[test]
+fn a_media_stack_with_no_nfs_server_ignores_its_media_paths() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": { "nfs": { "enabled": false, "moviesPath": "movies" }, "apps": [] }
+    });
+
+    assert_eq!(validate_media_stack(&object, None), Ok(()));
+}
+
+#[test]
+fn a_media_stack_names_each_bad_nfs_field() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "externalServer": "nas", "externalPath": "volume1", "tvPath": "" },
+            "apps": []
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("two bad paths");
+
+    assert_eq!(
+        message,
+        "spec.nfs.tvPath '': the path must be absolute; \
+         spec.nfs.externalPath 'volume1': the path must be absolute"
+    );
+}
+
+#[test]
+fn a_bad_claim_size_does_not_hide_a_bad_child_mount_path() {
+    let object = serde_json::json!({
+        "kind": "MediaStack",
+        "spec": {
+            "nfs": { "storageSize": "0" },
+            "apps": [{ "app": "Radarr", "persistence": { "nfsMounts": [
+                { "name": "extra", "server": "nas", "path": "relative", "mountPath": "/extra" }
+            ] } }]
+        }
+    });
+
+    let message = validate_media_stack(&object, None).expect_err("two errors");
+
+    assert!(message.contains("spec.nfs.storageSize"), "{message}");
+    assert!(message.contains("relative"), "{message}");
+}
+
+#[test]
+fn a_new_mount_path_with_an_empty_segment_is_refused() {
+    for path in ["//", "/a//", "/a//b"] {
+        let object = serde_json::json!({
+            "kind": "MediaStack",
+            "spec": { "apps": [{ "app": "Radarr", "persistence": { "volumes": [
+                { "name": "extra", "mountPath": path }
+            ] } }] }
+        });
+
+        let message = validate_media_stack(&object, None).expect_err(path);
+
+        assert!(message.contains("empty segment"), "{message}");
+    }
+}
+
+#[test]
+fn a_stored_stack_keeps_a_mount_path_with_an_empty_segment() {
+    let stack = |port: i32| {
+        serde_json::json!({
+            "kind": "MediaStack",
+            "metadata": { "name": "media", "namespace": "test" },
+            "spec": { "apps": [{ "app": "Radarr", "service": { "ports": [
+                { "name": "http", "port": port }
+            ] }, "persistence": { "volumes": [{ "name": "extra", "mountPath": "/a//b" }] } }] }
+        })
+    };
+
+    assert_eq!(validate_media_stack(&stack(2), Some(&stack(1))), Ok(()));
 }

@@ -8,3 +8,6 @@
 charts/*/charts/*.tgz
 .semgrep-results/
 __pycache__/
+.venv/
+.coverage
+lcov.info

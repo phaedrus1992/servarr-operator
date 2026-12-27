@@ -1,8 +1,12 @@
 image:
+  # -- Operator image repository
   repository: ghcr.io/phaedrus1992/servarr-operator
-  tag: ""  # defaults to appVersion
+  # -- Operator image tag. Empty means the chart `appVersion`.
+  tag: ""
+  # -- Operator image pull policy
   pullPolicy: IfNotPresent
 
+# -- Resources of the operator container
 resources:
   limits:
     cpu: 500m
@@ -11,7 +15,7 @@ resources:
     cpu: 50m
     memory: 64Mi
 
-# Default StorageClass for a protected config claim (#820).
+# -- Default StorageClass for a protected config claim (#820).
 # Protected claims are the /config volumes of Cleanuparr, Houndarr and Unpackerr, which keep
 # an embedded SQLite database. An NFS-backed claim breaks SQLite locking, so the operator
 # refuses to create one from the cluster default. Set this to a local or block-backed class,
@@ -20,18 +24,21 @@ resources:
 defaultConfigStorageClass: ""
 
 webhook:
+  # -- Serve the validating webhook
   enabled: true
-  # Port the webhook server listens on. The container port, the Service targetPort, and the
+  # -- Port the webhook server listens on. The container port, the Service targetPort, and the
   # operator's own WEBHOOK_PORT all read this one value. Change it here, never in one place
   # only — the API server reaches the webhook through the Service, so a mismatch makes every
   # ServarrApp write fail under failurePolicy: Fail.
   port: 9443
 
-# By default the operator watches only its own namespace (Role/RoleBinding).
+# -- Watch all namespaces. By default the operator watches only its own namespace (Role/RoleBinding).
 # Set to true to watch all namespaces (ClusterRole/ClusterRoleBinding).
 watchAllNamespaces: false
 
+# -- Node selector of the operator pod
 nodeSelector: {}
+# -- Tolerations of the operator pod
 tolerations: []
 
 # Node Feature Discovery (NFD) subchart.
@@ -52,11 +59,15 @@ tolerations: []
 #           pci:
 #             deviceClassWhitelist: ["0300", "0302"]
 nfd:
+  # -- Install the Node Feature Discovery subchart
   enabled: false
+  # The alias renames the subchart, and this keeps the resource names of the chart name.
+  nameOverride: node-feature-discovery
   # gpuRules: when true (and nfd.enabled=true), installs NodeFeatureRule CRs that
-  # translate raw PCI/module NFD labels into semantic GPU labels:
+  # translate raw PCI and module features into semantic GPU labels:
   #   gpu.intel.com/i915=true, gpu.nvidia.com/present=true, gpu.amd.com/present=true
   gpuRules:
+    # -- Install the GPU NodeFeatureRules. Requires `nfd.enabled`.
     enabled: false
   worker:
     config:
@@ -71,14 +82,6 @@ nfd:
           deviceLabelFields:
             - class
             - vendor
-        kernel:
-          # Detect loaded kernel modules for GPU drivers.
-          # Labels: feature.node.kubernetes.io/kernel-loadedmodule.<module>
-          loadedModules:
-            - i915      # Intel Gen 9+ (Skylake–Arrow Lake)
-            - xe        # Intel Gen 12.5+ (Meteor Lake, Lunar Lake)
-            - nvidia    # NVIDIA proprietary
-            - amdgpu    # AMD open-source
 
 # Default container images for managed apps.
 # AUTO-GENERATED from image-defaults.toml — edit that file instead.

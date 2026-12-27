@@ -47,8 +47,8 @@ impl LoopKind {
 /// One history record that supports an entry. It holds no message or path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Evidence {
-    pub(super) event: String,
-    pub(super) date: String,
+    event: String,
+    date: String,
 }
 
 /// One item that reached the grab threshold.

@@ -80,6 +80,8 @@ fn dead_torrent_and_unlinked_rules_are_checked() {
         json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["relative"]}]}),
         json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/a/../b"]}]}),
         json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/a/./b"]}]}),
+        json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/"]}]}),
+        json!({"unlinked": [{"transmissionRef": "tx", "categories": ["tv"], "ignoredRootDirs": ["/a//b"]}]}),
         json!({"unlinked": [{"transmissionRef": "", "categories": ["tv"]}]}),
     ];
     for case in bad {
@@ -144,7 +146,9 @@ fn control_characters_in_names_and_categories_are_refused() {
         "{errors:?}"
     );
     assert!(
-        errors.iter().any(|e| e.contains("ignoredRootDirs")),
+        errors
+            .iter()
+            .any(|e| e.contains("ignoredRootDirs") && e.contains("control character")),
         "{errors:?}"
     );
 }

@@ -180,10 +180,10 @@ async fn login_fails_when_session_cookie_is_missing() {
     let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
     let err = bootstrap.login("admin", "password123").await.unwrap_err();
     match err {
-        ApiError::OperationFailed { message } => {
+        ApiError::Rejected(message) => {
             assert!(message.contains("session or CSRF cookie"), "got: {message}");
         }
-        other => panic!("expected OperationFailed, got: {other}"),
+        other => panic!("expected Rejected, got: {other}"),
     }
 }
 
@@ -204,10 +204,10 @@ async fn login_fails_when_session_cookie_is_cleared() {
     let bootstrap = HoundarrBootstrap::new(&server.uri()).unwrap();
     let err = bootstrap.login("admin", "password123").await.unwrap_err();
     match err {
-        ApiError::OperationFailed { message } => {
+        ApiError::Rejected(message) => {
             assert!(message.contains("session or CSRF cookie"), "got: {message}");
         }
-        other => panic!("expected OperationFailed, got: {other}"),
+        other => panic!("expected Rejected, got: {other}"),
     }
 }
 
@@ -268,26 +268,5 @@ async fn login_ignores_an_unreasonable_retry_after() {
             assert_eq!(retry_after, None);
         }
         other => panic!("expected RateLimited, got: {other:?}"),
-    }
-}
-
-mod retry_after_properties {
-    use super::super::{MAX_RETRY_AFTER_SECS, parse_retry_after};
-    use proptest::prelude::*;
-    use std::time::Duration;
-
-    proptest! {
-        #[test]
-        fn never_panics_and_never_exceeds_the_cap(text in ".{0,40}") {
-            if let Some(d) = parse_retry_after(&text) {
-                prop_assert!(d.as_secs() <= MAX_RETRY_AFTER_SECS);
-            }
-        }
-
-        #[test]
-        fn reads_every_number_within_the_cap(n in 0u64..=MAX_RETRY_AFTER_SECS) {
-            let parsed = parse_retry_after(&format!(" {n} "));
-            prop_assert_eq!(parsed, Some(Duration::from_secs(n)));
-        }
     }
 }

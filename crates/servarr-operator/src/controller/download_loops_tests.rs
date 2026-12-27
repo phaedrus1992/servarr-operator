@@ -315,3 +315,19 @@ async fn cleanup_leaves_the_map_of_another_owner() {
 
 #[path = "download_loops_tests/tagging.rs"]
 mod tagging;
+
+#[tokio::test]
+async fn an_app_with_no_uid_is_skipped_and_reads_nothing() {
+    let server = MockServer::start().await;
+    let mut no_uid = app("sonarr");
+    no_uid.metadata.uid = None;
+
+    let status = run(&server, &no_uid).await;
+
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert!(requests.is_empty(), "{}", requests.len());
+    assert!(
+        format!("{status:?}").contains("no metadata.uid"),
+        "{status:?}"
+    );
+}

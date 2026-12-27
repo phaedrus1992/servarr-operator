@@ -33,4 +33,28 @@ webhooks:
         - key: kubernetes.io/metadata.name
           operator: NotIn
           values: ["kube-system"]
+  - name: validate.mediastack.servarr.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    # Ignore lets an older operator, which has no such route, accept a MediaStack during an
+    # upgrade. The ServarrApp webhook still checks each app that the stack makes.
+    failurePolicy: Ignore
+    matchPolicy: Equivalent
+    rules:
+      - apiGroups: ["servarr.dev"]
+        apiVersions: ["v1alpha1"]
+        resources: ["mediastacks"]
+        operations: ["CREATE", "UPDATE"]
+        scope: Namespaced
+    clientConfig:
+      service:
+        name: servarr-operator-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-mediastack
+        port: 443
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system"]
 {{- end }}

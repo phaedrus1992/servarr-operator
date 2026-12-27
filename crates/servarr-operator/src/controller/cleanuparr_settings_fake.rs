@@ -158,6 +158,30 @@ impl Respond for ArrPut {
     }
 }
 
+const RULE_MAP: &str = "cleanuparr-rule-ids";
+
+/// The ConfigMap list of the cluster: the stored rule record, or no item.
+struct MapList(Shared);
+impl Respond for MapList {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let map = self.0.lock().expect("lock").clone();
+        let items = if map.is_null() { vec![] } else { vec![map] };
+        ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "List", "metadata": {}, "items": items
+        }))
+    }
+}
+
+/// The server-side apply of the rule record.
+struct MapApply(Shared);
+impl Respond for MapApply {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let map = body_of(request);
+        *self.0.lock().expect("lock") = map.clone();
+        ResponseTemplate::new(200).set_body_json(map)
+    }
+}
+
 /// The state of the fake Cleanuparr, and the faults it injects.
 pub(super) struct Fake {
     pub(super) queue: Shared,
@@ -167,6 +191,8 @@ pub(super) struct Fake {
     pub(super) slow: Shared,
     pub(super) seeding: Shared,
     pub(super) strikes: Shared,
+    /// The ConfigMap that records the rules of the operator. `null` means none.
+    pub(super) rule_map: Shared,
     pub(super) clients: Value,
     pub(super) arr: bool,
     pub(super) put_status: Option<(&'static str, u16)>,
@@ -174,7 +200,7 @@ pub(super) struct Fake {
     pub(super) rule_status: u16,
     pub(super) ignore_puts: bool,
     /// The (kind, status) pair that makes one Arr config read fail.
-    pub(super) arr_status: Option<(&'static str, u16)>,
+    arr_status: Option<(&'static str, u16)>,
 }
 
 impl Fake {
@@ -198,6 +224,7 @@ impl Fake {
             slow: on(json!([])),
             seeding: on(json!([])),
             strikes: on(json!({})),
+            rule_map: on(Value::Null),
             clients: json!({"clients": [{"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true}]}),
             arr: true,
             put_status: None,
@@ -219,6 +246,32 @@ impl Fake {
         self.mount_sections(server).await;
         self.mount_clients(server).await;
         self.mount_rules(server).await;
+        self.mount_rule_map(server).await;
+    }
+
+    async fn mount_rule_map(&self, server: &MockServer) {
+        let base = "/api/v1/namespaces/media/configmaps";
+        Mock::given(method("GET"))
+            .and(path(base))
+            .respond_with(MapList(self.rule_map.clone()))
+            .mount(server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("{base}/{RULE_MAP}")))
+            .respond_with(MapApply(self.rule_map.clone()))
+            .mount(server)
+            .await;
+    }
+
+    /// Record rules as made by the operator, as an earlier run does.
+    pub(super) fn own(&self, lists: Value) {
+        *self.rule_map.lock().expect("lock") = json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": RULE_MAP, "namespace": "media", "ownerReferences": [{
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                "name": "cleanuparr", "uid": "uid-cleanuparr"}]},
+            "data": {"ownership": lists.to_string()}
+        });
     }
 
     async fn mount_sections(&self, server: &MockServer) {

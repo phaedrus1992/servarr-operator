@@ -4,6 +4,7 @@
 //! `AccountController` (`/api/account/api-key`). The setup routes need no authentication.
 //! The account routes need the bearer token that `login` returns.
 
+use crate::retry_after::retry_after;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,6 @@ use crate::client::ApiError;
 const USERNAME_LEN: std::ops::RangeInclusive<usize> = 3..=50;
 /// Cleanuparr rejects a shorter or longer password (`CreateAccountRequest`).
 const PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=128;
-/// A `Retry-After` value larger than this is not a plausible lockout time.
-const MAX_RETRY_AFTER_SECS: u64 = 86_400;
 
 /// Client for the unauthenticated setup routes and the login route of Cleanuparr.
 #[derive(Clone, Debug)]
@@ -161,6 +160,7 @@ impl CleanuparrBootstrap {
             .send()
             .await
             .map_err(ApiError::from)?;
+        let response = unlimited(response)?;
         match response.status().as_u16() {
             201 => Ok(CreateOutcome::Created),
             409 => Ok(CreateOutcome::Conflict),
@@ -178,7 +178,8 @@ impl CleanuparrBootstrap {
     /// Returns an [`ApiError`] when Cleanuparr does not answer with success.
     pub async fn complete_setup(&self) -> Result<(), ApiError> {
         let url = format!("{}/api/auth/setup/complete", self.base_url);
-        downloads::send(self.client.post(url)).await.map(drop)
+        let response = self.client.post(url).send().await.map_err(ApiError::from)?;
+        downloads::checked(unlimited(response)?).await.map(drop)
     }
 
     /// Log in with the account credentials.
@@ -205,7 +206,7 @@ impl CleanuparrBootstrap {
             401 => Ok(LoginOutcome::InvalidCredentials),
             403 => Ok(LoginOutcome::PasswordLoginDisabled),
             429 => Ok(LoginOutcome::RateLimited {
-                retry_after: retry_after(&response),
+                retry_after: retry_after(&response, "Cleanuparr"),
             }),
             status => Err(ApiError::ApiResponse {
                 status,
@@ -221,14 +222,13 @@ impl CleanuparrBootstrap {
     /// Returns an [`ApiError`] when the request fails or the key is empty.
     pub async fn api_key(&self, session: &SessionToken) -> Result<String, ApiError> {
         let url = format!("{}/api/account/api-key", self.base_url);
-        let body: ApiKeyBody = downloads::send(self.client.get(url).bearer_auth(&session.0))
-            .await?
-            .bounded_json()
-            .await?;
+        let request = self.client.get(url).bearer_auth(&session.0);
+        let response = unlimited(request.send().await.map_err(ApiError::from)?)?;
+        let body: ApiKeyBody = downloads::checked(response).await?.bounded_json().await?;
         if body.api_key.trim().is_empty() {
-            return Err(ApiError::OperationFailed {
-                message: "Cleanuparr returned an empty API key".into(),
-            });
+            return Err(ApiError::UnexpectedPage(
+                "Cleanuparr returned an empty API key".into(),
+            ));
         }
         Ok(body.api_key)
     }
@@ -242,25 +242,20 @@ fn login_from_body(body: LoginBody) -> Result<LoginOutcome, ApiError> {
         Some(tokens) if !tokens.access_token.is_empty() => {
             Ok(LoginOutcome::Session(SessionToken(tokens.access_token)))
         }
-        _ => Err(ApiError::OperationFailed {
-            message: "the Cleanuparr login answer holds no access token".into(),
-        }),
+        _ => Err(ApiError::UnexpectedPage(
+            "the Cleanuparr login answer holds no access token".into(),
+        )),
     }
 }
 
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
-    let parsed = value.to_str().ok().and_then(parse_retry_after);
-    if parsed.is_none() {
-        tracing::debug!("the Retry-After header of Cleanuparr is not a usable number of seconds");
+/// The answer, unless it is a 429.
+fn unlimited(response: reqwest::Response) -> Result<reqwest::Response, ApiError> {
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(ApiError::RateLimited {
+            retry_after: retry_after(&response, "Cleanuparr"),
+        });
     }
-    parsed
-}
-
-/// Read the seconds form of `Retry-After`. The date form is not supported.
-fn parse_retry_after(text: &str) -> Option<Duration> {
-    let secs: u64 = text.trim().parse().ok()?;
-    (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs))
+    Ok(response)
 }
 
 #[cfg(test)]

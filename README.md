@@ -118,7 +118,7 @@ spec:
 - **In-cluster NFS** -- MediaStack can deploy its own NFS server and auto-inject media mounts, or point at an external NAS
 - **GPU passthrough** -- NVIDIA, Intel, and AMD device support for hardware transcoding
 - **Admin credentials** -- declarative admin accounts via referenced Secrets, with automatic rotation
-- **Validating webhook** -- admission validation of ServarrApp specs (port ranges, resource limits, unique names, immutable fields)
+- **Validating webhook** -- admission validation of ServarrApp specs (port ranges, resource limits, unique names, immutable fields) and of MediaStack quantities and storage paths
 - **Drift detection** -- continuously reconciles live Deployment drift back to the desired spec
 - **Observability** -- Prometheus metrics and structured JSON logging
 
@@ -186,7 +186,7 @@ kubectl get pods
 - [Hardware Transcoding](docs/nfd-gpu-transcoding.md) -- enabling GPU transcoding for Jellyfin and Plex
 - [Backup and Restore](docs/backup-restore.md) -- API-driven and volume-level backups
 - [Admin Credentials](docs/admin-credentials.md) -- declarative admin account management
-- [Image Verification](docs/image-verification.md) -- verify the signature, SBOM, and provenance of a published image
+- [Image Verification](docs/image-verification.md) -- verify the signature, SBOM, and provenance of a published image, and the chart signatures
 - [Troubleshooting](docs/troubleshooting.md) -- common issues and diagnosis
 - [Contributing](docs/contributing.md) -- development setup and CI commit message flags
 

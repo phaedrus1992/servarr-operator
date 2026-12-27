@@ -32,7 +32,7 @@ async fn the_generic_client_does_not_follow_a_redirect() {
     let error = client.get::<serde_json::Value>("api").await.unwrap_err();
     assert_eq!(
         error.log_summary(),
-        "HTTP request failed (redirect refused)"
+        "HTTP request failed (redirect refused: the target is not on the configured server)"
     );
 }
 
@@ -56,7 +56,11 @@ async fn an_sdk_client_does_not_follow_a_redirect() {
     let client = ProwlarrClient::new(&origin.uri(), "secret-key").unwrap();
     // A bare 302 reads as success in the generated code, so it must be an error.
     let error = client.delete_application(1).await.unwrap_err();
-    assert_eq!(error.log_summary(), "redirect refused");
+    assert_eq!(
+        error.log_summary(),
+        "redirect refused: the target is not on the configured server"
+    );
+    assert!(error.is_redirect_refused());
 }
 
 #[tokio::test]
@@ -84,7 +88,7 @@ async fn the_transmission_client_does_not_follow_a_redirect() {
     let error = client.session_get().await.unwrap_err();
     assert_eq!(
         error.log_summary(),
-        "HTTP request failed (redirect refused)"
+        "HTTP request failed (redirect refused: the target is not on the configured server)"
     );
 }
 
@@ -97,5 +101,25 @@ async fn a_redirect_loop_on_the_same_server_stops() {
         .mount(&server)
         .await;
     let client = HttpClient::new(&server.uri(), Some("secret-key")).unwrap();
-    assert!(client.get::<serde_json::Value>("api").await.is_err());
+    let error = client.get::<serde_json::Value>("api").await.unwrap_err();
+    assert_eq!(
+        error.log_summary(),
+        "HTTP request failed (redirect refused: more than 5 redirects)"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_names_its_reason() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/base/api"))
+        .mount(&server)
+        .await;
+    let client = HttpClient::new(&server.uri(), Some("secret-key")).unwrap();
+    let error = client.get::<serde_json::Value>("api").await.unwrap_err();
+    assert_eq!(
+        error.log_summary(),
+        "HTTP request failed (redirect refused: only 307 and 308 are followed)"
+    );
+    assert!(error.is_redirect_refused());
 }

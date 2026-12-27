@@ -465,6 +465,26 @@ impl ServarrClient {
         }
     }
 
+    /// POST `system/restart`: restart the app, which loads a restored database.
+    pub async fn restart(&self) -> Result<(), ApiError> {
+        match self.kind {
+            AppKind::Sonarr => sonarr::apis::system_api::create_system_restart(&self.sonarr_config)
+                .await
+                .map_err(ApiError::from),
+            AppKind::Radarr => radarr::apis::system_api::create_system_restart(&self.radarr_config)
+                .await
+                .map_err(ApiError::from),
+            AppKind::Lidarr => lidarr::apis::system_api::create_system_restart(&self.lidarr_config)
+                .await
+                .map_err(ApiError::from),
+            AppKind::Prowlarr => {
+                prowlarr::apis::system_api::create_system_restart(&self.prowlarr_config)
+                    .await
+                    .map_err(ApiError::from)
+            }
+        }
+    }
+
     /// DELETE `/api/v3/system/backup/{id}` — delete a backup.
     pub async fn delete_backup(&self, id: i64) -> Result<(), ApiError> {
         let id32 = id as i32;
