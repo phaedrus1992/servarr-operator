@@ -95,6 +95,32 @@ per-`app` default, so you can override just `tag` — e.g. to pin a `develop`
 build — without repeating the default `repository`. If `digest` is set, it
 takes precedence over `tag`.
 
+#### Subgen on arm64
+
+The default Subgen image has an `amd64` build only, and it can use an NVIDIA GPU.
+On an `arm64` node, select the CPU image of Subgen and the node:
+
+```yaml
+apiVersion: servarr.dev/v1alpha1
+kind: ServarrApp
+metadata:
+  name: subgen
+spec:
+  app: Subgen
+  image:
+    repository: mccloud/subgen
+    tag: cpu
+    pullPolicy: Always
+  scheduling:
+    nodeSelector:
+      kubernetes.io/arch: arm64
+```
+
+The CPU image transcribes more slowly than the GPU image. Do not set `gpu` or an NVIDIA node selector with it.
+The `cpu` tag moves. For a fixed image, set `image.digest` to the digest of the multi-platform manifest.
+`docker buildx imagetools inspect mccloud/subgen:cpu` shows that digest and the platforms.
+On a cluster with both architectures, keep the GPU image on `amd64` nodes with `kubernetes.io/arch: amd64`.
+
 ```yaml
 spec:
   image:
