@@ -15,9 +15,9 @@ if [ ! -s "$CONFIG" ]; then
   cat >"$TMP" <<BAZARR_EOF
 auth:
   apikey: ${BAZARR_API_KEY}
-  type: ${BAZARR_AUTH_TYPE:-noauth}
-  username: ${BAZARR_USERNAME:-}
-  password: ${BAZARR_PASSWORD_MD5:-}
+  type: noauth
+  username:
+  password:
 BAZARR_EOF
   mv "$TMP" "$CONFIG"
   echo "bazarr-init: wrote $CONFIG"

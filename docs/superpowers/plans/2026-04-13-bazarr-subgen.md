@@ -1,5 +1,7 @@
 # Bazarr and Subgen Support Implementation Plan
 
+> This plan is a record. Its MD5 password steps are wrong: the operator sends the plain password (#1159).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add Bazarr (subtitle management) and Subgen (AI subtitle generation) as fully auto-configured apps in the servarr-operator, with Bazarr auto-syncing to Sonarr/Radarr and Subgen auto-syncing to Jellyfin.

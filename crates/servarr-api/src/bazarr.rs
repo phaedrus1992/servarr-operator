@@ -132,6 +132,10 @@ impl BazarrClient {
     ///
     /// Send the plain password. Bazarr hashes the value that it receives, so a hash here
     /// makes a login that the password does not open (#1159).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure or non-2xx response.
     pub async fn set_credentials(&self, username: &str, password: &str) -> Result<(), ApiError> {
         self.post_settings(&[
             ("settings-auth-type", "form"),
