@@ -175,7 +175,11 @@ pub async fn read_secret_keys<const N: usize>(
         // A Secret that is made from a file often ends with a line break, which an HTTP
         // header cannot hold. A password keeps each byte.
         if key == API_KEY_ENTRY {
-            value.truncate(value.trim_end_matches(['\r', '\n']).len());
+            let kept = value.trim_end_matches(['\r', '\n']).len();
+            if kept < value.len() {
+                tracing::debug!(secret = secret_name, "dropped the line break after api-key");
+                value.truncate(kept);
+            }
         }
         if value.trim().is_empty() {
             return Err(SecretError::EmptyValue {

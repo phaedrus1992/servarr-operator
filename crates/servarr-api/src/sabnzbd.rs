@@ -68,7 +68,7 @@ impl SabnzbdClient {
             .http
             .get(&format!(
                 "?mode=version&apikey={}&output=json",
-                self.api_key
+                self.encoded_key()
             ))
             .await?;
         Ok(resp.version)
@@ -78,7 +78,10 @@ impl SabnzbdClient {
     pub async fn queue_status(&self) -> Result<QueueStatus, ApiError> {
         let resp: QueueResponse = self
             .http
-            .get(&format!("?mode=queue&apikey={}&output=json", self.api_key))
+            .get(&format!(
+                "?mode=queue&apikey={}&output=json",
+                self.encoded_key()
+            ))
             .await?;
         Ok(resp.queue)
     }
@@ -88,9 +91,14 @@ impl SabnzbdClient {
         self.http
             .get(&format!(
                 "?mode=server_stats&apikey={}&output=json",
-                self.api_key
+                self.encoded_key()
             ))
             .await
+    }
+
+    /// The API key as one query value.
+    fn encoded_key(&self) -> String {
+        url::form_urlencoded::byte_serialize(self.api_key.as_bytes()).collect()
     }
 
     /// Set a single misc config value via `set_config`.
@@ -108,7 +116,7 @@ impl SabnzbdClient {
             .append_pair("section", section)
             .append_pair("keyword", keyword)
             .append_pair("value", value)
-            .append_pair("apikey", &self.api_key)
+            .append_pair("apikey", &self.encoded_key())
             .append_pair("output", "json")
             .finish();
         let path = format!("?{query}");

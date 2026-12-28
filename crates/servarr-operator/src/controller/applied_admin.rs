@@ -9,30 +9,47 @@ fn secret_name(app: &ServarrApp) -> String {
     servarr_resources::common::child_name(app, "applied-admin")
 }
 
+/// The Secret of the applied password, when it exists. A Secret that the app does not own is
+/// an error, because its content is not from the operator.
+async fn owned_secret(
+    client: &Client,
+    app: &ServarrApp,
+    ns: &str,
+) -> Result<Option<Secret>, Error> {
+    let name = secret_name(app);
+    let found = Api::<Secret>::namespaced(client.clone(), ns)
+        .get_opt(&name)
+        .await
+        .map_err(Error::Kube)?;
+    match found {
+        Some(secret) if !rpc_password::is_owned_by(&secret, app) => {
+            Err(Error::SecretNotOwned(name))
+        }
+        found => Ok(found),
+    }
+}
+
 /// The password that the last pass applied, or `None` before the first one.
 ///
 /// # Errors
 ///
-/// A Secret that exists and cannot be read.
+/// The read fails, or the app does not own the Secret.
 pub(super) async fn applied_password(
     client: &Client,
     app: &ServarrApp,
     ns: &str,
-) -> Result<Option<String>, servarr_api::SecretError> {
-    match servarr_api::read_secret_key(client, ns, &secret_name(app), "password").await {
-        Ok(password) => Ok(Some(password)),
-        Err(servarr_api::SecretError::Kube(e)) if servarr_api::k8s::is_kube_not_found(&e) => {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
+) -> Result<Option<String>, Error> {
+    let data = owned_secret(client, app, ns).await?.and_then(|s| s.data);
+    Ok(data
+        .and_then(|d| d.get("password").cloned())
+        .and_then(|bytes| String::from_utf8(bytes.0).ok()))
 }
 
 /// Keep the applied password. The ServarrApp owns the Secret.
 ///
 /// # Errors
 ///
-/// The API server refuses the write.
+/// The app does not own an existing Secret, or the API server refuses a request.
 pub(super) async fn remember_password(
     client: &Client,
     app: &ServarrApp,
@@ -40,6 +57,7 @@ pub(super) async fn remember_password(
     password: &str,
 ) -> Result<(), Error> {
     let name = secret_name(app);
+    owned_secret(client, app, ns).await?;
     let secret = Secret {
         metadata: metadata(app, "applied-admin"),
         string_data: Some(std::collections::BTreeMap::from([(
@@ -81,13 +99,39 @@ mod tests {
         Client::try_from(config).expect("client")
     }
 
-    async fn read_answering(response: ResponseTemplate) -> Result<Option<String>, ()> {
+    fn stored(owner: &str) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {
+                "name": "app-applied-admin",
+                "ownerReferences": [{
+                    "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                    "name": "app", "uid": owner
+                }]
+            },
+            "data": { "password": "b2xk" }
+        })
+    }
+
+    fn missing() -> ResponseTemplate {
+        ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "apiVersion": "v1", "kind": "Status", "status": "Failure",
+            "reason": "NotFound", "code": 404, "message": "not found"
+        }))
+    }
+
+    async fn serving(response: ResponseTemplate) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(SECRET))
             .respond_with(response)
             .mount(&server)
             .await;
+        server
+    }
+
+    async fn read(response: ResponseTemplate) -> Result<Option<String>, ()> {
+        let server = serving(response).await;
         applied_password(&client(&server).await, &app(), "test")
             .await
             .map_err(|_| ())
@@ -95,25 +139,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_stored_password_is_read_and_a_missing_secret_is_none() {
-        let stored = serde_json::json!({
-            "apiVersion": "v1", "kind": "Secret",
-            "metadata": { "name": "app-applied-admin" },
-            "data": { "password": "b2xk" }
-        });
-        let found = read_answering(ResponseTemplate::new(200).set_body_json(stored)).await;
-        assert_eq!(found, Ok(Some("old".to_string())));
-        let missing = serde_json::json!({
-            "apiVersion": "v1", "kind": "Status", "status": "Failure",
-            "reason": "NotFound", "code": 404, "message": "not found"
-        });
-        let none = read_answering(ResponseTemplate::new(404).set_body_json(missing)).await;
-        assert_eq!(none, Ok(None));
-        assert_eq!(read_answering(ResponseTemplate::new(500)).await, Err(()));
+        let found = ResponseTemplate::new(200).set_body_json(stored("uid-app"));
+        assert_eq!(read(found).await, Ok(Some("old".to_string())));
+        assert_eq!(read(missing()).await, Ok(None));
+        assert_eq!(read(ResponseTemplate::new(500)).await, Err(()));
+    }
+
+    #[tokio::test]
+    async fn a_secret_of_another_owner_is_not_read_and_not_written() {
+        let other = ResponseTemplate::new(200).set_body_json(stored("uid-other"));
+        let server = serving(other).await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = client(&server).await;
+        let read = applied_password(&client, &app(), "test").await;
+        assert!(matches!(read, Err(Error::SecretNotOwned(_))), "{read:?}");
+        let write = remember_password(&client, &app(), "test", "new").await;
+        assert!(matches!(write, Err(Error::SecretNotOwned(_))), "{write:?}");
     }
 
     #[tokio::test]
     async fn the_password_is_kept_in_a_secret_that_the_app_owns() {
-        let server = MockServer::start().await;
+        let server = serving(missing()).await;
         let answer = serde_json::json!({
             "apiVersion": "v1", "kind": "Secret",
             "metadata": { "name": "app-applied-admin" }
@@ -128,7 +178,7 @@ mod tests {
             .await
             .expect("keep the password");
         let requests = server.received_requests().await.expect("requests");
-        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("JSON");
+        let body: serde_json::Value = serde_json::from_slice(&requests[1].body).expect("JSON");
         assert_eq!(body["stringData"]["password"], "new");
         assert_eq!(body["metadata"]["ownerReferences"][0]["uid"], "uid-app");
     }

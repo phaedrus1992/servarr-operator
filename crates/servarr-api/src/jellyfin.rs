@@ -332,8 +332,7 @@ impl JellyfinClient {
     /// Make `username` and `password` the admin login of Jellyfin.
     ///
     /// A pending startup wizard creates the user. After that, a login that works needs no
-    /// change. `previous` is the password that the last pass applied. Jellyfin needs it to
-    /// set another one.
+    /// change. `previous` is not used by the wizard. See [`Self::change_password`].
     ///
     /// Each wizard step is wrapped with its name so failures are identifiable
     /// in operator logs (e.g. `startup_configure: API returned 500: …`).
@@ -341,13 +340,8 @@ impl JellyfinClient {
     /// # Errors
     ///
     /// Returns `ApiError` on request failure or non-2xx response. A 401 means that Jellyfin
-    /// accepts neither password.
-    pub async fn configure_admin(
-        &self,
-        username: &str,
-        password: &str,
-        previous: Option<&str>,
-    ) -> Result<(), ApiError> {
+    /// refuses the account.
+    pub async fn configure_admin(&self, username: &str, password: &str) -> Result<(), ApiError> {
         if self.startup_pending().await? {
             // Step 1: set locale/language (required before user creation in ≥ 10.9).
             self.startup_configure()
@@ -373,16 +367,23 @@ impl JellyfinClient {
                 .map_err(|e| wrap_step_err("startup_complete", e));
         }
 
-        let refused = match self.authenticate(username, password).await {
-            Ok(_) => return Ok(()),
-            Err(e @ ApiError::ApiResponse { status: 401, .. }) => e,
-            Err(e) => return Err(e),
-        };
-        let Some(old) = previous.filter(|old| *old != password) else {
-            return Err(refused);
-        };
+        self.authenticate(username, password).await.map(|_| ())
+    }
+
+    /// Set a new password for `username`, with the old one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure or non-2xx response. A 401 means that Jellyfin
+    /// refuses the old password.
+    pub async fn change_password(
+        &self,
+        username: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), ApiError> {
         let session = self.authenticate(username, old).await?;
-        self.set_password(&session.access_token, &session.user.id, old, password)
+        self.set_password(&session.access_token, &session.user.id, old, new)
             .await
     }
 }
@@ -584,7 +585,7 @@ mod tests {
             .mount(&server)
             .await;
         client(&server)
-            .configure_admin("admin", "pass", None)
+            .configure_admin("admin", "pass")
             .await
             .unwrap();
     }
@@ -619,7 +620,7 @@ mod tests {
     async fn a_password_that_logs_in_is_not_changed() {
         let server = finished_wizard("pass").await;
         client(&server)
-            .configure_admin("admin", "pass", Some("older"))
+            .configure_admin("admin", "pass")
             .await
             .expect("no change");
         let posts = server.received_requests().await.expect("requests");
@@ -639,22 +640,22 @@ mod tests {
             .mount(&server)
             .await;
         client(&server)
-            .configure_admin("admin", "new", Some("old"))
+            .change_password("admin", "old", "new")
             .await
             .expect("change the password");
     }
 
     #[tokio::test]
-    async fn an_unknown_old_password_reports_401() {
+    async fn an_unknown_password_reports_401() {
         let server = finished_wizard("set-by-hand").await;
-        for previous in [None, Some("new")] {
-            let error = client(&server)
-                .configure_admin("admin", "new", previous)
-                .await
-                .expect_err("refused");
+        let client = client(&server);
+        for result in [
+            client.configure_admin("admin", "new").await,
+            client.change_password("admin", "old", "new").await,
+        ] {
             assert!(
-                matches!(error, ApiError::ApiResponse { status: 401, .. }),
-                "{error}"
+                matches!(result, Err(ApiError::ApiResponse { status: 401, .. })),
+                "{result:?}"
             );
         }
     }

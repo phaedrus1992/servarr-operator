@@ -62,6 +62,7 @@ use discovery::{
 mod applied_admin;
 mod bazarr_account;
 mod bazarr_sync;
+mod login_checks;
 use bazarr_sync::sync_bazarr_apps;
 mod maintainerr_sync;
 use maintainerr_sync::sync_maintainerr_servers;
@@ -171,7 +172,7 @@ pub enum Error {
     /// The Secret name is a fixed operator name that tenant content must not take over.
     #[error(
         "Secret {0} exists and this ServarrApp does not own it: rename or delete it so the \
-         operator can write its derived rpc-password Secret"
+         operator can write its derived Secret"
     )]
     SecretNotOwned(String),
 }

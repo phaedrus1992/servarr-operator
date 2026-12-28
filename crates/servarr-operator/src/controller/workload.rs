@@ -61,12 +61,23 @@ async fn delete_before_apply(
     if owned && deploy::must_recreate(&existing, desired) {
         warn!(
             name = %pass.name,
-            "the selector or the strategy of the Deployment changed, deleting it to recreate it"
+            "the selector of the Deployment changed, deleting it to create it again"
         );
-        api.delete(&pass.name, &DeleteParams::default())
+        // Foreground: the object stays until its pods are gone.
+        api.delete(&pass.name, &DeleteParams::foreground())
             .await
             .map_err(apply_error(format!(
                 "Deployment {} (the delete before it is created again)",
+                pass.name
+            )))?;
+    } else if owned && deploy::must_switch_to_recreate(&existing, desired) {
+        let strategy = serde_json::json!({
+            "spec": { "strategy": { "type": "Recreate", "rollingUpdate": null } }
+        });
+        api.patch(&pass.name, &PatchParams::default(), &Patch::Merge(strategy))
+            .await
+            .map_err(apply_error(format!(
+                "Deployment {} (the change to the Recreate strategy)",
                 pass.name
             )))?;
     }

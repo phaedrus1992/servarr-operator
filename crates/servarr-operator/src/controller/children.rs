@@ -110,7 +110,7 @@ async fn apply_config_maps(pass: &Pass<'_>) -> Result<(), Error> {
 /// Create the API key Secret, and roll the pods when the admin Secret changes.
 ///
 /// The checksum annotation rolls the pods of Sonarr, Radarr, Lidarr and Prowlarr. Transmission gets no
-/// annotation, so a changed Secret takes effect at the next pod restart, and the credential check
+/// annotation, and Tautulli writes its login at pod start, so a changed Secret takes effect at the next pod restart, and the credential check
 /// of each pass reports the difference.
 async fn apply_secrets(pass: &Pass<'_>) -> Result<(), Error> {
     tracing::debug!(name = %pass.name, "ensuring API key secret");

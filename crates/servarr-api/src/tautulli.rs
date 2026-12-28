@@ -49,7 +49,7 @@ impl TautulliClient {
         let body: serde_json::Value = resp.bounded_json().await?;
         if body.get("status").and_then(|s| s.as_str()) != Some("success") {
             let message = "Tautulli did not accept the login".to_string();
-            return Err(ApiError::OperationFailed { message });
+            return Err(ApiError::UnexpectedPage(message));
         }
         Ok(())
     }
@@ -77,8 +77,8 @@ impl TautulliClient {
             .collect::<Vec<_>>()
             .join("; ");
         let page = resp.bounded_text().await?;
-        let token = csrf_token(&page).ok_or_else(|| ApiError::OperationFailed {
-            message: "the Tautulli login page holds no CSRF token".to_string(),
+        let token = csrf_token(&page).ok_or_else(|| {
+            ApiError::UnexpectedPage("the Tautulli login page holds no CSRF token".to_string())
         })?;
         Ok((cookie, token.to_string()))
     }
@@ -145,7 +145,21 @@ mod tests {
         );
         let body = serde_json::json!({ "status": "error" });
         let server = answering(ResponseTemplate::new(200).set_body_json(body)).await;
-        login(&server).await.expect_err("refused");
+        let error = login(&server).await.expect_err("refused");
+        assert_eq!(error.log_summary(), "Tautulli did not accept the login");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_token_in_the_meta_tag_is_read(token in "[A-Za-z0-9+/=_-]{1,64}") {
+            let page = format!(r#"<head><meta name="csrf-token" content="{token}"></head>"#);
+            proptest::prop_assert_eq!(csrf_token(&page), Some(token.as_str()));
+        }
+
+        #[test]
+        fn any_page_is_read_without_a_panic(page in ".*") {
+            let _ = csrf_token(&page);
+        }
     }
 
     #[test]

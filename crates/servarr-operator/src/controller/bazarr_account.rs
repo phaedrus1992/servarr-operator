@@ -15,13 +15,18 @@ pub(super) fn bazarr_changes(username: &str, password: &str) -> bool {
 /// The password is one of the values that Bazarr keeps as text.
 fn is_rewritten_number(value: &str) -> bool {
     // What `int()` reads: a sign, decimal digits of any script, one `_` between digits.
-    static READS: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"^\s*[+-]?\p{Nd}+(_\p{Nd}+)*\s*$").ok());
+    #[expect(
+        clippy::expect_used,
+        reason = "the pattern is a literal, and a test compiles it"
+    )]
+    static READS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*[+-]?\p{Nd}+(_\p{Nd}+)*\s*$").expect("literal pattern"));
     // What `str()` writes back.
-    static WRITES: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"^(0|-?[1-9][0-9]*)$").ok());
-    let matches = |regex: &LazyLock<Option<Regex>>| regex.as_ref().map(|r| r.is_match(value));
-    matches(&READS) == Some(true) && matches(&WRITES) == Some(false)
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let canonical = value == "0"
+        || (digits.chars().all(|c| c.is_ascii_digit())
+            && digits.starts_with(|c: char| ('1'..='9').contains(&c)));
+    READS.is_match(value) && !canonical
 }
 
 #[cfg(test)]
