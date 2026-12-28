@@ -188,3 +188,27 @@ fn an_nfs_config_is_what_the_init_container_mounts() {
         assert!(volumes.contains(&mount.name), "{}: {volumes:?}", mount.name);
     }
 }
+
+#[test]
+fn the_init_container_runs_as_the_app_user() {
+    let mut app = ServarrApp::new(
+        "sab",
+        ServarrAppSpec {
+            app: AppType::Sabnzbd,
+            ..Default::default()
+        },
+    );
+    app.metadata.namespace = Some("media".into());
+    app.metadata.uid = Some("uid-sab".into());
+    let deployment = servarr_resources::deployment::build(&app, &Default::default())
+        .expect("build the deployment");
+    let pod = deployment.spec.and_then(|s| s.template.spec).expect("pod");
+    let security = pod
+        .init_containers
+        .unwrap_or_default()
+        .into_iter()
+        .find(|c| c.name == "apply-whitelist")
+        .and_then(|c| c.security_context)
+        .expect("security context");
+    assert!(security.run_as_user.is_some_and(|uid| uid != 0));
+}

@@ -1015,7 +1015,12 @@ fn build_init_containers(
                 "/sabnzbd-scripts/apply-whitelist.sh".into(),
                 whitelist_csv,
             ]),
-            security_context: Some(security_context.clone()),
+            // Root has no right to bypass the file mode, and /config belongs to the app user.
+            security_context: Some(SecurityContext {
+                run_as_user: Some(uid),
+                run_as_group: Some(gid),
+                ..security_context.clone()
+            }),
             volume_mounts: Some(vec![
                 VolumeMount {
                     name: "config".into(),
