@@ -1,3 +1,4 @@
+mod config_mount;
 mod env;
 mod pod;
 mod tautulli;
@@ -150,6 +151,8 @@ pub fn build(
         build_ssh_bastion_init_containers(&mut init_containers, app, &image, &container_security);
     }
 
+    config_mount::follow(&mut init_containers, &volume_mounts);
+
     // SshBastion: override the image CMD to tell sshd which port to listen on.
     // panubo/sshd defaults to port 22 but operators configure port 2222 via
     // the service spec.  Passing -p avoids mutating sshd_config inside the
@@ -207,8 +210,12 @@ pub fn build(
 
     // A config volume has one writer. Two pods that share it can corrupt the config or the
     // database of the app (#1167). A host port has the same single-writer rule.
-    let has_config_pvc = persistence.volumes.iter().any(|v| v.name == "config");
-    let strategy = if has_host_port || has_config_pvc {
+    let has_config = persistence.volumes.iter().any(|v| v.name == "config")
+        || persistence
+            .nfs_mounts
+            .iter()
+            .any(|m| m.mount_path == "/config");
+    let strategy = if has_host_port || has_config {
         Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             ..Default::default()

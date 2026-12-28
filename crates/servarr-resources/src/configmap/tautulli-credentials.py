@@ -9,9 +9,8 @@ import stat
 import sys
 import tempfile
 
-sys.path.insert(0, os.environ.get("TAUTULLI_LIB", "/app/tautulli/lib"))
-
-from hashing_passwords import check_hash, make_hash  # noqa: E402
+# Where the linuxserver image and the official image keep the libraries of Tautulli.
+LIBRARIES = ("/app/tautulli/lib", "/app/lib")
 
 CONFIG = os.environ.get("TAUTULLI_CONFIG", "/config/config.ini")
 
@@ -47,8 +46,11 @@ def key_of(line: str) -> str:
     return line.partition("=")[0].strip()
 
 
-def holds_login(values: dict[str, str], username: str, password: str) -> bool:
-    if values.get("http_username") != quote(username):
+def holds_login(
+    values: dict[str, str], username: str, password: str, check_hash
+) -> bool:
+    # Tautulli can save the name with other quotes than the script writes.
+    if unquote(values.get("http_username", "")) != username:
         return False
     if values.get("http_hashed_password") != "1":
         return False
@@ -56,6 +58,33 @@ def holds_login(values: dict[str, str], username: str, password: str) -> bool:
         return check_hash(password, unquote(values.get("http_password", "")))
     except (ValueError, AssertionError):
         return False
+
+
+def load_hashes():
+    """The hash functions of Tautulli, or None when the image keeps them elsewhere."""
+    chosen = os.environ.get("TAUTULLI_LIB")
+    for library in (chosen,) if chosen else LIBRARIES:
+        if os.path.isfile(os.path.join(library, "hashing_passwords.py")):
+            sys.path.insert(0, library)
+            import hashing_passwords
+
+            return hashing_passwords
+    return None
+
+
+def replace_file(lines: list[str], mode: int) -> None:
+    """Write the file in one step, so a stopped container leaves no cut file."""
+    handle_number, temporary = tempfile.mkstemp(
+        dir=os.path.dirname(CONFIG) or ".", prefix="config.ini."
+    )
+    try:
+        with os.fdopen(handle_number, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.chmod(temporary, mode)
+        os.replace(temporary, CONFIG)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def main() -> None:
@@ -68,6 +97,16 @@ def main() -> None:
     if "\n" in username or "\r" in username:
         sys.exit("tautulli-credentials: the user name must be one line of text")
 
+    hashes = load_hashes()
+    if hashes is None:
+        # Tautulli still starts, and the login check of the operator reports the problem.
+        print(
+            "tautulli-credentials: this image holds no hashing_passwords module, so the "
+            "login is not written. Use the linuxserver/tautulli image",
+            file=sys.stderr,
+        )
+        return
+
     lines: list[str] = []
     mode = 0o600
     if os.path.exists(CONFIG):
@@ -77,12 +116,12 @@ def main() -> None:
 
     start, end = general_section(lines)
     values = {key_of(line): line.partition("=")[2].strip() for line in lines[start:end]}
-    if holds_login(values, username, password):
+    if holds_login(values, username, password, hashes.check_hash):
         return
 
     wanted = {
         "http_username": quote(username),
-        "http_password": make_hash(password),
+        "http_password": hashes.make_hash(password),
         "http_hash_password": "1",
         "http_hashed_password": "1",
         # An empty value removes the notice about a generated password.
@@ -91,14 +130,7 @@ def main() -> None:
     kept = [line for line in lines[start:end] if key_of(line) not in wanted]
     lines[start:end] = [f"{key} = {value}" for key, value in wanted.items()] + kept
 
-    handle_number, temporary = tempfile.mkstemp(
-        dir=os.path.dirname(CONFIG) or ".", prefix="config.ini."
-    )
-    with os.fdopen(handle_number, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-    os.chmod(temporary, mode)
-    # A rename replaces the file in one step, so a stopped container leaves no cut file.
-    os.replace(temporary, CONFIG)
+    replace_file(lines, mode)
     print(f"tautulli-credentials: wrote the login to {CONFIG}")
 
 

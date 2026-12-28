@@ -541,4 +541,24 @@ mod tests {
             assert!(is_tenant_safe_charset(&summary));
         }
     }
+
+    #[tokio::test]
+    async fn only_an_api_key_loses_its_line_break() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret", "metadata": { "name": "s" },
+                "data": { "api-key": "a2V5Cg==", "password": "a2V5Cg==" }
+            })))
+            .mount(&server)
+            .await;
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        let [key, password] = read_secret_keys(&client, "ns", "s", ["api-key", "password"])
+            .await
+            .expect("read");
+        assert_eq!((key.as_str(), password.as_str()), ("key", "key\n"));
+    }
 }

@@ -101,3 +101,53 @@ fn a_tautulli_with_an_account_runs_the_script() {
             .contains_key("tautulli-credentials.py")
     );
 }
+
+/// The value that a reader of config.ini gets.
+fn unquoted(value: &str) -> &str {
+    for mark in ['"', '\''] {
+        if value.len() >= 2 && value.starts_with(mark) && value.ends_with(mark) {
+            return &value[1..value.len() - 1];
+        }
+    }
+    value
+}
+
+proptest::proptest! {
+    // Each case starts Python twice, so the count stays low.
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn each_name_reads_back_and_the_other_keys_stay(
+        name in "[a-zA-Z0-9 #,.'=_-]{1,20}",
+        port in 1..65535_u16,
+    ) {
+        let existing = format!("[General]\nhttp_port = {port}\n");
+        let text = run(Some(&existing), &name, "secret");
+        let found = text
+            .lines()
+            .find_map(|l| l.strip_prefix("http_username = "))
+            .expect("http_username");
+        proptest::prop_assert_eq!(unquoted(found), name.as_str());
+        let kept = format!("http_port = {port}\n");
+        proptest::prop_assert!(text.contains(&kept), "{}", text);
+    }
+}
+
+#[test]
+fn an_image_without_the_hash_module_still_starts() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let status = Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            include_str!("../src/configmap/tautulli-credentials.py"),
+        ])
+        .env("TAUTULLI_LIB", dir.path())
+        .env("TAUTULLI_CONFIG", dir.path().join("config.ini"))
+        .env("TAUTULLI_USERNAME", "admin")
+        .env("TAUTULLI_PASSWORD", "secret")
+        .status()
+        .expect("run the script");
+    assert!(status.success(), "{status}");
+    assert!(!dir.path().join("config.ini").exists());
+}

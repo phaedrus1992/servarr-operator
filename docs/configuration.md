@@ -693,7 +693,7 @@ spec:
 | `hostWhitelist` | `[]string` | `[]` |
 | `tarUnpack` | `bool` | `false` |
 
-`hostWhitelist` lists hostnames SABnzbd should accept connections from (required for reverse proxy setups). `tarUnpack` installs compression tools and adds a post-processing script for automatic archive unpacking.
+`hostWhitelist` lists hostnames SABnzbd should accept connections from (required for reverse proxy setups). The operator also adds the names of the Service. A name that you add in SABnzbd stays, and a name that you remove from `hostWhitelist` is removed at the next pod start. `tarUnpack` installs compression tools and adds a post-processing script for automatic archive unpacking.
 
 ```yaml
 spec:

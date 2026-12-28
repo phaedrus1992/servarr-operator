@@ -1003,6 +1003,15 @@ fn resolve_persistence_errors_on_reserved_volume_names_missing_fixed_path() {
             },
             "sabnzbd-scripts",
         ),
+        (
+            AppType::Tautulli,
+            |app| {
+                app.spec.admin_credentials = Some(servarr_crds::AdminCredentialsSpec {
+                    secret_name: "admin".into(),
+                });
+            },
+            "tautulli-scripts",
+        ),
     ];
 
     for (app_type, setup, reserved_name) in cases {

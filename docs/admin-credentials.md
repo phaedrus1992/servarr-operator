@@ -125,7 +125,7 @@ override pattern native to these apps:
 
 When the Secret is rotated, the operator computes a SHA-256 checksum of the credentials and
 writes it as a pod template annotation (`servarr.dev/admin-credentials-checksum`). The changed
-annotation triggers a rolling update, causing pods to restart and pick up the new
+annotation replaces the pod, with a short break, which causes the app to restart and pick up the new
 `secretKeyRef` values.
 
 ### API-configured apps
@@ -175,8 +175,9 @@ kubectl patch secret media-admin -n servarr-system \
   --patch='{"stringData":{"password":"newpassword"}}'
 ```
 
-- **Servarr v3 apps** restart automatically (rolling update triggered by checksum annotation change).
-- **API-configured apps** pick up the new credentials on the next reconcile cycle (typically within seconds).
+- **Servarr v3 apps and Tautulli** restart automatically when the checksum annotation changes. The old pod stops before the new one starts.
+- **API-configured apps** pick up the new credentials on the next reconcile cycle (typically within seconds). The operator logs in to Jellyfin and Tautulli at most once an hour for an account that did not change.
+- **Jellyfin** keeps the last applied password, as plain text, in the `<app>-applied-admin` Secret. Delete that Secret if you remove `adminCredentials`.
 
 ---
 

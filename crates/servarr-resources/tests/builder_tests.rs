@@ -1538,7 +1538,11 @@ fn test_configmap_sabnzbd_with_host_whitelist() {
     let data = cm.data.unwrap();
     assert!(data.contains_key("apply-whitelist.sh"));
     assert!(data.contains_key("host-whitelist"));
-    assert!(data["host-whitelist"].ends_with(", sabnzbd.example.com, sab.local"));
+    assert_eq!(
+        data["host-whitelist"],
+        "sabnzbd, sabnzbd.media, sabnzbd.media.svc, sabnzbd.media.svc.cluster.local, \
+         sabnzbd.example.com, sab.local"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use servarr_crds::{AppType, ServarrApp, ServarrAppSpec};
+use servarr_crds::{AppType, NfsMount, PersistenceSpec, ServarrApp, ServarrAppSpec};
 
 /// The file after two runs of the script, which must be equal.
 fn run(existing: Option<&str>, wanted: &str) -> String {
@@ -90,4 +90,101 @@ fn each_sabnzbd_gets_its_service_names() {
             .unwrap_or_default()
             .contains_key("apply-whitelist.sh")
     );
+}
+
+#[test]
+fn a_name_that_leaves_the_spec_leaves_the_file() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let ini = dir.path().join("sabnzbd.ini");
+    std::fs::write(&ini, "[misc]\nhost_whitelist = by-hand, \n").expect("write");
+    let script = include_str!("../src/configmap/sabnzbd-whitelist.sh").replace(
+        "INI_FILE=/config/sabnzbd.ini",
+        &format!("INI_FILE='{}'", ini.display()),
+    );
+    for wanted in ["sab, old.example", "sab"] {
+        let status = Command::new("sh")
+            .args(["-c", &script, "whitelist", wanted])
+            .status()
+            .expect("run the script");
+        assert!(status.success(), "{status}");
+    }
+    let text = std::fs::read_to_string(&ini).expect("read");
+    assert_eq!(text, "[misc]\nhost_whitelist = by-hand, sab, \n");
+}
+
+/// The names of the `host_whitelist` line.
+fn names(text: &str) -> Vec<String> {
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix("host_whitelist ="))
+        .expect("host_whitelist");
+    line.split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+proptest::proptest! {
+    // Each case starts a shell twice, so the count stays low.
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn each_name_is_in_the_list_once(
+        old in proptest::collection::vec("[a-c.]{1,4}", 0..5),
+        wanted in proptest::collection::vec("[a-c.]{1,4}", 1..5),
+    ) {
+        let existing = format!("[misc]\nhost_whitelist = {}\n", old.join(", "));
+        let found = names(&run(Some(&existing), &wanted.join(", ")));
+        for name in old.iter().chain(&wanted) {
+            proptest::prop_assert_eq!(found.iter().filter(|n| *n == name).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn an_nfs_config_is_what_the_init_container_mounts() {
+    let mut app = ServarrApp::new(
+        "sab",
+        ServarrAppSpec {
+            app: AppType::Sabnzbd,
+            persistence: Some(PersistenceSpec {
+                volumes: vec![],
+                nfs_mounts: vec![NfsMount {
+                    name: "settings".into(),
+                    server: "nas".into(),
+                    path: "/sab".into(),
+                    mount_path: "/config".into(),
+                    ..Default::default()
+                }],
+                removed_default_volumes: vec!["config".into()],
+            }),
+            ..Default::default()
+        },
+    );
+    app.metadata.namespace = Some("media".into());
+    app.metadata.uid = Some("uid-sab".into());
+    let deployment = servarr_resources::deployment::build(&app, &Default::default())
+        .expect("build the deployment");
+    let spec = deployment.spec.expect("spec");
+    assert_eq!(
+        spec.strategy.and_then(|s| s.type_).as_deref(),
+        Some("Recreate")
+    );
+    let pod = spec.template.spec.expect("pod");
+    let volumes: Vec<String> = pod
+        .volumes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    let init = pod
+        .init_containers
+        .unwrap_or_default()
+        .into_iter()
+        .find(|c| c.name == "apply-whitelist")
+        .expect("apply-whitelist");
+    for mount in init.volume_mounts.unwrap_or_default() {
+        assert!(volumes.contains(&mount.name), "{}: {volumes:?}", mount.name);
+    }
 }
