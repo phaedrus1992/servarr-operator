@@ -393,7 +393,7 @@ impl Account<'_> {
         }
     }
 
-    /// Bazarr takes the operator-managed API key and the MD5 of the password.
+    /// Bazarr takes the operator-managed API key.
     async fn bazarr(&self) -> Result<(), Failure> {
         let secret = servarr_resources::common::child_name(self.app, "api-key");
         let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
@@ -404,9 +404,8 @@ impl Account<'_> {
             })?;
         let client =
             servarr_api::BazarrClient::new(&self.base_url, &api_key).map_err(sync_failed)?;
-        let password_md5 = format!("{:x}", md5::compute(self.password.as_bytes()));
         client
-            .set_credentials(&self.username, &password_md5)
+            .set_credentials(&self.username, &self.password)
             .await
             .map_err(sync_failed)
     }
