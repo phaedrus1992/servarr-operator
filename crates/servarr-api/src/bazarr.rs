@@ -128,23 +128,19 @@ impl BazarrClient {
             .await
     }
 
-    /// Set Bazarr admin credentials (form login).
+    /// Turn on the form login with this name and password.
     ///
-    /// `password_md5` must be the MD5 hex digest of the plaintext password — Bazarr
-    /// stores and compares the MD5 hash, not the plaintext.
+    /// Send the plain password. Bazarr hashes the value that it receives, so a hash here
+    /// makes a login that the password does not open (#1159).
     ///
     /// # Errors
     ///
     /// Returns `ApiError` on request failure or non-2xx response.
-    pub async fn set_credentials(
-        &self,
-        username: &str,
-        password_md5: &str,
-    ) -> Result<(), ApiError> {
+    pub async fn set_credentials(&self, username: &str, password: &str) -> Result<(), ApiError> {
         self.post_settings(&[
             ("settings-auth-type", "form"),
             ("settings-auth-username", username),
-            ("settings-auth-password", password_md5),
+            ("settings-auth-password", password),
         ])
         .await
     }
