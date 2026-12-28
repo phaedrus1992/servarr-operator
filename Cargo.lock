@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "servarr-api"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "k8s-openapi",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "servarr-crds"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "indexmap 2.14.2",
  "k8s-openapi",
@@ -3061,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "servarr-operator"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "servarr-resources"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "hex",
  "k8s-openapi",

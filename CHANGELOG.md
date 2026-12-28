@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] - ReleaseDate
 
+## [2.0.0] - 2026-12-28
+
 **Security note:** releases 1.0.0 to 1.4.1 have holes in the SSH bastion `rsync` and `restricted-rsync` users and in the NFS server paths. A bastion user could change and delete files, and anyone who can edit a `MediaStack` with an NFS server could run commands as root. Upgrade to this release. The Security and Fixed sections below have the details and what changes for existing users.
 
 ### Image Updates
@@ -942,7 +944,8 @@ to stop leaking raw upstream/Kubernetes errors into tenant-visible status and Ev
   on each `v*` tag.
 
 <!-- next-url -->
-[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.3.0...v1.3.1
