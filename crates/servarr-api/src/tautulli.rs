@@ -21,16 +21,22 @@ impl TautulliClient {
 
     /// Try the web login with `POST /auth/signin`.
     ///
+    /// Tautulli refuses a POST without the CSRF token of a session, so the login page is read
+    /// first.
+    ///
     /// # Errors
     ///
-    /// Returns `ApiError` on request failure, on a non-2xx answer, and when Tautulli answers
-    /// with an error status.
+    /// Returns `ApiError` on request failure, on a non-2xx answer, when the login page holds no
+    /// token, and when Tautulli answers with an error status.
     pub async fn login(&self, username: &str, password: &str) -> Result<(), ApiError> {
+        let (cookie, token) = self.session().await?;
         let url = self.http.base_url().join("/auth/signin")?;
         let resp = self
             .http
             .inner()
             .post(url)
+            .header(reqwest::header::COOKIE, cookie)
+            .header("X-CSRF-Token", token)
             .form(&[("username", username), ("password", password)])
             .send()
             .await
@@ -47,19 +53,67 @@ impl TautulliClient {
         }
         Ok(())
     }
+
+    /// The session cookie of the login page, and its CSRF token.
+    async fn session(&self) -> Result<(String, String), ApiError> {
+        let url = self.http.base_url().join("/auth/login")?;
+        let resp = self
+            .http
+            .inner()
+            .get(url)
+            .send()
+            .await
+            .map_err(ApiError::from)?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.bounded_text().await.unwrap_or_default();
+            return Err(ApiError::ApiResponse { status, body });
+        }
+        let cookie = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok()?.split(';').next())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let page = resp.bounded_text().await?;
+        let token = csrf_token(&page).ok_or_else(|| ApiError::OperationFailed {
+            message: "the Tautulli login page holds no CSRF token".to_string(),
+        })?;
+        Ok((cookie, token.to_string()))
+    }
+}
+
+/// The content of the `csrf-token` meta tag.
+fn csrf_token(page: &str) -> Option<&str> {
+    let (_, rest) = page.split_once(r#"name="csrf-token" content=""#)?;
+    let (token, _) = rest.split_once('"')?;
+    (!token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]
 mod tests {
-    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
     async fn answering(response: ResponseTemplate) -> MockServer {
         let server = MockServer::start().await;
+        let page = r#"<meta name="csrf-token" content="tok-1">"#;
+        Mock::given(method("GET"))
+            .and(path("/auth/login"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Set-Cookie", "session_id=abc; Path=/; HttpOnly")
+                    .set_body_string(page),
+            )
+            .mount(&server)
+            .await;
         Mock::given(method("POST"))
             .and(path("/auth/signin"))
+            .and(header("X-CSRF-Token", "tok-1"))
+            .and(header("Cookie", "session_id=abc"))
             .and(body_string_contains("username=admin&password=s3cr3t"))
             .respond_with(response)
             .mount(&server)
@@ -92,6 +146,12 @@ mod tests {
         let body = serde_json::json!({ "status": "error" });
         let server = answering(ResponseTemplate::new(200).set_body_json(body)).await;
         login(&server).await.expect_err("refused");
+    }
+
+    #[test]
+    fn a_page_without_a_token_gives_none() {
+        assert_eq!(csrf_token("<html></html>"), None);
+        assert_eq!(csrf_token(r#"<meta name="csrf-token" content="">"#), None);
     }
 
     #[tokio::test]

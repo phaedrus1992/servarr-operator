@@ -7829,6 +7829,15 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        Mock::given(method("GET"))
+            .and(path("/auth/login"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"<meta name="csrf-token" content="tok">"#),
+            )
+            .mount(&mock_server)
+            .await;
+
         Mock::given(method("POST"))
             .and(path("/auth/signin"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "success" })))
