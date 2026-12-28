@@ -430,9 +430,9 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
         if sc.tar_unpack {
             reserved.push("tar-unpack-scripts");
         }
-        if !sc.host_whitelist.is_empty() {
-            reserved.push("sabnzbd-scripts");
-        }
+    }
+    if matches!(spec.app, super::AppType::Sabnzbd) {
+        reserved.push("sabnzbd-scripts");
     }
     reserved
 }

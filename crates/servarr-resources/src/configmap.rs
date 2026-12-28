@@ -109,44 +109,27 @@ exit 0
     })
 }
 
+pub(crate) fn sabnzbd_host_names(app: &ServarrApp) -> Vec<String> {
+    let service = common::service_name(app);
+    let namespace = common::app_namespace(app);
+    let mut names = vec![
+        service.clone(),
+        format!("{service}.{namespace}"),
+        format!("{service}.{namespace}.svc"),
+        format!("{service}.{namespace}.svc.cluster.local"),
+    ];
+    if let Some(AppConfig::Sabnzbd(ref sc)) = app.spec.app_config {
+        names.extend(sc.host_whitelist.iter().cloned());
+    }
+    names
+}
+
 fn build_sabnzbd(app: &ServarrApp) -> Option<ConfigMap> {
-    let sc = match app.spec.app_config {
-        Some(AppConfig::Sabnzbd(ref sc)) => sc,
-        _ => return None,
-    };
-    if sc.host_whitelist.is_empty() {
+    if !matches!(app.spec.app, AppType::Sabnzbd) {
         return None;
     }
-    let host_whitelist = sc.host_whitelist.clone();
-
-    let whitelist_csv = host_whitelist.join(", ");
-
-    // Script that patches the SABnzbd INI config before the main container starts.
-    // SABnzbd uses a Python-style INI file; host_whitelist is under [misc].
-    let apply_script = r#"#!/bin/sh
-set -e
-INI_FILE="/config/sabnzbd.ini"
-WHITELIST_VALUE="$1"
-
-if [ ! -f "$INI_FILE" ]; then
-  echo "No sabnzbd.ini found, creating minimal config..."
-  mkdir -p /config
-  printf "[misc]\nhost_whitelist = %s\n" "$WHITELIST_VALUE" > "$INI_FILE"
-  exit 0
-fi
-
-# Update existing host_whitelist or add it under [misc].
-# Use awk instead of sed to avoid metacharacter injection from whitelist values.
-if grep -q "^host_whitelist" "$INI_FILE"; then
-  awk -v val="$WHITELIST_VALUE" '/^host_whitelist/{print "host_whitelist = " val; next}1' \
-    "$INI_FILE" > "${INI_FILE}.tmp" && mv -f "${INI_FILE}.tmp" "$INI_FILE"
-else
-  awk -v val="$WHITELIST_VALUE" '/^\[misc\]/{print; print "host_whitelist = " val; next}1' \
-    "$INI_FILE" > "${INI_FILE}.tmp" && mv -f "${INI_FILE}.tmp" "$INI_FILE"
-fi
-
-echo "SABnzbd host_whitelist set to: $WHITELIST_VALUE"
-"#;
+    let whitelist_csv = sabnzbd_host_names(app).join(", ");
+    let apply_script = include_str!("configmap/sabnzbd-whitelist.sh");
 
     let mut data = BTreeMap::new();
     data.insert("apply-whitelist.sh".into(), apply_script.to_string());

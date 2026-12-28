@@ -102,10 +102,16 @@ impl SabnzbdClient {
         keyword: &str,
         value: &str,
     ) -> Result<(), ApiError> {
-        let path = format!(
-            "?mode=set_config&section={section}&keyword={keyword}&value={value}&apikey={}&output=json",
-            self.api_key
-        );
+        // A value with `&` or `#` would otherwise end the query early.
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("mode", "set_config")
+            .append_pair("section", section)
+            .append_pair("keyword", keyword)
+            .append_pair("value", value)
+            .append_pair("apikey", &self.api_key)
+            .append_pair("output", "json")
+            .finish();
+        let path = format!("?{query}");
         let resp: serde_json::Value = self.http.get(&path).await?;
         classify_set_config_body(&resp)
     }
@@ -160,6 +166,24 @@ mod tests {
         // We can't inspect internals directly, but version() path encodes it.
         let c = SabnzbdClient::new("http://localhost:8080/", "mykey").unwrap();
         assert_eq!(c.api_key, "mykey");
+    }
+
+    #[tokio::test]
+    async fn a_password_with_query_characters_arrives_whole() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::query_param("value", "a&b#c=d +e"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "status": true })),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = SabnzbdClient::new(&server.uri(), "key").expect("client");
+        client
+            .set_credentials("a&b#c=d +e", "a&b#c=d +e")
+            .await
+            .expect("set the credentials");
     }
 
     #[tokio::test]

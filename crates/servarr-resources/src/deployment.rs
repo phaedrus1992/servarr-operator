@@ -505,13 +505,7 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
     }
 
     // SABnzbd ConfigMap for host_whitelist
-    if matches!(app.spec.app, AppType::Sabnzbd)
-        && app
-            .spec
-            .app_config
-            .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Sabnzbd(sc) if !sc.host_whitelist.is_empty()))
-    {
+    if matches!(app.spec.app, AppType::Sabnzbd) {
         volumes.push(Volume {
             name: "sabnzbd-scripts".into(),
             config_map: Some(ConfigMapVolumeSource {
@@ -978,10 +972,8 @@ fn build_init_containers(
     }
 
     // SABnzbd host_whitelist init container
-    if let Some(AppConfig::Sabnzbd(ref sc)) = app.spec.app_config
-        && !sc.host_whitelist.is_empty()
-    {
-        let whitelist_csv = sc.host_whitelist.join(", ");
+    if matches!(app.spec.app, AppType::Sabnzbd) {
+        let whitelist_csv = crate::configmap::sabnzbd_host_names(app).join(", ");
         init.push(Container {
             name: "apply-whitelist".into(),
             image: Some(image.to_string()),
