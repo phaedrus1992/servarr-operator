@@ -96,10 +96,8 @@ spec:
 
 ## Host Ports
 
-When `hostPort` is set on any service port, the operator automatically switches
-the Deployment strategy from `RollingUpdate` to `Recreate`. This is required
-because two pods cannot bind the same host port simultaneously, so the old pod
-must terminate before the new one starts.
+The operator uses the `Recreate` strategy when an app has a config volume, or when `hostPort` is set on a service port.
+Two pods cannot bind one host port, and must not write one config, so the old pod stops before the new one starts.
 
 The primary use case is Transmission's BitTorrent peer port. Peers on the
 internet need a direct path to the container, which `hostPort` provides without

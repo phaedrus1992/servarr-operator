@@ -68,7 +68,7 @@ impl SabnzbdClient {
             .http
             .get(&format!(
                 "?mode=version&apikey={}&output=json",
-                self.api_key
+                self.encoded_key()
             ))
             .await?;
         Ok(resp.version)
@@ -78,7 +78,10 @@ impl SabnzbdClient {
     pub async fn queue_status(&self) -> Result<QueueStatus, ApiError> {
         let resp: QueueResponse = self
             .http
-            .get(&format!("?mode=queue&apikey={}&output=json", self.api_key))
+            .get(&format!(
+                "?mode=queue&apikey={}&output=json",
+                self.encoded_key()
+            ))
             .await?;
         Ok(resp.queue)
     }
@@ -88,9 +91,14 @@ impl SabnzbdClient {
         self.http
             .get(&format!(
                 "?mode=server_stats&apikey={}&output=json",
-                self.api_key
+                self.encoded_key()
             ))
             .await
+    }
+
+    /// The API key as one query value.
+    fn encoded_key(&self) -> String {
+        url::form_urlencoded::byte_serialize(self.api_key.as_bytes()).collect()
     }
 
     /// Set a single misc config value via `set_config`.
@@ -102,10 +110,16 @@ impl SabnzbdClient {
         keyword: &str,
         value: &str,
     ) -> Result<(), ApiError> {
-        let path = format!(
-            "?mode=set_config&section={section}&keyword={keyword}&value={value}&apikey={}&output=json",
-            self.api_key
-        );
+        // A value with `&` or `#` would otherwise end the query early.
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("mode", "set_config")
+            .append_pair("section", section)
+            .append_pair("keyword", keyword)
+            .append_pair("value", value)
+            .append_pair("apikey", &self.api_key)
+            .append_pair("output", "json")
+            .finish();
+        let path = format!("?{query}");
         let resp: serde_json::Value = self.http.get(&path).await?;
         classify_set_config_body(&resp)
     }
@@ -160,6 +174,64 @@ mod tests {
         // We can't inspect internals directly, but version() path encodes it.
         let c = SabnzbdClient::new("http://localhost:8080/", "mykey").unwrap();
         assert_eq!(c.api_key, "mykey");
+    }
+
+    #[tokio::test]
+    async fn a_password_with_query_characters_arrives_whole() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::query_param("value", "a&b#c=d +e"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "status": true })),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = SabnzbdClient::new(&server.uri(), "key").expect("client");
+        client
+            .set_credentials("a&b#c=d +e", "a&b#c=d +e")
+            .await
+            .expect("set the credentials");
+    }
+
+    #[tokio::test]
+    async fn each_request_carries_the_api_key_as_it_is() {
+        for key in ["a+b/c=", "a&b#c", "100% d e", "0123abcd"] {
+            let server = MockServer::start().await;
+            Mock::given(query_param("apikey", key))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "status": true, "version": "4.0.0", "queue": {}
+                })))
+                .mount(&server)
+                .await;
+            let client = SabnzbdClient::new(&server.uri(), key).expect("client");
+            client
+                .set_config("misc", "username", "admin")
+                .await
+                .expect(key);
+            client.version().await.expect(key);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+        #[test]
+        fn any_api_key_arrives_as_it_is(key in "[ -~]{1,24}") {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            runtime.block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(query_param("apikey", key.as_str()))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "status": true })),
+                    )
+                    .mount(&server)
+                    .await;
+                let client = SabnzbdClient::new(&server.uri(), &key).expect("client");
+                client.set_config("misc", "username", "admin").await.expect("set_config");
+            });
+        }
     }
 
     #[tokio::test]

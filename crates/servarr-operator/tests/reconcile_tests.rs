@@ -3838,7 +3838,7 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
         .mount(&mock_server)
         .await;
 
-    // PATCH deployment (SSA) — recreates it with the current selector.
+    // The deleted object stays until its pods stop, so this pass does not apply it.
     Mock::given(method("PATCH"))
         .and(path(
             "/apis/apps/v1/namespaces/test/deployments/test-sonarr-seldrift",
@@ -3851,6 +3851,7 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
             )),
         )
         .named("patch-deployment")
+        .expect(0)
         .mount(&mock_server)
         .await;
 
@@ -3934,11 +3935,63 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
     let result = servarr_operator::controller::reconcile(app, ctx).await;
     assert!(
         result.is_ok(),
-        "reconcile with selector drift should delete-then-recreate and succeed, got: {result:?}"
+        "reconcile with selector drift should delete and succeed, got: {result:?}"
     );
-    assert_eq!(result.unwrap(), Action::requeue(Duration::from_secs(300)));
+    assert_eq!(result.unwrap(), Action::requeue(Duration::from_secs(10)));
     // wiremock's `.expect(1)` on the DELETE mock is verified when `mock_server` drops at the
     // end of this test — a missing or duplicate DELETE call fails the test at that point.
+}
+
+#[tokio::test]
+async fn a_deployment_that_is_being_deleted_is_not_deleted_again() {
+    let mock_server = MockServer::start().await;
+    let client = mock_client(&mock_server.uri()).await;
+    let ctx = test_context(client);
+    let app = Arc::new(make_sonarr_app("test-sonarr-stuck", "test"));
+    let path_of = "/apis/apps/v1/namespaces/test/deployments/test-sonarr-stuck";
+
+    let mut deleting =
+        stale_selector_deployment("test-sonarr-stuck", "test", Some("test-uid-12345"));
+    deleting["metadata"]["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
+    Mock::given(method("GET"))
+        .and(path(path_of))
+        .respond_with(ResponseTemplate::new(200).set_body_json(deleting))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(path_of))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_server)
+        .await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(deployment_response(
+                "test-sonarr-stuck",
+                "test",
+                "sonarr",
+            )),
+        )
+        .with_priority(10)
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(empty_list("servarr.dev/v1alpha1", "ServarrAppList")),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let result = servarr_operator::controller::reconcile(app, ctx).await;
+
+    assert_eq!(
+        result.expect("reconcile"),
+        Action::requeue(Duration::from_secs(10))
+    );
 }
 
 #[tokio::test]

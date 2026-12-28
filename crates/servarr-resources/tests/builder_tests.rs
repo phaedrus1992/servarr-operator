@@ -1565,11 +1565,15 @@ fn test_configmap_sabnzbd_with_host_whitelist() {
     let data = cm.data.unwrap();
     assert!(data.contains_key("apply-whitelist.sh"));
     assert!(data.contains_key("host-whitelist"));
-    assert_eq!(data["host-whitelist"], "sabnzbd.example.com, sab.local");
+    assert_eq!(
+        data["host-whitelist"],
+        "sabnzbd, sabnzbd.media, sabnzbd.media.svc, sabnzbd.media.svc.cluster.local, \
+         sabnzbd.example.com, sab.local"
+    );
 }
 
 #[test]
-fn test_configmap_sabnzbd_empty_host_whitelist_returns_none() {
+fn test_configmap_sabnzbd_empty_host_whitelist_holds_the_service_names() {
     let app = ServarrApp {
         metadata: ObjectMeta {
             name: Some("sabnzbd".into()),
@@ -1588,10 +1592,11 @@ fn test_configmap_sabnzbd_empty_host_whitelist_returns_none() {
         status: None,
     };
 
-    let cm = servarr_resources::configmap::build(&app);
-    assert!(
-        cm.is_none(),
-        "SABnzbd with empty host_whitelist should return None"
+    let cm = servarr_resources::configmap::build(&app).expect("ConfigMap");
+    let data = cm.data.unwrap_or_default();
+    assert_eq!(
+        data["host-whitelist"],
+        "sabnzbd, sabnzbd.media, sabnzbd.media.svc, sabnzbd.media.svc.cluster.local"
     );
 }
 

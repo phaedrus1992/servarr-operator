@@ -4,22 +4,22 @@ use k8s_openapi::api::apps::v1::Deployment;
 
 /// Return true when the live Deployment must be deleted before the desired one is applied.
 ///
-/// `spec.selector` is immutable. A `Recreate` strategy is also invalid while the live
-/// Deployment has the API-defaulted `rollingUpdate` field, and SSA cannot remove a field
-/// it omits. In both cases the patch fails forever, so delete the object and recreate it.
+/// `spec.selector` is immutable, so a new selector makes the patch fail forever.
 pub(super) fn must_recreate(live: &Deployment, desired: &Deployment) -> bool {
-    let live_selector = live
-        .spec
-        .as_ref()
-        .and_then(|s| s.selector.match_labels.as_ref());
-    let desired_selector = desired
-        .spec
-        .as_ref()
-        .and_then(|s| s.selector.match_labels.as_ref());
-    if live_selector != desired_selector {
-        return true;
-    }
+    let selector = |deployment: &Deployment| {
+        deployment
+            .spec
+            .as_ref()
+            .and_then(|s| s.selector.match_labels.clone())
+    };
+    selector(live) != selector(desired)
+}
 
+/// Return true when the live Deployment must change to `Recreate` before the apply.
+///
+/// SSA cannot remove the `rollingUpdate` field that the API server added, and `Recreate` is
+/// invalid while the field is there.
+pub(super) fn must_switch_to_recreate(live: &Deployment, desired: &Deployment) -> bool {
     strategy_type(desired) == Some("Recreate") && strategy_type(live) != Some("Recreate")
 }
 
@@ -35,7 +35,7 @@ fn strategy_type(deployment: &Deployment) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::must_recreate;
+    use super::{must_recreate, must_switch_to_recreate};
     use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
     use std::collections::BTreeMap;
@@ -66,19 +66,18 @@ mod tests {
     }
 
     #[test]
-    fn recreate_strategy_needs_recreate() {
-        assert!(must_recreate(
-            &deployment("same", Some("RollingUpdate")),
-            &deployment("same", Some("Recreate"))
-        ));
+    fn a_new_recreate_strategy_is_a_switch_and_not_a_delete() {
+        let live = deployment("same", Some("RollingUpdate"));
+        let desired = deployment("same", Some("Recreate"));
+        assert!(must_switch_to_recreate(&live, &desired));
+        assert!(!must_recreate(&live, &desired));
     }
 
     #[test]
-    fn unchanged_recreate_does_not_need_recreate() {
-        assert!(!must_recreate(
-            &deployment("same", Some("Recreate")),
-            &deployment("same", Some("Recreate"))
-        ));
+    fn unchanged_recreate_does_not_switch() {
+        let same = deployment("same", Some("Recreate"));
+        assert!(!must_switch_to_recreate(&same, &same));
+        assert!(!must_recreate(&same, &same));
     }
 
     #[test]

@@ -85,15 +85,25 @@ fn from_secret(name: &str, secret_name: &str, key: &str) -> EnvVar {
 }
 
 fn set_data_dir(env: &mut Vec<EnvVar>, app: &ServarrApp, persistence: &PersistenceSpec) {
-    let config_vol = persistence.volumes.iter().find(|v| v.name == "config");
-    if config_vol.is_none() && !persistence.volumes.is_empty() {
+    let at_config = |path: &&str| super::config_mount::is_config_path(path);
+    let config_path = persistence
+        .volumes
+        .iter()
+        .find(|v| v.name == "config")
+        .map(|v| v.mount_path.as_str())
+        .or_else(|| {
+            let volumes = persistence.volumes.iter().map(|v| v.mount_path.as_str());
+            let nfs = persistence.nfs_mounts.iter().map(|m| m.mount_path.as_str());
+            volumes.chain(nfs).find(at_config)
+        });
+    if config_path.is_none() && !persistence.volumes.is_empty() {
         tracing::warn!(
             app = %app.spec.app,
             "no persistence volume named 'config' found; \
              defaulting DATA_DIR=/opt/data — set DATA_DIR via spec.env to override"
         );
     }
-    let data_dir = config_vol.map_or("/opt/data", |v| v.mount_path.as_str());
+    let data_dir = config_path.unwrap_or("/opt/data");
     env.retain(|e| e.name != "DATA_DIR");
     env.push(literal("DATA_DIR", data_dir));
 }

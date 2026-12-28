@@ -1,5 +1,7 @@
+mod config_mount;
 mod env;
 mod pod;
+mod tautulli;
 use env::build_env_vars;
 
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
@@ -133,8 +135,8 @@ pub fn build(
 
     let container_ports = build_container_ports(svc_spec, app);
     let has_host_port = container_ports.iter().any(|p| p.host_port.is_some());
-    let volume_mounts = build_volume_mounts(&persistence, app);
-    let volumes = build_volumes(app, &persistence);
+    let mut volume_mounts = build_volume_mounts(&persistence, app);
+    let mut volumes = build_volumes(app, &persistence);
     let env_vars = build_env_vars(app, &defaults, uid, gid, &persistence);
     let (container_security, pod_security) =
         build_security_contexts(security, app, &defaults, uid, gid);
@@ -151,6 +153,8 @@ pub fn build(
     if matches!(app.spec.app, AppType::SshBastion) {
         build_ssh_bastion_init_containers(&mut init_containers, app, &image, &container_security);
     }
+
+    config_mount::follow(&mut init_containers, &mut volume_mounts, &mut volumes);
 
     // SshBastion: override the image CMD to tell sshd which port to listen on.
     // panubo/sshd defaults to port 22 but operators configure port 2222 via
@@ -207,11 +211,17 @@ pub fn build(
 
     pod_spec.node_selector = pod::node_selector(app);
 
-    // A config volume has one writer. Two pods that share it can corrupt the app's
-    // config, and the old daemon can save stale settings over the new pod's file.
-    // A host port has the same single-writer rule.
-    let has_config_pvc = persistence.volumes.iter().any(|v| v.name == "config");
-    let strategy = if has_host_port || has_config_pvc {
+    // A config volume has one writer. Two pods that share it can corrupt the config or the
+    // database of the app (#1167). A host port has the same single-writer rule.
+    let has_config = persistence
+        .volumes
+        .iter()
+        .any(|v| v.name == "config" || config_mount::is_config_path(&v.mount_path))
+        || persistence
+            .nfs_mounts
+            .iter()
+            .any(|m| config_mount::is_config_path(&m.mount_path));
+    let strategy = if has_host_port || has_config {
         Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             ..Default::default()
@@ -513,14 +523,19 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
         });
     }
 
+    if matches!(app.spec.app, AppType::Tautulli) && app.spec.admin_credentials.is_some() {
+        volumes.push(Volume {
+            name: "tautulli-scripts".into(),
+            config_map: Some(ConfigMapVolumeSource {
+                name: common::child_name(app, "tautulli-config"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+
     // SABnzbd ConfigMap for host_whitelist
-    if matches!(app.spec.app, AppType::Sabnzbd)
-        && app
-            .spec
-            .app_config
-            .as_ref()
-            .is_some_and(|c| matches!(c, AppConfig::Sabnzbd(sc) if !sc.host_whitelist.is_empty()))
-    {
+    if matches!(app.spec.app, AppType::Sabnzbd) {
         volumes.push(Volume {
             name: "sabnzbd-scripts".into(),
             config_map: Some(ConfigMapVolumeSource {
@@ -666,18 +681,26 @@ fn build_init_containers(
             name: "bazarr-init".into(),
             image: Some(image.to_string()),
             command: Some(vec!["/bin/sh".into(), "/scripts/bazarr-init.sh".into()]),
-            env: Some(vec![EnvVar {
-                name: "BAZARR_API_KEY".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: common::child_name(app, "api-key"),
-                        key: "api-key".into(),
-                        optional: Some(false),
+            env: Some(vec![
+                EnvVar {
+                    name: "BAZARR_API_KEY".into(),
+                    value_from: Some(EnvVarSource {
+                        secret_key_ref: Some(SecretKeySelector {
+                            name: common::child_name(app, "api-key"),
+                            key: "api-key".into(),
+                            optional: Some(false),
+                        }),
+                        ..Default::default()
                     }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }]),
+                },
+                // The script names this Secret in its error message.
+                EnvVar {
+                    name: "BAZARR_API_KEY_SECRET".into(),
+                    value: Some(common::child_name(app, "api-key")),
+                    ..Default::default()
+                },
+            ]),
             security_context: Some(init_sec),
             volume_mounts: Some(bazarr_init_mounts),
             ..Default::default()
@@ -795,11 +818,23 @@ fn build_init_containers(
         });
     }
 
-    // SABnzbd host_whitelist init container
-    if let Some(AppConfig::Sabnzbd(ref sc)) = app.spec.app_config
-        && !sc.host_whitelist.is_empty()
+    if matches!(app.spec.app, AppType::Tautulli)
+        && let Some(ref account) = app.spec.admin_credentials
     {
-        let whitelist_csv = sc.host_whitelist.join(", ");
+        init.push(tautulli::credentials_init(
+            image,
+            &account.secret_name,
+            SecurityContext {
+                run_as_user: Some(uid),
+                run_as_group: Some(gid),
+                ..security_context.clone()
+            },
+        ));
+    }
+
+    // SABnzbd host_whitelist init container
+    if matches!(app.spec.app, AppType::Sabnzbd) {
+        let whitelist_csv = crate::configmap::sabnzbd_host_names(app).join(", ");
         init.push(Container {
             name: "apply-whitelist".into(),
             image: Some(image.to_string()),
@@ -808,7 +843,12 @@ fn build_init_containers(
                 "/sabnzbd-scripts/apply-whitelist.sh".into(),
                 whitelist_csv,
             ]),
-            security_context: Some(security_context.clone()),
+            // Root has no right to bypass the file mode, and /config belongs to the app user.
+            security_context: Some(SecurityContext {
+                run_as_user: Some(uid),
+                run_as_group: Some(gid),
+                ..security_context.clone()
+            }),
             volume_mounts: Some(vec![
                 VolumeMount {
                     name: "config".into(),

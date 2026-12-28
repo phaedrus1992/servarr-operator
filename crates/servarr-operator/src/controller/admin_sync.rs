@@ -253,6 +253,13 @@ enum Failure {
     Silent,
 }
 
+fn jellyfin_refusal(retry_at: &str) -> Failure {
+    Failure::Sync(format!(
+        "Jellyfin refuses the user name and the password of the admin Secret. Set the same \
+         account in Jellyfin, and do not rename the user. The next attempt is at {retry_at}"
+    ))
+}
+
 fn sync_failed(e: servarr_api::ApiError) -> Failure {
     Failure::Sync(e.log_summary())
 }
@@ -331,20 +338,99 @@ impl Account<'_> {
             .map_err(sync_failed)
     }
 
+    /// The login check of this account on this app.
+    fn check_key(&self) -> String {
+        login_checks::key(self.app, &self.base_url, &self.username, &self.password)
+    }
+
     async fn jellyfin(&self) -> Result<(), Failure> {
-        let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
-        client
-            .configure_admin(&self.username, &self.password)
+        let key = self.check_key();
+        login_checks::forget_other_accounts(&key);
+        let refused = login_checks::REFUSED.held(&key);
+        if refused.is_some() || login_checks::PASSED.held(&key).is_some() {
+            // A new config volume opens the setup wizard again. This request needs no login.
+            let wizard_is_open = servarr_api::JellyfinClient::new(&self.base_url)
+                .map_err(sync_failed)?
+                .startup_pending()
+                .await
+                .map_err(sync_failed)?;
+            if !wizard_is_open {
+                return refused.map_or(Ok(()), |hold| Err(jellyfin_refusal(&hold.retry_at)));
+            }
+        }
+        self.set_jellyfin_account(&key).await?;
+        applied_admin::remember_password(self.client, self.app, self.ns, &self.password)
             .await
-            .map_err(sync_failed)
+            .map_err(|e| {
+                warn!(app = %self.app.name_any(), error = %e,
+                    "admin-credentials: cannot keep the applied password");
+                Failure::Sync(format!(
+                    "Jellyfin has the account, but the operator cannot keep it: {}",
+                    e.public_summary()
+                ))
+            })?;
+        login_checks::wait(&login_checks::PASSED, &key);
+        Ok(())
+    }
+
+    async fn set_jellyfin_account(&self, key: &str) -> Result<(), Failure> {
+        // Jellyfin needs the old password to set a new one. A Secret that cannot be read stops
+        // the pass before a login, so no failed login counts against the account.
+        let previous = self.applied_password().await?;
+        let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
+        let mut result = client.configure_admin(&self.username, &self.password).await;
+        if let Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) = result
+            && let Some(old) = previous.filter(|old| *old != self.password)
+        {
+            result = client
+                .change_password(&self.username, &old, &self.password)
+                .await;
+        }
+        result.map_err(|e| match e {
+            servarr_api::ApiError::ApiResponse { status: 401, .. } => {
+                jellyfin_refusal(&login_checks::wait(&login_checks::REFUSED, key))
+            }
+            other => sync_failed(other),
+        })
+    }
+
+    async fn applied_password(&self) -> Result<Option<String>, Failure> {
+        applied_admin::applied_password(self.client, self.app, self.ns)
+            .await
+            .map_err(|e| {
+                warn!(app = %self.app.name_any(), error = %e,
+                    "admin-credentials: cannot read the applied password");
+                let message = format!(
+                    "Cannot read the Secret {}-applied-admin, which holds the last applied \
+                     password: {}",
+                    self.app.name_any(),
+                    e.public_summary()
+                );
+                Failure::Report(Box::new(unknown("SecretReadError", message, self.now)))
+            })
     }
 
     async fn tautulli(&self) -> Result<(), Failure> {
+        let key = self.check_key();
+        login_checks::forget_other_accounts(&key);
+        if login_checks::PASSED.held(&key).is_some() {
+            return Ok(());
+        }
         let client = servarr_api::TautulliClient::new(&self.base_url).map_err(sync_failed)?;
+        // The init container writes the login. This call checks that Tautulli takes it.
         client
-            .set_credentials(&self.username, &self.password)
+            .login(&self.username, &self.password)
             .await
-            .map_err(sync_failed)
+            .map_err(|e| match e {
+                servarr_api::ApiError::ApiResponse { status: 401, .. } => Failure::Sync(
+                    "Tautulli refuses the login of the admin Secret. The pod writes it at \
+                     start, so read the tautulli-credentials lines of the pod log"
+                        .into(),
+                ),
+                other => sync_failed(other),
+            })?;
+        login_checks::wait(&login_checks::PASSED, &key);
+        Ok(())
     }
 
     async fn seerr(&self) -> Result<(), Failure> {
@@ -377,7 +463,8 @@ impl Account<'_> {
                     (
                         "ApiKeyRejected",
                         "The app refuses the key in apiKeySecret. Set api-key to the key of \
-                         the app",
+                         the app, with no line break at its end. The app keeps a line \
+                         break as part of the key",
                     )
                 };
                 warn!(app = %self.app.name_any(), reason,
@@ -395,17 +482,14 @@ impl Account<'_> {
 
     /// Bazarr takes the operator-managed API key.
     async fn bazarr(&self) -> Result<(), Failure> {
-        // Bazarr reads these form values as a boolean or as no value, and then no login
-        // opens the account (#1159).
-        let unusable = |value: &str| matches!(value, "true" | "false" | "None" | "null");
-        if unusable(&self.username) || unusable(&self.password) {
+        if bazarr_account::bazarr_changes(&self.username, &self.password) {
+            warn!(app = %self.app.name_any(), "admin-credentials: Bazarr cannot store the admin account, not set");
             return Err(Failure::Report(Box::new(Condition::fail(
                 condition_types::ADMIN_CREDENTIALS_CONFIGURED,
                 "UnusableCredentials",
                 TenantSafeMessage::new(
-                    "Bazarr cannot use true, false, None or null as a user name or a password. \
-                     Change the value in the admin Secret"
-                        .to_string(),
+                    "The login was not set. Bazarr changes true, false, None, null and undefined, \
+                     and a user name such as 007 or 1_000. Change the value in the admin Secret",
                 ),
                 self.now,
             ))));
@@ -414,6 +498,8 @@ impl Account<'_> {
         let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
             .await
             .map_err(|e| {
+                warn!(app = %self.app.name_any(), error = %e.public_summary(),
+                    "admin-credentials: cannot read the Bazarr API key");
                 let condition = unknown("ApiKeyReadError", e.public_summary(), self.now);
                 Failure::Report(Box::new(condition))
             })?;
@@ -422,7 +508,22 @@ impl Account<'_> {
         client
             .set_credentials(&self.username, &self.password)
             .await
-            .map_err(sync_failed)
+            .map_err(sync_failed)?;
+        // Bazarr answers a write with 204 even when the account that it stored differs (#1162).
+        client
+            .login(&self.username, &self.password)
+            .await
+            .map_err(|e| match e {
+                servarr_api::ApiError::ApiResponse { status: 403, .. } => Failure::Sync(
+                    "Bazarr saved the account and then refused its login. Change the user \
+                         name or the password in the admin Secret"
+                        .into(),
+                ),
+                other => Failure::Sync(format!(
+                    "Bazarr saved the account, but the login check failed: {}",
+                    other.log_summary()
+                )),
+            })
     }
 }
 
@@ -522,12 +623,13 @@ mod tests {
 
     #[tokio::test]
     async fn each_failed_step_names_its_reason() {
+        // Jellyfin reads the applied password before it logs in.
         for (app_type, account, expected) in [
             ("Jellyfin", false, ("Unknown", "SecretReadError")),
             ("Sabnzbd", true, ("False", "NoApiKey")),
             ("Seerr", true, ("False", "NoApiKey")),
             ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
-            ("Jellyfin", true, ("False", "SyncFailed")),
+            ("Jellyfin", true, ("Unknown", "SecretReadError")),
             ("Tautulli", true, ("False", "SyncFailed")),
             ("Sonarr", true, ("False", "SyncFailed")),
             ("Transmission", true, ("False", "SyncFailed")),
@@ -625,5 +727,171 @@ mod tests {
     #[tokio::test]
     async fn an_app_without_an_admin_api_gets_no_condition() {
         assert!(sync("Plex", true, 500).await.is_none());
+    }
+
+    fn status(code: u16) -> ResponseTemplate {
+        ResponseTemplate::new(code).set_body_json(serde_json::json!({
+            "apiVersion": "v1", "kind": "Status", "code": code, "status": "Failure",
+            "reason": if code == 404 { "NotFound" } else { "Forbidden" }
+        }))
+    }
+
+    /// A Jellyfin that is past its setup wizard, with the applied-password Secret.
+    async fn jellyfin(login_status: u16, applied: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/app-applied-admin")))
+            .respond_with(applied)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("{SECRETS}/app-applied-admin")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(Secret::default()))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/Users/AuthenticateByName"))
+            .respond_with(
+                ResponseTemplate::new(login_status).set_body_json(serde_json::json!({
+                    "AccessToken": "token", "User": { "Id": "user" }
+                })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The admin Secret holds `password` for the next read.
+    async fn password_for_one_pass(server: &MockServer, password: &str) {
+        let secret = Secret {
+            data: Some(
+                [("username", "u"), ("password", password)]
+                    .map(|(k, v)| (k.to_string(), ByteString(v.as_bytes().to_vec())))
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("{SECRETS}/admin")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(secret))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    /// One reconcile. The holds are global and a mock server can get the address of an earlier
+    /// one, so each test has its own `uid`.
+    async fn jellyfin_pass(server: &MockServer, uid: &str) -> Option<Condition> {
+        let app: ServarrApp = serde_json::from_value(serde_json::json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": { "name": "app", "namespace": "test", "uid": uid },
+            "spec": { "app": "Jellyfin", "adminCredentials": { "secretName": "admin" } }
+        }))
+        .expect("app");
+        let config = kube::Config::new(server.uri().parse().expect("mock server URI"));
+        let client = Client::try_from(config).expect("client");
+        sync_admin_credentials(&client, &app, Some(&server.uri()), None, None).await
+    }
+
+    async fn requests_to(server: &MockServer, wanted: &str) -> usize {
+        let requests = server.received_requests().await.expect("requests");
+        requests.iter().filter(|r| r.url.path() == wanted).count()
+    }
+
+    async fn wizard_writes(server: &MockServer) -> usize {
+        let requests = server.received_requests().await.expect("requests");
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/Startup/Configuration")
+            .count()
+    }
+
+    async fn open_the_wizard(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/Startup/Configuration"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_password_that_returns_to_an_earlier_one_is_checked_again() {
+        let server = jellyfin(200, status(404)).await;
+        for password in ["first", "second", "first", "first"] {
+            password_for_one_pass(&server, password).await;
+            let condition = jellyfin_pass(
+                &server,
+                "a_password_that_returns_to_an_earlier_one_is_checked_again",
+            )
+            .await;
+            assert_eq!(reason(condition).0, "True", "{password}");
+        }
+        // The last pass is inside the hour of the same password.
+        assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 3);
+    }
+
+    #[tokio::test]
+    async fn an_open_setup_wizard_ends_each_hold() {
+        for (login_status, first_pass) in [(200, "True"), (401, "False")] {
+            let server = jellyfin(login_status, status(404)).await;
+            password_for_one_pass(&server, "first").await;
+            assert_eq!(
+                reason(
+                    jellyfin_pass(
+                        &server,
+                        &format!("an_open_setup_wizard_ends_each_hold-{login_status}")
+                    )
+                    .await
+                )
+                .0,
+                first_pass
+            );
+            assert_eq!(wizard_writes(&server).await, 0);
+
+            open_the_wizard(&server).await;
+            password_for_one_pass(&server, "first").await;
+            jellyfin_pass(
+                &server,
+                &format!("an_open_setup_wizard_ends_each_hold-{login_status}"),
+            )
+            .await;
+            assert_eq!(wizard_writes(&server).await, 1, "{login_status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_is_held_for_the_same_account() {
+        let server = jellyfin(401, status(404)).await;
+        for _ in 0..2 {
+            password_for_one_pass(&server, "first").await;
+            assert_eq!(
+                reason(
+                    jellyfin_pass(&server, "a_refused_login_is_held_for_the_same_account").await
+                )
+                .1,
+                "SyncFailed"
+            );
+        }
+        assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_applied_password_that_cannot_be_read_sends_no_login() {
+        let server = jellyfin(401, status(403)).await;
+        for _ in 0..2 {
+            password_for_one_pass(&server, "first").await;
+            assert_eq!(
+                reason(
+                    jellyfin_pass(
+                        &server,
+                        "an_applied_password_that_cannot_be_read_sends_no_login"
+                    )
+                    .await
+                )
+                .1,
+                "SecretReadError"
+            );
+        }
+        assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 0);
     }
 }
