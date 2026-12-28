@@ -169,6 +169,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_login_page_that_cannot_be_read_is_an_error() {
+        for (response, expected) in [
+            (ResponseTemplate::new(503), "HTTP API error (status: 503)"),
+            (
+                ResponseTemplate::new(200).set_body_string("<html></html>"),
+                "the Tautulli login page holds no CSRF token",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/auth/login"))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+            let error = login(&server).await.expect_err("no token");
+            assert_eq!(error.log_summary(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn a_transport_error_does_not_show_the_password() {
         // Port 1 never listens, so the send fails before a response.
         let client = TautulliClient::new("http://127.0.0.1:1").expect("client");
