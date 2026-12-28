@@ -3106,6 +3106,7 @@ dependencies = [
  "servarr-crds",
  "sha2",
  "tempfile",
+ "toml",
  "tracing",
 ]
 

@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Replace the pod on update when the app has a config volume. Two pods no longer write one database at the same time, which crashed a new Sonarr pod. An update now has a short break (#1167).
 - Say in the `ApiKeyRejected` message that a line break at the end of `api-key` causes it (#1175).
+- Escape the API keys and URLs that Unpackerr gets, so that a quote or a backslash no longer makes `unpackerr.conf` invalid. A file that is already there stays as it is. Delete `/config/unpackerr.conf` to have a broken one written again (#1165).
 - Add the Service names of SABnzbd to `host_whitelist`, so that SABnzbd accepts the calls of the operator. It answered 403 to each call. Names that you added stay, and a password with `&` or `#` now arrives whole (#1172).
 - Set up the Jellyfin admin account without an error on each later pass. A login that works is not changed. A new password is set with the old one, which the operator keeps in a `<app>-applied-admin` Secret (#1174).
 - Set the Tautulli admin login. The operator called a command that Tautulli does not have, and got 401. An init container now writes the login into `config.ini`, and the operator checks it. An app with nothing mounted at `/config` gets an empty volume there, so that the login or the API key still reaches it (#1173).
