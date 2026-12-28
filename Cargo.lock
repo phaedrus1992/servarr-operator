@@ -3101,6 +3101,7 @@ dependencies = [
  "kube",
  "proptest",
  "serde_json",
+ "serde_yaml",
  "servarr-crds",
  "sha2",
  "tempfile",

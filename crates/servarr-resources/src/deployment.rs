@@ -837,18 +837,26 @@ fn build_init_containers(
             name: "bazarr-init".into(),
             image: Some(image.to_string()),
             command: Some(vec!["/bin/sh".into(), "/scripts/bazarr-init.sh".into()]),
-            env: Some(vec![EnvVar {
-                name: "BAZARR_API_KEY".into(),
-                value_from: Some(EnvVarSource {
-                    secret_key_ref: Some(SecretKeySelector {
-                        name: common::child_name(app, "api-key"),
-                        key: "api-key".into(),
-                        optional: Some(false),
+            env: Some(vec![
+                EnvVar {
+                    name: "BAZARR_API_KEY".into(),
+                    value_from: Some(EnvVarSource {
+                        secret_key_ref: Some(SecretKeySelector {
+                            name: common::child_name(app, "api-key"),
+                            key: "api-key".into(),
+                            optional: Some(false),
+                        }),
+                        ..Default::default()
                     }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }]),
+                },
+                // The script names this Secret in its error message.
+                EnvVar {
+                    name: "BAZARR_API_KEY_SECRET".into(),
+                    value: Some(common::child_name(app, "api-key")),
+                    ..Default::default()
+                },
+            ]),
             security_context: Some(init_sec),
             volume_mounts: Some(bazarr_init_mounts),
             ..Default::default()
