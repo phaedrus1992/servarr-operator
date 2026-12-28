@@ -3986,6 +3986,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_admin_credentials_bazarr_sends_the_plain_password() {
+        use servarr_crds::AdminCredentialsSpec;
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let mut app = make_test_app("my-bazarr", "test", AppType::Bazarr);
+        app.spec.admin_credentials = Some(AdminCredentialsSpec {
+            secret_name: "admin-creds".to_string(),
+        });
+
+        // "admin" is YWRtaW4=, "hunter2" is aHVudGVyMg==, "key" is a2V5.
+        for (secret, data) in [
+            (
+                "admin-creds",
+                json!({ "username": "YWRtaW4=", "password": "aHVudGVyMg==" }),
+            ),
+            ("my-bazarr-api-key", json!({ "api-key": "a2V5" })),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{secret}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": { "name": secret, "namespace": "test" },
+                    "data": data
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+
+        Mock::given(method("POST"))
+            .and(path("/api/system/settings"))
+            .and(body_string_contains("settings-auth-password=hunter2"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let mock_uri = mock_server.uri();
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
+
+        let cond = result.expect("should return a condition");
+        assert_eq!(cond.status, "True", "{}", cond.message);
+    }
+
+    #[tokio::test]
+    async fn sync_admin_credentials_bazarr_refuses_a_value_that_bazarr_converts() {
+        use servarr_crds::AdminCredentialsSpec;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // "admin" is YWRtaW4=, "true" is dHJ1ZQ==, "null" is bnVsbA==.
+        for data in [
+            json!({ "username": "YWRtaW4=", "password": "dHJ1ZQ==" }),
+            json!({ "username": "bnVsbA==", "password": "YWRtaW4=" }),
+        ] {
+            let mock_server = MockServer::start().await;
+            let client = build_mock_client(&mock_server.uri()).await;
+            let mut app = make_test_app("my-bazarr", "test", AppType::Bazarr);
+            app.spec.admin_credentials = Some(AdminCredentialsSpec {
+                secret_name: "admin-creds".to_string(),
+            });
+            Mock::given(method("GET"))
+                .and(path("/api/v1/namespaces/test/secrets/admin-creds"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": { "name": "admin-creds", "namespace": "test" },
+                    "data": data
+                })))
+                .mount(&mock_server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(0)
+                .mount(&mock_server)
+                .await;
+
+            let mock_uri = mock_server.uri();
+            let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
+
+            let cond = result.expect("should return a condition");
+            assert_eq!(cond.status, "False", "{}", cond.message);
+            assert_eq!(cond.reason, "UnusableCredentials");
+        }
+    }
+
+    #[tokio::test]
     async fn check_api_health_sonarr_unhealthy_empty_version() {
         use servarr_crds::ApiHealthCheckSpec;
         use wiremock::matchers::{method, path};
