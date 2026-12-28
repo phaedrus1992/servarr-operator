@@ -98,3 +98,20 @@ fn an_empty_key_fails_the_start() {
         .expect("run the script");
     assert!(!status.success());
 }
+
+#[test]
+fn a_key_that_would_change_the_yaml_fails_the_start() {
+    let script = include_str!("../src/configmap/bazarr-init.sh");
+    for key in ["a: b", "a #b", "[a]", "a\nb"] {
+        let output = Command::new("sh")
+            .args(["-c", script])
+            .env("BAZARR_API_KEY", key)
+            .output()
+            .expect("run the script");
+        assert!(!output.status.success(), "{key:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("BAZARR_API_KEY may hold only"),
+            "{key:?}"
+        );
+    }
+}

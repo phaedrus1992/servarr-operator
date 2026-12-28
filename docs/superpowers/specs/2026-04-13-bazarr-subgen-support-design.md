@@ -44,9 +44,9 @@ The operator uses an **init-container bootstrap** (identical pattern to Transmis
    general:
      apikey: <api-key-from-secret>
    auth:
-     type: form
-     username: <username>
-     password:                   # empty at first start. The operator sets it through the API
+     type: noauth                # the operator sets the account through the API
+     username:
+     password:
    ```
 3. The main Bazarr container starts, reads the pre-written config, and uses the operator-provisioned key.
 4. `bazarr_sync` and `sync_admin_credentials` read the key from the managed Secret for all subsequent API calls.
@@ -58,7 +58,7 @@ Admin credential management (username/password) is handled via `sync_admin_crede
 - Auth header: `X-API-KEY: <key>`
 - Returns `204 No Content` on success
 
-This is gated on `adminCredentials` being set; if not set, the operator skips credential management (and omits the auth block from the init-container config write).
+This is gated on `adminCredentials` being set; if not set, the operator skips credential management.
 
 ### Config written by init container
 
@@ -77,8 +77,8 @@ cat > "$CONFIG" << EOF
 general:
   apikey: ${BAZARR_API_KEY}
 auth:
-  type: ${BAZARR_AUTH_TYPE:-noauth}
-  username: ${BAZARR_USERNAME:-}
+  type: noauth
+  username:
   password:
 EOF
 ```

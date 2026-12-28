@@ -395,6 +395,21 @@ impl Account<'_> {
 
     /// Bazarr takes the operator-managed API key.
     async fn bazarr(&self) -> Result<(), Failure> {
+        // Bazarr reads these form values as a boolean or as no value, and then no login
+        // opens the account (#1159).
+        let unusable = |value: &str| matches!(value, "true" | "false" | "None" | "null");
+        if unusable(&self.username) || unusable(&self.password) {
+            return Err(Failure::Report(Box::new(Condition::fail(
+                condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+                "UnusableCredentials",
+                TenantSafeMessage::new(
+                    "Bazarr cannot use true, false, None or null as a user name or a password. \
+                     Change the value in the admin Secret"
+                        .to_string(),
+                ),
+                self.now,
+            ))));
+        }
         let secret = servarr_resources::common::child_name(self.app, "api-key");
         let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
             .await

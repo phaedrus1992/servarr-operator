@@ -178,8 +178,8 @@ pub fn build_bazarr_init(app: &ServarrApp) -> Option<ConfigMap> {
     let ns = common::app_namespace(app);
 
     // BAZARR_API_KEY is injected from the operator-managed Secret via secretKeyRef.
-    // Auth is configured post-boot via sync_admin_credentials; the auth fields default
-    // to noauth so Bazarr starts accessible until credentials are applied.
+    // A new config starts with noauth, and sync_admin_credentials sets the account
+    // after the start.
     let script = include_str!("configmap/bazarr-init.sh");
 
     Some(ConfigMap {

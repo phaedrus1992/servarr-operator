@@ -2,10 +2,18 @@
 # Bazarr reads its API key from auth.apikey, and makes a random one when it is absent (#1152).
 set -eu
 CONFIG=/config/config/config.yaml
-# The file holds the API key and the password hash.
+# The file holds the API key and the password hash of Bazarr.
 umask 077
 
 : "${BAZARR_API_KEY:?bazarr-init: BAZARR_API_KEY is empty. Check the api-key Secret of the app}"
+
+# The key goes into YAML as plain text, so another character can change the file.
+case "$BAZARR_API_KEY" in
+  *[!A-Za-z0-9_-]*)
+    echo "bazarr-init: BAZARR_API_KEY may hold only letters, digits, - and _" >&2
+    exit 1
+    ;;
+esac
 
 mkdir -p "$(dirname "$CONFIG")"
 TMP=$(mktemp "$CONFIG.XXXXXX")
