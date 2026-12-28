@@ -24,7 +24,7 @@ multi-arch image + Helm charts to GHCR and creates the GitHub Release.
   ```bash
   git checkout release/2.x && git pull
   git switch -c chore/release-prep
-  cargo release <patch|minor|major>
+  cargo release <patch|minor|major> --allow-branch chore/release-prep
   ```
 
   Add `--execute` to actually apply (cargo-release defaults to a dry run).
