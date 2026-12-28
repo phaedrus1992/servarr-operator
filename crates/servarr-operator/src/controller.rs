@@ -59,7 +59,10 @@ mod discovery;
 use discovery::{
     DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps, with_skipped_suffix,
 };
+mod applied_admin;
+mod bazarr_account;
 mod bazarr_sync;
+mod login_checks;
 use bazarr_sync::sync_bazarr_apps;
 mod maintainerr_sync;
 use maintainerr_sync::sync_maintainerr_servers;
@@ -169,9 +172,14 @@ pub enum Error {
     /// The Secret name is a fixed operator name that tenant content must not take over.
     #[error(
         "Secret {0} exists and this ServarrApp does not own it: rename or delete it so the \
-         operator can write its derived rpc-password Secret"
+         operator can write its derived Secret"
     )]
     SecretNotOwned(String),
+    #[error(
+        "Secret {0} holds no readable password: set the admin Secret to the password that the \
+         app has now, then delete this Secret"
+    )]
+    SecretUnreadable(String),
 }
 
 impl Error {
@@ -4026,12 +4034,77 @@ mod tests {
             .expect(1)
             .mount(&mock_server)
             .await;
+        Mock::given(method("POST"))
+            .and(path("/api/system/account"))
+            .and(body_string_contains("action=login"))
+            .and(body_string_contains("password=hunter2"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
 
         let mock_uri = mock_server.uri();
         let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
 
         let cond = result.expect("should return a condition");
         assert_eq!(cond.status, "True", "{}", cond.message);
+    }
+
+    #[tokio::test]
+    async fn sync_admin_credentials_bazarr_reports_a_refused_login() {
+        use servarr_crds::AdminCredentialsSpec;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut app = make_test_app("my-bazarr", "test", AppType::Bazarr);
+        app.spec.admin_credentials = Some(AdminCredentialsSpec {
+            secret_name: "admin-creds".to_string(),
+        });
+        // "admin" is YWRtaW4=, "hunter2" is aHVudGVyMg==, "key" and a line feed is a2V5Cg==.
+        for (secret, data) in [
+            (
+                "admin-creds",
+                json!({ "username": "YWRtaW4=", "password": "aHVudGVyMg==" }),
+            ),
+            ("my-bazarr-api-key", json!({ "api-key": "a2V5Cg==" })),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{secret}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": { "name": secret, "namespace": "test" },
+                    "data": data
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/system/settings"))
+            .and(header("X-API-KEY", "key"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/system/account"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let mock_uri = mock_server.uri();
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
+
+        let cond = result.expect("should return a condition");
+        assert_eq!(cond.status, "False", "{}", cond.message);
+        assert!(
+            cond.message.contains("refused its login"),
+            "{}",
+            cond.message
+        );
     }
 
     #[tokio::test]
@@ -7763,8 +7836,18 @@ mod tests {
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/api/v2"))
-            .respond_with(ResponseTemplate::new(200))
+            .and(path("/auth/login"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"<meta name="csrf-token" content="tok">"#),
+            )
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/auth/signin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "success" })))
+            .expect(1)
             .mount(&mock_server)
             .await;
 

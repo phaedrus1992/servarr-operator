@@ -91,13 +91,16 @@ pub fn operator_reserved_volume_names(spec: &ServarrAppSpec) -> Vec<&'static str
     if matches!(spec.app, AppType::Unpackerr) {
         reserved.push("unpackerr-init-scripts");
     }
-    if let Some(AppConfig::Sabnzbd(sc)) = &spec.app_config {
-        if sc.tar_unpack {
-            reserved.push("tar-unpack-scripts");
-        }
-        if !sc.host_whitelist.is_empty() {
-            reserved.push("sabnzbd-scripts");
-        }
+    if let Some(AppConfig::Sabnzbd(sc)) = &spec.app_config
+        && sc.tar_unpack
+    {
+        reserved.push("tar-unpack-scripts");
+    }
+    if matches!(spec.app, AppType::Sabnzbd) {
+        reserved.push("sabnzbd-scripts");
+    }
+    if matches!(spec.app, AppType::Tautulli) && spec.admin_credentials.is_some() {
+        reserved.push("tautulli-scripts");
     }
     reserved
 }

@@ -13,19 +13,19 @@ pub struct JellyfinClient {
     http: HttpClient,
 }
 
-/// Jellyfin user record (minimal fields needed for credential management).
+/// The user in an auth answer.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct JellyfinUser {
     pub(crate) id: String,
-    pub(crate) name: String,
 }
 
 /// Jellyfin auth response.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct AuthResponse {
+pub(crate) struct AuthResponse {
     access_token: String,
+    user: JellyfinUser,
 }
 
 /// Jellyfin set-password request body.
@@ -117,7 +117,7 @@ impl JellyfinClient {
     /// Return `true` if the startup wizard has not been completed yet.
     ///
     /// Calls `GET /Startup/Configuration`; a 200 response means the wizard is pending.
-    pub(crate) async fn startup_pending(&self) -> Result<bool, ApiError> {
+    pub async fn startup_pending(&self) -> Result<bool, ApiError> {
         let url = self.http.base_url().join("/Startup/Configuration")?;
         let resp = self
             .http
@@ -127,7 +127,15 @@ impl JellyfinClient {
             .send()
             .await
             .map_err(ApiError::from)?;
-        Ok(resp.status().as_u16() == 200)
+        let status = resp.status();
+        // A server that starts answers 503, which says nothing about the wizard.
+        if status.is_server_error() {
+            return Err(ApiError::ApiResponse {
+                status: status.as_u16(),
+                body: String::new(),
+            });
+        }
+        Ok(status.as_u16() == 200)
     }
 
     /// Advance the startup wizard past step 1 (`POST /Startup/Configuration`).
@@ -267,7 +275,7 @@ impl JellyfinClient {
         &self,
         username: &str,
         password: &str,
-    ) -> Result<String, ApiError> {
+    ) -> Result<AuthResponse, ApiError> {
         let url = self.http.base_url().join("/Users/AuthenticateByName")?;
         let body = AuthenticateRequest {
             username,
@@ -283,31 +291,7 @@ impl JellyfinClient {
             .await
             .map_err(ApiError::from)?;
         if resp.status().is_success() {
-            let auth: AuthResponse = resp.bounded_json().await?;
-            Ok(auth.access_token)
-        } else {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_default();
-            Err(ApiError::ApiResponse { status, body })
-        }
-    }
-
-    /// List all users (requires an authenticated token).
-    pub(crate) async fn list_users(&self, token: &str) -> Result<Vec<JellyfinUser>, ApiError> {
-        let url = self.http.base_url().join("/Users")?;
-        let resp = self
-            .http
-            .inner()
-            .get(url)
-            .header(
-                "X-Emby-Authorization",
-                format!("{JELLYFIN_AUTH_HEADER}, Token=\"{token}\""),
-            )
-            .send()
-            .await
-            .map_err(ApiError::from)?;
-        if resp.status().is_success() {
-            resp.bounded_json::<Vec<JellyfinUser>>().await
+            resp.bounded_json::<AuthResponse>().await
         } else {
             let status = resp.status().as_u16();
             let body = resp.bounded_text().await.unwrap_or_default();
@@ -320,6 +304,7 @@ impl JellyfinClient {
         &self,
         token: &str,
         user_id: &str,
+        old_password: &str,
         new_password: &str,
     ) -> Result<(), ApiError> {
         let url = self
@@ -327,9 +312,9 @@ impl JellyfinClient {
             .base_url()
             .join(&format!("/Users/{user_id}/Password"))?;
         let body = SetPasswordRequest {
-            current_pw: "",
+            current_pw: old_password,
             new_pw: new_password,
-            reset_password: true,
+            reset_password: false,
         };
         let resp = self
             .http
@@ -352,13 +337,18 @@ impl JellyfinClient {
         }
     }
 
-    /// Configure the Jellyfin admin account.
+    /// Make `username` and `password` the admin login of Jellyfin.
     ///
-    /// If the startup wizard is pending, runs the full wizard sequence.
-    /// Otherwise, authenticates as the existing admin and changes the password.
+    /// A pending startup wizard creates the user. After that, a login that works needs no
+    /// change. [`Self::change_password`] sets a new password after the wizard.
     ///
     /// Each wizard step is wrapped with its name so failures are identifiable
     /// in operator logs (e.g. `startup_configure: API returned 500: …`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure or non-2xx response. A 401 means that Jellyfin
+    /// refuses the account.
     pub async fn configure_admin(&self, username: &str, password: &str) -> Result<(), ApiError> {
         if self.startup_pending().await? {
             // Step 1: set locale/language (required before user creation in ≥ 10.9).
@@ -385,17 +375,24 @@ impl JellyfinClient {
                 .map_err(|e| wrap_step_err("startup_complete", e));
         }
 
-        // Wizard complete: authenticate as the admin user and update the password.
-        let token = self.authenticate(username, password).await?;
-        let users = self.list_users(&token).await?;
-        let admin = users
-            .into_iter()
-            .find(|u| u.name.eq_ignore_ascii_case(username))
-            .ok_or_else(|| ApiError::ApiResponse {
-                status: 404,
-                body: format!("user '{username}' not found in Jellyfin"),
-            })?;
-        self.set_password(&token, &admin.id, password).await
+        self.authenticate(username, password).await.map(|_| ())
+    }
+
+    /// Set a new password for `username`, with the old one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure or non-2xx response. A 401 means that Jellyfin
+    /// refuses the old password.
+    pub async fn change_password(
+        &self,
+        username: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), ApiError> {
+        let session = self.authenticate(username, old).await?;
+        self.set_password(&session.access_token, &session.user.id, old, new)
+            .await
     }
 }
 
@@ -409,7 +406,7 @@ impl HealthCheck for JellyfinClient {
 
 #[cfg(test)]
 mod tests {
-    use wiremock::matchers::{header_exists, method, path};
+    use wiremock::matchers::{body_partial_json, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -455,6 +452,17 @@ mod tests {
             .mount(&server)
             .await;
         assert!(client(&server).startup_pending().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn startup_pending_is_an_error_while_the_server_starts() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/Startup/Configuration"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert!(client(&server).startup_pending().await.is_err());
     }
 
     #[tokio::test]
@@ -508,14 +516,13 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/Users/AuthenticateByName"))
             .and(header_exists("X-Emby-Authorization"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"AccessToken": "tok-abc123"})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"AccessToken": "tok-abc123", "User": {"Id": "u1"}}),
+            ))
             .mount(&server)
             .await;
         let token = client(&server).authenticate("admin", "pass").await.unwrap();
-        assert_eq!(token, "tok-abc123");
+        assert_eq!(token.access_token, "tok-abc123");
     }
 
     #[tokio::test]
@@ -537,24 +544,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_users_returns_user_list() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/Users"))
-            .and(header_exists("X-Emby-Authorization"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                {"Id": "user-1", "Name": "Admin"},
-                {"Id": "user-2", "Name": "Guest"},
-            ])))
-            .mount(&server)
-            .await;
-        let users = client(&server).list_users("my-token").await.unwrap();
-        assert_eq!(users.len(), 2);
-        assert_eq!(users[0].id, "user-1");
-        assert_eq!(users[0].name, "Admin");
-    }
-
-    #[tokio::test]
     async fn set_password_calls_correct_endpoint() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -565,7 +554,7 @@ mod tests {
             .mount(&server)
             .await;
         client(&server)
-            .set_password("tok", "user-1", "newpass")
+            .set_password("tok", "user-1", "oldpass", "newpass")
             .await
             .unwrap();
     }
@@ -620,77 +609,73 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn configure_admin_changes_password_when_wizard_complete() {
+    /// A server with a finished wizard, on which only `current` logs in.
+    async fn finished_wizard(current: &str) -> MockServer {
         let server = MockServer::start().await;
-        // startup_pending → 404 (wizard done)
         Mock::given(method("GET"))
             .and(path("/Startup/Configuration"))
-            .respond_with(ResponseTemplate::new(404))
+            .respond_with(ResponseTemplate::new(401))
             .mount(&server)
             .await;
-        // authenticate
         Mock::given(method("POST"))
             .and(path("/Users/AuthenticateByName"))
+            .and(body_partial_json(serde_json::json!({ "Pw": current })))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"AccessToken": "tok-xyz"})),
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"AccessToken": "tok", "User": {"Id": "user-1"}}),
+                ),
             )
             .mount(&server)
             .await;
-        // list_users
-        Mock::given(method("GET"))
-            .and(path("/Users"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!([{"Id": "u1", "Name": "admin"}])),
-            )
-            .mount(&server)
-            .await;
-        // set_password
         Mock::given(method("POST"))
-            .and(path("/Users/u1/Password"))
+            .and(path("/Users/AuthenticateByName"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_password_that_logs_in_is_not_changed() {
+        let server = finished_wizard("pass").await;
+        client(&server)
+            .configure_admin("admin", "pass")
+            .await
+            .expect("no change");
+        let posts = server.received_requests().await.expect("requests");
+        assert!(posts.iter().all(|r| !r.url.path().ends_with("/Password")));
+    }
+
+    #[tokio::test]
+    async fn a_new_password_is_set_with_the_old_one_and_no_reset() {
+        let server = finished_wizard("old").await;
+        Mock::given(method("POST"))
+            .and(path("/Users/user-1/Password"))
+            .and(body_partial_json(serde_json::json!({
+                "CurrentPw": "old", "NewPw": "new", "ResetPassword": false
+            })))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)
             .await;
         client(&server)
-            .configure_admin("admin", "newpass")
+            .change_password("admin", "old", "new")
             .await
-            .unwrap();
+            .expect("change the password");
     }
 
     #[tokio::test]
-    async fn configure_admin_returns_error_when_user_not_found() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/Startup/Configuration"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/Users/AuthenticateByName"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"AccessToken": "tok"})),
-            )
-            .mount(&server)
-            .await;
-        // list_users returns a different user
-        Mock::given(method("GET"))
-            .and(path("/Users"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!([{"Id": "u99", "Name": "someone_else"}])),
-            )
-            .mount(&server)
-            .await;
-        let err = client(&server)
-            .configure_admin("admin", "pass")
-            .await
-            .unwrap_err();
-        match err {
-            ApiError::ApiResponse { status: 404, .. } => {}
-            other => panic!("expected 404, got: {other}"),
+    async fn an_unknown_password_reports_401() {
+        let server = finished_wizard("set-by-hand").await;
+        let client = client(&server);
+        for result in [
+            client.configure_admin("admin", "new").await,
+            client.change_password("admin", "old", "new").await,
+        ] {
+            assert!(
+                matches!(result, Err(ApiError::ApiResponse { status: 401, .. })),
+                "{result:?}"
+            );
         }
     }
 }
