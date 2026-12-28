@@ -30,7 +30,7 @@ fn run(existing: Option<&str>, wanted: &str) -> String {
 
 #[test]
 fn a_new_file_holds_the_names() {
-    assert_eq!(run(None, "a, b.ns"), "[misc]\nhost_whitelist = a, b.ns,\n");
+    assert_eq!(run(None, "a, b.ns"), "[misc]\nhost_whitelist = a, b.ns, \n");
 }
 
 #[test]

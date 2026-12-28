@@ -7,7 +7,7 @@ WANTED=$1
 export WANTED
 
 if [ ! -f "$INI_FILE" ]; then
-  printf '[misc]\nhost_whitelist = %s,\n' "$WANTED" >"$INI_FILE"
+  printf '[misc]\nhost_whitelist = %s, \n' "$WANTED" >"$INI_FILE"
   echo "sabnzbd-whitelist: wrote $INI_FILE"
   exit 0
 fi

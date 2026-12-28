@@ -426,10 +426,10 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
     if matches!(spec.app, super::AppType::FileServer) {
         reserved.push("authorized-keys");
     }
-    if let Some(super::AppConfig::Sabnzbd(sc)) = &spec.app_config {
-        if sc.tar_unpack {
-            reserved.push("tar-unpack-scripts");
-        }
+    if let Some(super::AppConfig::Sabnzbd(sc)) = &spec.app_config
+        && sc.tar_unpack
+    {
+        reserved.push("tar-unpack-scripts");
     }
     if matches!(spec.app, super::AppType::Sabnzbd) {
         reserved.push("sabnzbd-scripts");
