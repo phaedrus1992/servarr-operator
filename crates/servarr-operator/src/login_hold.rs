@@ -47,6 +47,17 @@ impl LoginHolds {
         hold
     }
 
+    /// Forget each other wait whose key is equal to `key` up to the last `|`.
+    pub(crate) fn forget_others(&self, key: &str) {
+        let Some((app, _)) = key.rsplit_once('|') else {
+            return;
+        };
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.retain(|held, _| {
+            held == key || held.rsplit_once('|').is_none_or(|(other, _)| other != app)
+        });
+    }
+
     /// The wait of `key`. `None` when its login can run.
     pub(crate) fn held(&self, key: &str) -> Option<Hold> {
         let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -62,6 +73,21 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn a_newer_account_forgets_the_waits_of_the_same_app_only() {
+        let holds = LoginHolds::default();
+        for key in ["uid|url|a", "uid|url|b", "other|url|a", "no-separator"] {
+            holds.hold(key, Duration::from_secs(3600));
+        }
+        holds.forget_others("uid|url|b");
+        holds.forget_others("no-separator");
+
+        assert!(holds.held("uid|url|a").is_none());
+        for key in ["uid|url|b", "other|url|a", "no-separator"] {
+            assert!(holds.held(key).is_some(), "{key}");
+        }
+    }
+
     proptest! {
         #[test]
         fn a_login_is_held_exactly_while_its_last_wait_runs(
@@ -73,6 +99,8 @@ mod tests {
                 holds.hold(&app.to_string(), Duration::from_secs(hours * 3600));
                 last[app] = hours * 3600;
             }
+
+            holds.forget_others("x|unrelated");
 
             for (app, wait) in last.into_iter().enumerate() {
                 let held = holds.held(&app.to_string());

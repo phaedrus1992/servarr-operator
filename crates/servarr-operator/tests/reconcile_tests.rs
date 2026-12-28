@@ -3838,7 +3838,7 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
         .mount(&mock_server)
         .await;
 
-    // PATCH deployment (SSA) — recreates it with the current selector.
+    // The deleted object stays until its pods stop, so this pass does not apply it.
     Mock::given(method("PATCH"))
         .and(path(
             "/apis/apps/v1/namespaces/test/deployments/test-sonarr-seldrift",
@@ -3851,6 +3851,7 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
             )),
         )
         .named("patch-deployment")
+        .expect(0)
         .mount(&mock_server)
         .await;
 
@@ -3934,9 +3935,9 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
     let result = servarr_operator::controller::reconcile(app, ctx).await;
     assert!(
         result.is_ok(),
-        "reconcile with selector drift should delete-then-recreate and succeed, got: {result:?}"
+        "reconcile with selector drift should delete and succeed, got: {result:?}"
     );
-    assert_eq!(result.unwrap(), Action::requeue(Duration::from_secs(300)));
+    assert_eq!(result.unwrap(), Action::requeue(Duration::from_secs(10)));
     // wiremock's `.expect(1)` on the DELETE mock is verified when `mock_server` drops at the
     // end of this test — a missing or duplicate DELETE call fails the test at that point.
 }

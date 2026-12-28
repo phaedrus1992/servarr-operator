@@ -212,3 +212,23 @@ fn the_init_container_runs_as_the_app_user() {
         .expect("security context");
     assert!(security.run_as_user.is_some_and(|uid| uid != 0));
 }
+
+#[test]
+fn a_name_that_the_user_typed_stays_after_the_list_drops_it() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let ini = dir.path().join("sabnzbd.ini");
+    std::fs::write(&ini, "[misc]\nhost_whitelist = mine, \n").expect("write the file");
+    let script = include_str!("../src/configmap/sabnzbd-whitelist.sh").replace(
+        "INI_FILE=/config/sabnzbd.ini",
+        &format!("INI_FILE='{}'", ini.display()),
+    );
+    for wanted in ["mine, sab", "mine, sab", "other"] {
+        let status = Command::new("sh")
+            .args(["-c", &script, "whitelist", wanted])
+            .status()
+            .expect("run the script");
+        assert!(status.success(), "{status}");
+    }
+    let text = std::fs::read_to_string(&ini).expect("read the file");
+    assert_eq!(text, "[misc]\nhost_whitelist = mine, other, \n");
+}

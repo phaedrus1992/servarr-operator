@@ -116,7 +116,7 @@ impl SabnzbdClient {
             .append_pair("section", section)
             .append_pair("keyword", keyword)
             .append_pair("value", value)
-            .append_pair("apikey", &self.encoded_key())
+            .append_pair("apikey", &self.api_key)
             .append_pair("output", "json")
             .finish();
         let path = format!("?{query}");
@@ -192,6 +192,25 @@ mod tests {
             .set_credentials("a&b#c=d +e", "a&b#c=d +e")
             .await
             .expect("set the credentials");
+    }
+
+    #[tokio::test]
+    async fn each_request_carries_the_api_key_as_it_is() {
+        for key in ["a+b/c=", "a&b#c", "100% d e", "0123abcd"] {
+            let server = MockServer::start().await;
+            Mock::given(query_param("apikey", key))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "status": true, "version": "4.0.0", "queue": {}
+                })))
+                .mount(&server)
+                .await;
+            let client = SabnzbdClient::new(&server.uri(), key).expect("client");
+            client
+                .set_config("misc", "username", "admin")
+                .await
+                .expect(key);
+            client.version().await.expect(key);
+        }
     }
 
     #[tokio::test]

@@ -19,13 +19,16 @@ pub(super) static REFUSED: LazyLock<LoginHolds> = LazyLock::new(LoginHolds::defa
 
 /// One account on one app. A changed Secret is another key, so it is checked at once.
 pub(super) fn key(app: &ServarrApp, base_url: &str, username: &str, password: &str) -> String {
-    let mut hasher = Sha256::new();
-    for part in [username, password] {
-        hasher.update(part.as_bytes());
-        hasher.update([0]);
-    }
+    let digest = Sha256::digest(format!("{username}\0{password}"));
     let uid = app.metadata.uid.as_deref().unwrap_or_default();
-    format!("{uid}|{base_url}|{}", hex::encode(hasher.finalize()))
+    format!("{uid}|{base_url}|{}", hex::encode(digest))
+}
+
+/// Forget the waits of the earlier accounts of this app. The app can hold another one now,
+/// so a change back to an earlier account is a new check.
+pub(super) fn forget_other_accounts(key: &str) {
+    PASSED.forget_others(key);
+    REFUSED.forget_others(key);
 }
 
 /// Do not log in with this account for [`WAIT`]. Returns the time of the next attempt.

@@ -117,7 +117,7 @@ impl JellyfinClient {
     /// Return `true` if the startup wizard has not been completed yet.
     ///
     /// Calls `GET /Startup/Configuration`; a 200 response means the wizard is pending.
-    pub(crate) async fn startup_pending(&self) -> Result<bool, ApiError> {
+    pub async fn startup_pending(&self) -> Result<bool, ApiError> {
         let url = self.http.base_url().join("/Startup/Configuration")?;
         let resp = self
             .http
@@ -332,7 +332,7 @@ impl JellyfinClient {
     /// Make `username` and `password` the admin login of Jellyfin.
     ///
     /// A pending startup wizard creates the user. After that, a login that works needs no
-    /// change. `previous` is not used by the wizard. See [`Self::change_password`].
+    /// change. [`Self::change_password`] sets a new password after the wizard.
     ///
     /// Each wizard step is wrapped with its name so failures are identifiable
     /// in operator logs (e.g. `startup_configure: API returned 500: …`).

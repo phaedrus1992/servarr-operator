@@ -12,7 +12,9 @@ pub(super) async fn apply(
     deployment: &Deployment,
 ) -> Result<Option<Action>, Error> {
     let api = Api::<Deployment>::namespaced(pass.client.clone(), &pass.ns);
-    delete_before_apply(pass, &api, deployment).await?;
+    if delete_before_apply(pass, &api, deployment).await? {
+        return Ok(Some(Action::requeue(Duration::from_secs(10))));
+    }
     subgen_sync::release_sync_env(&api, pass.app).await?;
     patch(pass, &api, deployment).await?;
 
@@ -48,10 +50,10 @@ async fn delete_before_apply(
     pass: &Pass<'_>,
     api: &Api<Deployment>,
     desired: &Deployment,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let existing = match api.get(&pass.name).await {
         Ok(existing) => existing,
-        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(()),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(false),
         Err(e) => return Err(Error::Kube(e)),
     };
     let owned = existing
@@ -70,6 +72,7 @@ async fn delete_before_apply(
                 "Deployment {} (the delete before it is created again)",
                 pass.name
             )))?;
+        return Ok(true);
     } else if owned && deploy::must_switch_to_recreate(&existing, desired) {
         let strategy = serde_json::json!({
             "spec": { "strategy": { "type": "Recreate", "rollingUpdate": null } }
@@ -81,7 +84,7 @@ async fn delete_before_apply(
                 pass.name
             )))?;
     }
-    Ok(())
+    Ok(false)
 }
 
 enum Drift {

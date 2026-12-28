@@ -8,6 +8,8 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Callable
+from types import ModuleType
 
 # Where the linuxserver image and the official image keep the libraries of Tautulli.
 LIBRARIES = ("/app/tautulli/lib", "/app/lib")
@@ -47,7 +49,10 @@ def key_of(line: str) -> str:
 
 
 def holds_login(
-    values: dict[str, str], username: str, password: str, check_hash
+    values: dict[str, str],
+    username: str,
+    password: str,
+    check_hash: Callable[[str, str], bool],
 ) -> bool:
     # Tautulli can save the name with other quotes than the script writes.
     if unquote(values.get("http_username", "")) != username:
@@ -60,13 +65,14 @@ def holds_login(
         return False
 
 
-def load_hashes():
+def load_hashes() -> ModuleType | None:
     """The hash functions of Tautulli, or None when the image keeps them elsewhere."""
     chosen = os.environ.get("TAUTULLI_LIB")
     for library in (chosen,) if chosen else LIBRARIES:
         if os.path.isfile(os.path.join(library, "hashing_passwords.py")):
             sys.path.insert(0, library)
-            import hashing_passwords
+            # The module is part of the Tautulli image, not of this repo.
+            import hashing_passwords  # ty: ignore[unresolved-import]
 
             return hashing_passwords
     return None
@@ -99,13 +105,12 @@ def main() -> None:
 
     hashes = load_hashes()
     if hashes is None:
-        # Tautulli still starts, and the login check of the operator reports the problem.
-        print(
+        # A start with no login leaves Tautulli open to each client that reaches it.
+        sys.exit(
             "tautulli-credentials: this image holds no hashing_passwords module, so the "
-            "login is not written. Use the linuxserver/tautulli image",
-            file=sys.stderr,
+            "login cannot be written. Use the linuxserver/tautulli image or the official "
+            "Tautulli image, or remove adminCredentials"
         )
-        return
 
     lines: list[str] = []
     mode = 0o600

@@ -39,10 +39,16 @@ pub(super) async fn applied_password(
     app: &ServarrApp,
     ns: &str,
 ) -> Result<Option<String>, Error> {
-    let data = owned_secret(client, app, ns).await?.and_then(|s| s.data);
-    Ok(data
-        .and_then(|d| d.get("password").cloned())
-        .and_then(|bytes| String::from_utf8(bytes.0).ok()))
+    let Some(secret) = owned_secret(client, app, ns).await? else {
+        return Ok(None);
+    };
+    let name = secret_name(app);
+    secret
+        .data
+        .and_then(|mut data| data.remove("password"))
+        .and_then(|bytes| String::from_utf8(bytes.0).ok())
+        .map(Some)
+        .ok_or(Error::SecretUnreadable(name))
 }
 
 /// Keep the applied password. The ServarrApp owns the Secret.
@@ -143,6 +149,27 @@ mod tests {
         assert_eq!(read(found).await, Ok(Some("old".to_string())));
         assert_eq!(read(missing()).await, Ok(None));
         assert_eq!(read(ResponseTemplate::new(500)).await, Err(()));
+    }
+
+    #[tokio::test]
+    async fn a_damaged_secret_is_an_error_and_not_an_empty_password() {
+        for data in [
+            serde_json::json!({}),
+            serde_json::json!({ "password": "//4=" }),
+        ] {
+            let response = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": {
+                    "name": "app-applied-admin", "namespace": "test",
+                    "ownerReferences": [{
+                        "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                        "name": "app", "uid": "uid-app", "controller": true
+                    }]
+                },
+                "data": data
+            }));
+            assert!(read(response).await.is_err(), "{data}");
+        }
     }
 
     #[tokio::test]

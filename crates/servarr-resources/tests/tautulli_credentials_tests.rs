@@ -134,7 +134,7 @@ proptest::proptest! {
 }
 
 #[test]
-fn an_image_without_the_hash_module_still_starts() {
+fn an_image_without_the_hash_module_does_not_start_open() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let status = Command::new("python3")
         .args([
@@ -148,6 +148,6 @@ fn an_image_without_the_hash_module_still_starts() {
         .env("TAUTULLI_PASSWORD", "secret")
         .status()
         .expect("run the script");
-    assert!(status.success(), "{status}");
+    assert_eq!(status.code(), Some(1), "{status}");
     assert!(!dir.path().join("config.ini").exists());
 }
