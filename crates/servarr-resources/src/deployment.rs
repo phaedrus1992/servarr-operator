@@ -204,7 +204,10 @@ pub fn build(
 
     pod_spec.node_selector = pod::node_selector(app);
 
-    let strategy = if has_host_port {
+    // A config volume has one writer. Two pods that share it can corrupt the config or the
+    // database of the app (#1167). A host port has the same single-writer rule.
+    let has_config_pvc = persistence.volumes.iter().any(|v| v.name == "config");
+    let strategy = if has_host_port || has_config_pvc {
         Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             ..Default::default()

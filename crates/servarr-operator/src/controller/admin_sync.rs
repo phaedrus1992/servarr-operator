@@ -377,7 +377,8 @@ impl Account<'_> {
                     (
                         "ApiKeyRejected",
                         "The app refuses the key in apiKeySecret. Set api-key to the key of \
-                         the app",
+                         the app, with no line break at its end. The app keeps a line \
+                         break as part of the key",
                     )
                 };
                 warn!(app = %self.app.name_any(), reason,
