@@ -111,7 +111,7 @@ async fn bazarr_client(
 ) -> Result<BazarrClient, TenantSafeMessage> {
     let ns = bazarr.namespace().unwrap_or_else(|| "default".into());
     let secret = servarr_resources::common::child_name(bazarr, "api-key");
-    let key = servarr_api::read_secret_key(client, &ns, &secret, "api-key")
+    let key = super::bazarr_account::bazarr_api_key(client, &ns, &secret)
         .await
         .map_err(|e| {
             TenantSafeMessage::new(format!(

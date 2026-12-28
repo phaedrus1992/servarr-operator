@@ -59,6 +59,7 @@ mod discovery;
 use discovery::{
     DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps, with_skipped_suffix,
 };
+mod bazarr_account;
 mod bazarr_sync;
 use bazarr_sync::sync_bazarr_apps;
 mod maintainerr_sync;
@@ -4025,6 +4026,14 @@ mod tests {
             .expect(1)
             .mount(&mock_server)
             .await;
+        Mock::given(method("POST"))
+            .and(path("/api/system/account"))
+            .and(body_string_contains("action=login"))
+            .and(body_string_contains("password=hunter2"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
 
         let mock_uri = mock_server.uri();
         let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
@@ -4034,15 +4043,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_admin_credentials_bazarr_reports_a_refused_login() {
+        use servarr_crds::AdminCredentialsSpec;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut app = make_test_app("my-bazarr", "test", AppType::Bazarr);
+        app.spec.admin_credentials = Some(AdminCredentialsSpec {
+            secret_name: "admin-creds".to_string(),
+        });
+        // "admin" is YWRtaW4=, "hunter2" is aHVudGVyMg==, "key" and a line feed is a2V5Cg==.
+        for (secret, data) in [
+            (
+                "admin-creds",
+                json!({ "username": "YWRtaW4=", "password": "aHVudGVyMg==" }),
+            ),
+            ("my-bazarr-api-key", json!({ "api-key": "a2V5Cg==" })),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaces/test/secrets/{secret}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": { "name": secret, "namespace": "test" },
+                    "data": data
+                })))
+                .mount(&mock_server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/system/settings"))
+            .and(header("X-API-KEY", "key"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/system/account"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let mock_uri = mock_server.uri();
+        let result = sync_admin_credentials(&client, &app, Some(&mock_uri), None, None).await;
+
+        let cond = result.expect("should return a condition");
+        assert_eq!(cond.status, "False", "{}", cond.message);
+        assert!(
+            cond.message.contains("refused its login"),
+            "{}",
+            cond.message
+        );
+    }
+
+    #[tokio::test]
     async fn sync_admin_credentials_bazarr_refuses_a_value_that_bazarr_converts() {
         use servarr_crds::AdminCredentialsSpec;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        // "admin" is YWRtaW4=, "true" is dHJ1ZQ==, "null" is bnVsbA==.
+        // "admin" is YWRtaW4=, "true" is dHJ1ZQ==, "null" is bnVsbA==,
+        // "undefined" is dW5kZWZpbmVk, "007" is MDA3.
         for data in [
             json!({ "username": "YWRtaW4=", "password": "dHJ1ZQ==" }),
             json!({ "username": "bnVsbA==", "password": "YWRtaW4=" }),
+            json!({ "username": "YWRtaW4=", "password": "dW5kZWZpbmVk" }),
+            json!({ "username": "MDA3", "password": "YWRtaW4=" }),
         ] {
             let mock_server = MockServer::start().await;
             let client = build_mock_client(&mock_server.uri()).await;

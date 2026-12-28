@@ -64,6 +64,28 @@ impl BazarrClient {
         }
     }
 
+    /// Try the form login. Bazarr answers 204 for a good account and 403 for a wrong one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure or non-2xx response.
+    pub async fn login(&self, username: &str, password: &str) -> Result<(), ApiError> {
+        let url = format!("{}/api/system/account", self.base_url);
+        let form = [
+            ("action", "login"),
+            ("username", username),
+            ("password", password),
+        ];
+        let resp = self.http.post(&url).form(&form).send().await?;
+        let status = resp.status().as_u16();
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let body = resp.bounded_text().await.unwrap_or_default();
+            Err(ApiError::ApiResponse { status, body })
+        }
+    }
+
     /// Configure Bazarr to use a Sonarr instance.
     ///
     /// # Errors

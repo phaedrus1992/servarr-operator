@@ -41,9 +41,8 @@ The operator uses an **init-container bootstrap** (identical pattern to Transmis
 1. On first reconcile, the operator generates a random 32-character hex API key and stores it in an operator-managed Secret (`<name>-api-key`) in the app's namespace. If the Secret already exists, the existing key is used (idempotent).
 2. An init container (using the same `linuxserver/bazarr` image) runs before the main container. It mounts the Secret and writes `/config/config/config.yaml` if the file does not already exist:
    ```yaml
-   general:
-     apikey: <api-key-from-secret>
    auth:
+     apikey: <api-key-from-secret>
      type: noauth                # the operator sets the account through the API
      username:
      password:
@@ -74,9 +73,8 @@ if [ -f "$CONFIG" ]; then
 fi
 mkdir -p "$(dirname "$CONFIG")"
 cat > "$CONFIG" << EOF
-general:
-  apikey: ${BAZARR_API_KEY}
 auth:
+  apikey: '${BAZARR_API_KEY}'
   type: noauth
   username:
   password:

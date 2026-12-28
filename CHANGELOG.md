@@ -126,7 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Set the Bazarr admin password so that it opens the form login. The operator sent the MD5 of the password, which Bazarr hashed again. The operator now refuses `true`, `false`, `None` and `null`, which Bazarr cannot store (#1159).
+- Set the Bazarr admin password so that it opens the form login. The operator sent the MD5 of the password, which Bazarr hashed again. The operator now refuses the values that Bazarr changes before it stores them: `true`, `false`, `None`, `null`, `undefined`, and a user name such as `007` or `1_000`. It also logs in after the write, and reports a refused login (#1159, #1162, #1163).\n- Accept a Bazarr API key with any characters, such as a base64 key that you made yourself. A line break at the end of the key is dropped (#1164).
 - Fix SFTP on the file server on a node with a high open-file limit. The session used a full CPU and the client was disconnected. The image is now `1.10.0-r2` (#1155).
 - Set the Bazarr API key where Bazarr reads it, `auth.apikey`. Each call of the operator got HTTP 401, so Bazarr sync and the Bazarr admin credentials did not work. The Bazarr pod restarts at the upgrade, and an existing `config.yaml` gets the key (#1152).
 - Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).
