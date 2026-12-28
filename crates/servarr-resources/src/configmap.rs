@@ -166,9 +166,8 @@ echo "SABnzbd host_whitelist set to: $WHITELIST_VALUE"
 
 /// Build the ConfigMap containing the Bazarr init script.
 ///
-/// The init script writes `/config/config/config.yaml` if it does not already
-/// exist, seeding Bazarr with the operator-managed API key (and optional auth
-/// config). This is idempotent: a second run is a no-op if the file exists.
+/// The init script writes `/config/config/config.yaml` with the API key of the operator, and
+/// sets that key again in a file that exists. A second run changes nothing.
 pub fn build_bazarr_init(app: &ServarrApp) -> Option<ConfigMap> {
     if !matches!(app.spec.app, AppType::Bazarr) {
         return None;
@@ -177,28 +176,10 @@ pub fn build_bazarr_init(app: &ServarrApp) -> Option<ConfigMap> {
     let name = common::child_name(app, "init");
     let ns = common::app_namespace(app);
 
-    // The script is intentionally simple — no jq dependency.
     // BAZARR_API_KEY is injected from the operator-managed Secret via secretKeyRef.
     // Auth is configured post-boot via sync_admin_credentials; the auth fields default
     // to noauth so Bazarr starts accessible until credentials are applied.
-    let script = r#"#!/bin/sh
-set -eu
-CONFIG=/config/config/config.yaml
-if [ -f "$CONFIG" ]; then
-  echo "bazarr-init: config already exists, skipping"
-  exit 0
-fi
-mkdir -p "$(dirname "$CONFIG")"
-cat > "$CONFIG" << BAZARR_EOF
-general:
-  apikey: ${BAZARR_API_KEY}
-auth:
-  type: ${BAZARR_AUTH_TYPE:-noauth}
-  username: ${BAZARR_USERNAME:-}
-  password: ${BAZARR_PASSWORD_MD5:-}
-BAZARR_EOF
-echo "bazarr-init: wrote $CONFIG"
-"#;
+    let script = include_str!("configmap/bazarr-init.sh");
 
     Some(ConfigMap {
         metadata: ObjectMeta {

@@ -49,6 +49,7 @@ tool -v "$id-conf:/c" -v "$here/testdata:/t:ro" "$image" -c 'cp /t/10-servarr-fi
 
 # Each key file is its own read-only mount, as in the pod.
 docker run -d --name "$server" --network "$id" --cap-drop ALL \
+  --ulimit nofile=1048576:1048576 \
   --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
   --cap-add NET_BIND_SERVICE --cap-add SYS_CHROOT \
   -e "SSH_USERS=alice:1000:1000:/bin/sh,bob:1001:1000:/bin/sh,carol:1002:100:/bin/sh" \
@@ -82,6 +83,13 @@ fail() {
   echo "FAIL $1"
   failures=$((failures + 1))
 }
+# A high limit of the node must not reach sshd (#1155).
+limit="$(docker exec "$server" sh -c "awk '/^Max open files/ {print \$4}' /proc/1/limits")"
+if [[ "$limit" == 65536 ]]; then
+  pass "sshd runs with a low open-file limit"
+else
+  fail "the open-file limit of sshd is $limit"
+fi
 allows() { if client "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 # The client must fail, with the text of the refusal. A client that fails for another
 # reason, such as a lost connection or a rejected key, refuses nothing.

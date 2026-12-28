@@ -182,6 +182,19 @@ impl Respond for MapApply {
     }
 }
 
+/// Keeps the rule record of a status apply.
+struct StatusApply(Shared);
+impl Respond for StatusApply {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        *self.0.lock().expect("lock") = body_of(request)["status"]["cleanuparrRuleRecord"].clone();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+            "metadata": {"name": "cleanuparr", "namespace": "media"},
+            "spec": {"app": "Cleanuparr"}
+        }))
+    }
+}
+
 /// The state of the fake Cleanuparr, and the faults it injects.
 pub(super) struct Fake {
     pub(super) queue: Shared,
@@ -193,6 +206,8 @@ pub(super) struct Fake {
     pub(super) strikes: Shared,
     /// The ConfigMap that records the rules of the operator. `null` means none.
     pub(super) rule_map: Shared,
+    /// The record that the operator copied into the app status. `null` means none.
+    pub(super) status_copy: Shared,
     pub(super) clients: Value,
     pub(super) arr: bool,
     pub(super) put_status: Option<(&'static str, u16)>,
@@ -224,6 +239,7 @@ impl Fake {
             slow: on(json!([])),
             seeding: on(json!([])),
             strikes: on(json!({})),
+            status_copy: on(Value::Null),
             rule_map: on(Value::Null),
             clients: json!({"clients": [{"id": CLIENT_ID, "name": "transmission", "typeName": "Transmission", "enabled": true}]}),
             arr: true,
@@ -259,6 +275,13 @@ impl Fake {
         Mock::given(method("PATCH"))
             .and(path(format!("{base}/{RULE_MAP}")))
             .respond_with(MapApply(self.rule_map.clone()))
+            .mount(server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/media/servarrapps/cleanuparr/status",
+            ))
+            .respond_with(StatusApply(self.status_copy.clone()))
             .mount(server)
             .await;
     }

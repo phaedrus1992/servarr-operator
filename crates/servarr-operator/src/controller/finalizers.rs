@@ -1,6 +1,6 @@
 //! The Prowlarr and Seerr cleanup finalizers of the Servarr v3 apps.
 
-use super::sync_instances::{Scope, syncing_instances, syncs, visible_apps};
+use super::sync_instances::{Scope, finalizer_instances, syncing_instances};
 use super::*;
 use crate::apply_error::apply_error;
 
@@ -79,17 +79,17 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
     .filter(|(finalizer, _)| !has_finalizer(pass.app, finalizer))
     .collect();
     if !missing.is_empty() {
-        match visible_apps(pass.client, scope(pass)).await {
+        match finalizer_instances(pass.client, scope(pass)).await {
             Ok(apps) => finalizers.extend(
                 missing
                     .into_iter()
-                    .filter(|(_, kind)| apps.iter().any(|a| syncs(a, &pass.ns, kind)))
+                    .filter(|(_, kind)| apps.iter().any(|a| a.spec.app == *kind))
                     .map(|(finalizer, _)| finalizer.to_string()),
             ),
             Err(e) => {
                 warn!(error = %kube_err_summary(&e), namespace = %pass.ns,
                     cluster_wide = scope(pass).cluster_wide,
-                    "failed to list ServarrApps for the finalizers; the pass runs again");
+                    "failed to list ServarrApps or read the namespace for the finalizers; the pass runs again");
                 list_failure = Some(e);
             }
         }
@@ -102,8 +102,8 @@ async fn add_missing(pass: &Pass<'_>) -> Result<Option<Error>, Error> {
             type_: EventType::Warning,
             reason: "CleanupFinalizerNotAdded",
             note: TenantSafeMessage::new(format!(
-                "Cannot list the ServarrApps, so a cleanup finalizer can be missing. A delete \
-                 before the next pass can leave a Prowlarr or Seerr registration: {}",
+                "Cannot list the ServarrApps or read the namespace, so a cleanup finalizer can be \
+                 missing. A delete before the next pass can leave a Prowlarr or Seerr registration: {}",
                 servarr_api::k8s::kube_err_public_summary(e)
             )),
             action: "AddFinalizer",
@@ -190,8 +190,8 @@ async fn warn_if_unmatched(pass: &Pass<'_>, finalizer: &str, kind: AppType) {
         type_: EventType::Warning,
         reason: "CleanupSkipped",
         note: TenantSafeMessage::new(format!(
-            "No {kind} with autoRemove syncs this namespace, so none was changed. Remove the \
-             entry for this app by hand if one is left"
+            "No {kind} with autoRemove and the consent of this namespace syncs it, so none was \
+             changed. Remove the entry for this app by hand if one is left"
         )),
         action: "Finalize",
     })

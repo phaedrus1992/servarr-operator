@@ -4,3 +4,9 @@ metadata:
   name: cleanuparr
 spec:
   app: Cleanuparr
+  # The operator makes the account, and stores the API key in the Secret (#974).
+  adminCredentials:
+    secretName: smoke-admin
+  apiKeySecret: smoke-cleanuparr-api-key
+  appConfig:
+    cleanuparr: {}

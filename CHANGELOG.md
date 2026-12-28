@@ -9,11 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] - ReleaseDate
 
+### Image Updates
+
+- **Radarr**: `6.4.4` -> `7.0.3`
+  - 7.0.0 is a major release: bumps .NET to 10, adds Remember Me for OIDC login, fixes wildcard IP addresses in Allowed Hosts, calculates custom score using renamed filename before importing, and adds a Trakt Smart List import list
+- **SABnzbd**: `5.1.2` -> `5.1.3`
+- **Prowlarr**: `2.7.0` -> `3.1.0`
+  - 3.0.0 is a major release: bumps .NET to 10 and nodejs to 24, removes special handling of reflinks for BTRFS and ZFS, adds reflink support for ZFS, and bumps the minimum Postgres version to 15 for FluentMigrator
+- **Jackett**: `0.25.112` -> `0.25.204`
+- **Bazarr**: `1.6.1` -> `1.6.3`
+- **Subgen**: `2026.12.5` -> `2026.12.14`
+- **Transmission**: `4.1.3` -> `4.1.4`
+- **Unpackerr**: `0.16.1` -> `v1.1.1`
+  - 1.0.0 is a major release: adds a web UI and HTTP API on port 5656, removes Whisparr as its own app (move to a Radarr instance), changes Starr apps, folders, webhooks, and command hooks to named keys, requires an API key for Prometheus `/metrics`, and stops Docker from auto-polling folders every second
+  - 1.1.0 removes `UN_DELETE_DELAY` and the top-level `delete_delay` (set the delay on each instance), improves Syncthing support, and adds a command hook that can wait before extracting
+- **Cleanuparr**: `2.11.3` -> `2.11.5`
+
+### Fixed
+
+- Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
+- Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
+- Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
+
+## [2.0.0] - 2026-12-28
+
 **Security note:** releases 1.0.0 to 1.4.1 have holes in the SSH bastion `rsync` and `restricted-rsync` users and in the NFS server paths. A bastion user could change and delete files, and anyone who can edit a `MediaStack` with an NFS server could run commands as root. Upgrade to this release. The Security and Fixed sections below have the details and what changes for existing users.
 
 ### Image Updates
 
-- **Jackett**: `0.24.2486` -> `0.25.164`
+- **Jackett**: `0.24.2486` -> `0.25.112`
   - The 0.25 series opens at v0.25.8 with a bump to .NET 10, and cardigann definitions gain multiple-category support
   - The rest of the range is indexer-definition rollups (domain changes, tracker additions and removals). Nothing in the range is a breaking change that users must act on
 - **Maintainerr**: `3.26.0` -> `3.34.0`
@@ -22,9 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 3.30.0 adds Ombi as a request service alongside Seerr, and moves service settings into a Services section
   - 3.29.0 adds a targeted media-server folder rescan right after an *arr delete, and collection size calculations now do one sweep per collection instead of one per removed item
   - 3.28.0 supports Transmission as a download client for job cleanup, and fixes the qBittorrent seeding-time unit comparison
-- **SABnzbd**: `5.1.1` -> `5.1.3`
-- **Prowlarr**: `2.5.2` -> `3.0.2`
-  - 3.0.0 is a major release: bumps .NET to 10 and nodejs to 24, removes special handling of reflinks for BTRFS and ZFS, adds reflink support for ZFS, and bumps the minimum Postgres version to 15 for FluentMigrator
+- **SABnzbd**: `5.1.1` -> `5.1.2`
+- **Prowlarr**: `2.5.2` -> `2.7.0`
   - 2.7.0 makes wildcard IP addresses work in Allowed Hosts, adds a `base64decode` filter to cardigann definitions, and bumps the indexer definition to v12
   - 2.6.0 fixes HTTP Basic auth credentials with non-ASCII characters, and fixes a null-reference crash when download-client requests omit categories
 - **Seerr**: `v3.4.1` -> `v3.5.2`
@@ -32,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Security: patches two GHSA advisories. Notification credentials of other users leaked via request detail endpoints, and unfiltered user objects (email, plexId, permissions) leaked via `mediaInfo` on `/movie/:id` and `/tv/:id`
   - New: override rules apply to advanced requests, hide already-requested media, demo mode, ntfy.sh tags and Gotify poster embed for notifications, user search by username or email, and custom Plex metadata-provider GUID scheme support in the scanner
   - Many request-handling fixes: quota is enforced when editing a request, editing no longer re-requests covered seasons or steals another request's season, requests for the same title are serialized, and seasons with no episodes are skipped when requesting all seasons
-- **Bazarr**: `1.6.0` -> `1.6.3`
+- **Bazarr**: `1.6.0` -> `1.6.1`
 - **Cleanuparr**: `2.10.5` -> `2.11.3`
   - Breaking: Seeker cycle tracking is improved, and an episode search mode is added for proactive searches
   - Seeker gains tags, quiet hours, snooze after unsuccessful searches, an eligibility preview, a cycle reset button, completion notifications, a custom-format gap selection strategy, and a Radarr availability option
@@ -46,8 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Cooldowns are kept when wanted lists are incomplete or change mid-read. Upgrade-only instances now report real failures instead of "nothing to upgrade right now"
   - Masterkey handling is hardened: a damaged `houndarr.masterkey` stops startup with exit code 1 and is never replaced
 - **Plex**: `1.43.3` -> `1.43.5`
-- **Radarr**: `6.3.0` -> `7.0.3`
-  - 7.0.0 is a major release: bumps .NET to 10, adds Remember Me for OIDC login, fixes wildcard IP addresses in Allowed Hosts, calculates custom score using renamed filename before importing, and adds a Trakt Smart List import list
+- **Radarr**: `6.3.0` -> `6.4.4`
   - 6.4.0 is a fix-focused minor: Trakt import no longer crashes on watchlist entries with a null TMDB ID, source/modifier/resolution specifications are now validated, streaming extensions are excluded when probing media info, and bulk UpdateMany/SetFields are wrapped in a transaction
   - The 6.4.x line adds a Trusted Networks setting, hostname validation, and a "filter movies by movie file quality" option, and fixes connecting to Jellyfin 12+
 - **Tautulli**: `2.18.1` -> `2.19.1`
@@ -56,18 +78,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Non-local clients are refused when no password is set. Opt out with `allow_public_no_password = 1` in the config
   - Security fixes: SSRF in `/pms_image_proxy`, CSRF via state-changing GET endpoints, a GIT_PATH command injection, and three XSS fixes
   - Removed: OneSignal notifications for the Tautulli Remote app, PlexWatch and Plexivity importers, the `/delete_duplicate_libraries` endpoint, and the arm/v6 Docker image
-- **Subgen**: `2026.07.3` -> `2026.12.7`
+- **Subgen**: `2026.07.3` -> `2026.12.5`
   - November 2026: Subgen switched from faster-whisper to whisper.cpp in every image (NVIDIA CUDA, Intel/AMD GPUs including integrated via Vulkan, and CPU, on amd64 and arm64), plus a new Jetson image. On NVIDIA it is about 1.35x faster than faster-whisper int8 at the same accuracy with less VRAM
   - Behavior changes in that switch: models download again on first start, `:amd` now points to the Vulkan image (the ROCm image is retired), images no longer include faster-whisper, and the old stable-ts version is preserved unsupported on the `legacy-stable-ts` branch
   - New settings: `HALLUCINATION_FILTER` (on by default) removes looped phrases and invented credits, `DETECT_LANGUAGE_OFFSET` skips the first 90 seconds for language detection, and `WHISPER_THREADS` auto-sizes for whisper.cpp. Queued files survive a restart (`QUEUE_FILE`)
   - Subgen publishes no GitHub releases or tags, so these highlights come from the dated "Updates" section in the README, not from release notes
-- **Transmission**: `4.1.3` -> `4.1.4`
-- **Unpackerr**: `0.16.1` -> `v1.1.1`
-  - 1.0.0 is a major release: adds a web UI and HTTP API on port 5656, removes Whisparr as its own app (move to a Radarr instance), changes Starr apps, folders, webhooks, and command hooks to named keys, requires an API key for Prometheus `/metrics`, and stops Docker from auto-polling folders every second
-  - 1.1.0 removes `UN_DELETE_DELAY` and the top-level `delete_delay` (set the delay on each instance), improves Syncthing support, and adds a command hook that can wait before extracting
 
 ### Added
 
+- Keep a second copy of the Cleanuparr rule record in `status.cleanuparrRuleRecord`. When the `<app>-rule-ids` ConfigMap is deleted, the operator makes it again, and still knows which rules it made. Upgrade `servarr-crds` before the operator (#1104).
 - Sign both published Helm charts with cosign keyless signing. See `docs/image-verification.md` to verify a chart (#1114).
 - Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
@@ -90,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** keep the Transmission RPC IP whitelist on for an app with no credentials. The operator sets it through the `WHITELIST` environment variable of the image. Clients outside `10.*`, `172.*`, and `192.168.*` are now refused, such as pods on an IPv6 network. Set `adminCredentials`, or set `WHITELIST` in `env` (#891).
+- **Breaking:** require consent for a sync into another namespace. When `namespaceScope` names another namespace, annotate that namespace with `servarr.dev/allow-sync-from: <namespace of the app>`, or the sync stops with `NamespaceNotAllowed` and a delete of an app does not reach that instance. The operator now needs `get` on `namespaces`, so upgrade the chart with the operator (#1148).
 - Stop making a random API key Secret for a Cleanuparr app that sets `adminCredentials`. Cleanuparr rejects such a key, so the operator now stores the key that Cleanuparr gives. An app with no `adminCredentials` keeps the old behavior (#785).
 - Read the Houndarr admin credentials from the generic `adminCredentials.secretName`. The `houndarrSync.adminCredentialsSecret` field stays as a legacy fallback. The webhook rejects a spec that sets both to different Secrets (#786).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
@@ -121,12 +142,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Upgrade the pinned tokio and url crates to patched releases, and ignore two new advisories that this build cannot reach: kube's unused `openssl-tls` connector, and chrono reached through kube-client (#877).
 
-- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. The staging copy of `settings.json` gets the mode of `settings.json` (0644), and the cleanup trap removes it on every exit path. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
+- Keep the Transmission credential value out of the init script's process arguments, read it with `jq --rawfile`, and make the temporary merge files owner-only and always-removed. Both Transmission init scripts do this, and a partial credential mount now fails the container instead of serving RPC without authentication (#848).
 
 - Sign every published image with cosign keyless signing, and attach an SBOM and a build provenance attestation to it. A verify step fails the release when the signature does not check out. Two Trivy scans watch the image: a pull request builds it and fails on a fixable HIGH or CRITICAL CVE, and a weekly workflow scans the published image. See `docs/image-verification.md` to verify an image yourself (#955).
 
 ### Fixed
 
+- Fix SFTP on the file server on a node with a high open-file limit. The session used a full CPU and the client was disconnected. The image is now `1.10.0-r2` (#1155).
+- Set the Bazarr API key where Bazarr reads it, `auth.apikey`. Each call of the operator got HTTP 401, so Bazarr sync and the Bazarr admin credentials did not work. The Bazarr pod restarts at the upgrade, and an existing `config.yaml` gets the key (#1152).
+- Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).
+- Keep the `lastTransitionTime` of a condition while its status does not change, except where it is the time of the last check. A new time on each pass restarted the reconcile at once, about once each second for an app that could not be reached (#1151).
+- Accept a partial `resources` block. Each empty value takes the value of the next layer: `split4kOverrides`, app, `MediaStack` defaults, built-in default. Before, the API server refused the Deployment (#1087).
 - A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
 - The CRD drift hook now fails when `git status` fails.
 - A variable of `spec.env` with the name of an operator credential variable no longer gives two variables of that name, which the API server refused.
@@ -167,10 +193,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Keep the Prowlarr cleanup finalizer when one reconcile also adds the Seerr finalizer. An app that was deleted before the next reconcile could keep its Prowlarr registration (#1116).
 - Delete the NetworkPolicy of an app that turns `networkPolicy` off. The old policy stayed in the cluster and kept restricting the app. Upgrade the Helm chart too, because the delete needs new RBAC verbs (#1000).
 - Read a user name and a password from one Secret with one request, so a rotation during a reconcile cannot mix an old value with a new one (#1027).
-- Set `rpc-whitelist-enabled: false` in the default Transmission settings. The LinuxServer image sets this value again at each start, so set `WHITELIST` in `env` to control the whitelist.
-- Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
-- Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
-- Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
 - Set the numeric user `65532` in the released image, and pin its base image to the digest that the smoke test uses (#1081).
 - Report a tagging error for a download-loop app type that has no item to tag, instead of success (#1010).
 - Report a Houndarr instance that loses its app, after a rename in Houndarr when another instance has the app name, in the `ExistingRegistrationUnmanaged` condition (#1011).
@@ -211,10 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).
+- Turn off the Transmission RPC IP whitelist when the app has credentials. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN (#891).
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).
-- Write Transmission `settings.json` with a mode that lets the LinuxServer init read it (#834).
+- Write Transmission `settings.json` with mode 0660, so the LinuxServer init can read it (#834).
 - Throttle the Transmission self-heal pass by `intervalSeconds` for every condition status. A torrent stuck in a local data error no longer runs `torrent-verify` on every reconcile (#844).
 - Name the reason in the `CredentialReadError` condition when `adminCredentials` cannot be read. The message no longer blames the secret contents for an RBAC or timeout error (#846).
 - Report a failed Transmission call during the self-heal pass as `RemediationRpcError`, not as pending verify. Count torrents that settle with data present on their own, and keep a torrent without a `hashString` visible when other torrents recover (#845).
@@ -943,7 +966,8 @@ to stop leaking raw upstream/Kubernetes errors into tenant-visible status and Ev
   on each `v*` tag.
 
 <!-- next-url -->
-[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.3.0...v1.3.1

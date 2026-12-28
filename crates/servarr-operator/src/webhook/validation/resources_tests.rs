@@ -418,3 +418,24 @@ fn a_service_with_no_port_is_refused() {
         ["service.ports: give at least one port, or omit service"]
     );
 }
+
+#[test]
+fn a_limit_below_the_default_request_is_rejected() {
+    let mut spec = minimal_spec(AppType::Sonarr);
+    spec.resources = Some(ResourceRequirements {
+        limits: ResourceList {
+            cpu: "50m".into(),
+            memory: String::new(),
+        },
+        ..Default::default()
+    });
+    let mut errors = Vec::new();
+    validate_resource_bounds(&spec, &mut errors);
+    assert_eq!(
+        errors,
+        [
+            "resources.limits.cpu (50m) must be >= resources.requests.cpu (100m). \
+          An empty value takes the built-in default of the app"
+        ]
+    );
+}

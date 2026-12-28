@@ -290,3 +290,56 @@ fn test_admin_credentials_transmission_uses_exec_probe() {
     );
     let _ = ExecAction::default(); // suppress unused import warning
 }
+
+fn env_of(app: &ServarrApp) -> Vec<k8s_openapi::api::core::v1::EnvVar> {
+    servarr_resources::deployment::build(app, &std::collections::HashMap::new())
+        .expect("the Transmission deployment must build")
+        .spec
+        .and_then(|s| s.template.spec)
+        .and_then(|s| s.containers.into_iter().next())
+        .and_then(|c| c.env)
+        .unwrap_or_default()
+}
+
+fn whitelist_of(app: &ServarrApp) -> Vec<String> {
+    env_of(app)
+        .into_iter()
+        .filter(|e| e.name == "WHITELIST")
+        .filter_map(|e| e.value)
+        .collect()
+}
+
+#[test]
+fn an_app_without_credentials_keeps_the_rpc_whitelist_on() {
+    assert_eq!(
+        whitelist_of(&transmission(None)),
+        ["127.0.0.1,::1,10.*,172.*,192.168.*"]
+    );
+}
+
+#[test]
+fn an_app_with_admin_credentials_turns_the_rpc_whitelist_off() {
+    assert!(whitelist_of(&transmission(Some("tx-admin"))).is_empty());
+}
+
+#[test]
+fn legacy_auth_credentials_turn_the_rpc_whitelist_off() {
+    let mut app = transmission(None);
+    app.spec.app_config = Some(AppConfig::Transmission(TransmissionConfig {
+        auth: Some(TransmissionAuth {
+            secret_name: "tx-legacy".into(),
+        }),
+        ..Default::default()
+    }));
+    assert!(whitelist_of(&app).is_empty());
+}
+
+#[test]
+fn a_whitelist_variable_of_the_user_wins() {
+    let mut app = transmission(None);
+    app.spec.env = vec![EnvVar {
+        name: "WHITELIST".into(),
+        value: "100.64.*".into(),
+    }];
+    assert_eq!(whitelist_of(&app), ["100.64.*"]);
+}

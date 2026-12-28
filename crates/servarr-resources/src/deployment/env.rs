@@ -41,6 +41,7 @@ pub(super) fn build_env_vars(
     ssh_bastion_env(&mut env, app);
     api_key_env(&mut env, app);
     transmission_auth_env(&mut env, app);
+    crate::transmission_pod::whitelist_env(&mut env, app);
     for set in &app.spec.env {
         if env.iter().filter(|var| var.name == set.name).count() > 1 {
             tracing::warn!(env = %set.name, app = %app.name_any(),

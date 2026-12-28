@@ -39,6 +39,10 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # Namespaces: read the consent annotation of a namespaceScope target (#1148).
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
   # StorageClasses: read-only existence check for a protected config claim (#820).
   # Cluster-scoped, so only this ClusterRole can grant it; a namespaced install reports
   # ConfigStorageReady=Unknown and creates the claim anyway.

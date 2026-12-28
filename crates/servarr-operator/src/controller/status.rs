@@ -3,6 +3,8 @@
 use super::*;
 use crate::apply_error::apply_error;
 
+use super::observation;
+
 pub(super) struct StatusConditions {
     pub(super) health: Option<Condition>,
     pub(super) update: Option<Condition>,
@@ -83,6 +85,25 @@ pub(super) fn result_to_condition<E: Into<TenantSafeMessage>>(
     }
 }
 
+/// Whether a throttle reads the time of this condition as the time of its last check (#835).
+/// The health throttle holds a `True` result and a report of health errors only.
+fn is_check_timed(c: &Condition) -> bool {
+    match c.condition_type.as_str() {
+        condition_types::APP_HEALTHY => {
+            c.status == "True" || c.reason == observation::HEALTH_ERRORS
+        }
+        condition_types::DOWNLOAD_DATA_HEALTHY | condition_types::DOWNLOAD_LOOPS_OBSERVED => true,
+        _ => false,
+    }
+}
+
+fn keep_transition_times(conditions: &mut [Condition], prior: &[Condition]) {
+    conditions
+        .iter_mut()
+        .filter(|c| !is_check_timed(c))
+        .for_each(|c| c.keep_time(prior));
+}
+
 pub(super) async fn update_status(
     client: &Client,
     app: &ServarrApp,
@@ -148,6 +169,8 @@ pub(super) async fn update_status(
         conditions: Vec::new(),
         backup_status,
         health_warning_count: health_warnings,
+        // Its own field manager writes it, so this apply must not claim it.
+        cleanuparr_rule_record: None,
     };
 
     // DeploymentReady
@@ -252,6 +275,9 @@ pub(super) async fn update_status(
         status.set_condition(cond);
     }
 
+    let prior = app.status.as_ref().map_or(&[][..], |s| &s.conditions);
+    keep_transition_times(&mut status.conditions, prior);
+
     let status_patch = serde_json::json!({
         "apiVersion": "servarr.dev/v1alpha1",
         "kind": "ServarrApp",
@@ -268,4 +294,41 @@ pub(super) async fn update_status(
     .map_err(apply_error(format!("status of ServarrApp {name}")))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod transition_time_tests {
+    use super::*;
+
+    fn condition(kind: &str, status: &str, time: &str) -> Condition {
+        Condition {
+            condition_type: kind.into(),
+            status: status.into(),
+            last_transition_time: time.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_a_changed_status_or_a_check_time_gets_the_new_time() {
+        let cases = [
+            (condition_types::READY, "True", "old"),
+            (condition_types::APP_HEALTHY, "True", "new"),
+            (condition_types::APP_HEALTHY, "Unknown", "old"),
+            (condition_types::UPDATE_AVAILABLE, "False", "old"),
+            (condition_types::DOWNLOAD_DATA_HEALTHY, "False", "new"),
+        ];
+        for (kind, status, expected) in cases {
+            let prior = [condition(kind, status, "old")];
+            let mut next = [condition(kind, status, "new")];
+            keep_transition_times(&mut next, &prior);
+            assert_eq!(next[0].last_transition_time, expected, "{kind} {status}");
+        }
+        let mut flipped = [condition(condition_types::READY, "False", "new")];
+        keep_transition_times(
+            &mut flipped,
+            &[condition(condition_types::READY, "True", "old")],
+        );
+        assert_eq!(flipped[0].last_transition_time, "new");
+    }
 }
