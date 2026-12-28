@@ -44,9 +44,9 @@ The operator uses an **init-container bootstrap** (identical pattern to Transmis
    general:
      apikey: <api-key-from-secret>
    auth:
-     type: form
-     username: <username>
-     password: <md5(password)>   # only written if adminCredentials is set
+     type: noauth                # the operator sets the account through the API
+     username:
+     password:
    ```
 3. The main Bazarr container starts, reads the pre-written config, and uses the operator-provisioned key.
 4. `bazarr_sync` and `sync_admin_credentials` read the key from the managed Secret for all subsequent API calls.
@@ -54,11 +54,11 @@ The operator uses an **init-container bootstrap** (identical pattern to Transmis
 This eliminates any need for the user to manually seed the API key. The `apiKeySecret` field is **not** exposed on `ServarrAppSpec` for Bazarr — the operator manages the secret entirely.
 
 Admin credential management (username/password) is handled via `sync_admin_credentials` (Path B — live API calls on every reconcile):
-- `POST /api/system/settings` with form data `settings-auth-type=form`, `settings-auth-username=<user>`, `settings-auth-password=<md5(password)>`
+- `POST /api/system/settings` with form data `settings-auth-type=form`, `settings-auth-username=<user>`, `settings-auth-password=<password>`
 - Auth header: `X-API-KEY: <key>`
 - Returns `204 No Content` on success
 
-This is gated on `adminCredentials` being set; if not set, the operator skips credential management (and omits the auth block from the init-container config write).
+This is gated on `adminCredentials` being set; if not set, the operator skips credential management.
 
 ### Config written by init container
 
@@ -77,9 +77,9 @@ cat > "$CONFIG" << EOF
 general:
   apikey: ${BAZARR_API_KEY}
 auth:
-  type: ${BAZARR_AUTH_TYPE:-noauth}
-  username: ${BAZARR_USERNAME:-}
-  password: ${BAZARR_PASSWORD_MD5:-}
+  type: noauth
+  username:
+  password:
 EOF
 ```
 
@@ -131,11 +131,11 @@ impl BazarrClient {
     pub async fn configure_radarr(&self, host: &str, port: u16, api_key: &str) -> Result<(), ...>;
     pub async fn disable_sonarr(&self) -> Result<(), ...>;
     pub async fn disable_radarr(&self) -> Result<(), ...>;
-    pub async fn set_credentials(&self, username: &str, password_md5: &str) -> Result<(), ...>;
+    pub async fn set_credentials(&self, username: &str, password: &str) -> Result<(), ...>;
 }
 ```
 
-`set_credentials` takes the MD5-hashed password (the caller computes `md5(plaintext)`).
+`set_credentials` takes the plain password, and Bazarr hashes it (#1159).
 
 ---
 

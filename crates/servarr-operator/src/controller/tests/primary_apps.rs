@@ -269,6 +269,15 @@ async fn a_prowlarr_of_another_namespace_is_cleaned_and_named_with_it() {
         })))
         .mount(&mock_server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Namespace",
+            "metadata": { "name": "test",
+                "annotations": { "servarr.dev/allow-sync-from": "infra" } }
+        })))
+        .mount(&mock_server)
+        .await;
     mount_kube_status_error(
         &mock_server,
         "/api/v1/namespaces/infra/secrets/gone",

@@ -18,6 +18,10 @@ pub struct ServarrAppStatus {
     /// Warning entries in the health report of the app. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_warning_count: Option<u32>,
+    /// A second copy of the record of the Cleanuparr rules that the operator made. The
+    /// operator makes the `<app>-rule-ids` ConfigMap again from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanuparr_rule_record: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
@@ -33,6 +37,15 @@ pub struct BackupStatus {
 }
 
 impl ServarrAppStatus {
+    /// The status without the rule record, which has its own field manager.
+    #[must_use]
+    pub fn without_rule_record(self) -> Self {
+        Self {
+            cleanuparr_rule_record: None,
+            ..self
+        }
+    }
+
     /// Set or update a condition by type. If a condition with the same type
     /// already exists, update it in place; otherwise append it.
     pub fn set_condition(&mut self, cond: Condition) {
@@ -179,6 +192,18 @@ impl Condition {
             reason: reason.to_string(),
             message: message.into().to_string(),
             last_transition_time: now.to_string(),
+        }
+    }
+
+    /// Keep the transition time of `prior` while the status stays the same. A new time
+    /// changes the object, and the watch then starts the next reconcile (#1151).
+    pub fn keep_time(&mut self, prior: &[Condition]) {
+        let same = prior
+            .iter()
+            .find(|c| c.condition_type == self.condition_type && c.status == self.status);
+        if let Some(same) = same {
+            self.last_transition_time
+                .clone_from(&same.last_transition_time);
         }
     }
 

@@ -1,7 +1,29 @@
 //! The Transmission parts of the pod: the watch folder and the start script.
 
-use k8s_openapi::api::core::v1::VolumeMount;
+use k8s_openapi::api::core::v1::{EnvVar, VolumeMount};
 use servarr_crds::{AppConfig, AppType, ServarrApp};
+
+/// The source addresses that may call the RPC of an app with no credentials.
+pub(crate) const RPC_WHITELIST: &str = "127.0.0.1,::1,10.*,172.*,192.168.*";
+
+/// The image turns the RPC whitelist off unless `WHITELIST` is set. An app with no
+/// credentials has no other restriction, so it keeps the whitelist (#891).
+pub(crate) fn whitelist_env(env: &mut Vec<EnvVar>, app: &ServarrApp) {
+    if !matches!(app.spec.app, AppType::Transmission) || env.iter().any(|v| v.name == "WHITELIST") {
+        return;
+    }
+    let legacy_auth = matches!(
+        app.spec.app_config,
+        Some(AppConfig::Transmission(ref tc)) if tc.auth.is_some()
+    );
+    if app.spec.admin_credentials.is_none() && !legacy_auth {
+        env.push(EnvVar {
+            name: "WHITELIST".into(),
+            value: Some(RPC_WHITELIST.into()),
+            ..Default::default()
+        });
+    }
+}
 
 /// The `appConfig.transmission.settings` that the user wrote, when there are any.
 fn user_settings(app: &ServarrApp) -> Option<&serde_json::Map<String, serde_json::Value>> {

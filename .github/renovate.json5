@@ -150,7 +150,7 @@
       groupName: 'Rust Crypto crates',
       groupSlug: 'rust-crypto',
       matchManagers: ['cargo'],
-      matchPackageNames: ['sha2', 'md-5', 'md5'],
+      matchPackageNames: ['sha2', 'md-5'],
       matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
     },
     // Dev/test dependencies. Placed AFTER the catch-all "Rust Dependencies"

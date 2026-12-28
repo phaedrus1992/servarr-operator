@@ -91,7 +91,17 @@ pub(super) fn rolled_out(
     status.set_condition(stack_rejects::condition(&rollout.rejected, &now));
     status.set_condition(orphan_condition(stuck, &now));
     status.set_condition(ready);
+    keep_transition_times(&mut status, stack);
     status
+}
+
+/// A new time on each pass would start the next reconcile at once (#1151).
+fn keep_transition_times(status: &mut MediaStackStatus, stack: &MediaStack) {
+    let prior = stack.status.as_ref().map_or(&[][..], |s| &s.conditions);
+    status
+        .conditions
+        .iter_mut()
+        .for_each(|c| c.keep_time(prior));
 }
 
 fn orphan_condition(stuck: &StuckOrphans, now: &str) -> Condition {
@@ -194,6 +204,7 @@ pub(super) async fn report_invalid(
         &chrono_now(),
     ));
     status.observed_generation = stack.metadata.generation.unwrap_or(0);
+    keep_transition_times(&mut status, stack);
     patch_status(client, &ns, &stack.name_any(), &status).await?;
     increment_stack_reconcile_total("error");
     Ok(Action::requeue(Duration::from_secs(60)))
@@ -225,6 +236,25 @@ pub(super) async fn patch_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_condition_with_the_same_status_keeps_its_time() {
+        let condition =
+            |time: &str| Condition::ok("Ready", "Ready", TenantSafeMessage::new("ready"), time);
+        let mut stack = MediaStack::new("media", Default::default());
+        stack.status = Some(MediaStackStatus {
+            conditions: vec![condition("old")],
+            ..Default::default()
+        });
+        let mut status = MediaStackStatus {
+            conditions: vec![condition("new")],
+            ..Default::default()
+        };
+
+        keep_transition_times(&mut status, &stack);
+
+        assert_eq!(status.conditions[0].last_transition_time, "old");
+    }
 
     proptest::proptest! {
         #[test]

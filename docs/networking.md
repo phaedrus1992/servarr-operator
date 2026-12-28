@@ -351,7 +351,7 @@ spec:
 ```
 
 This generates a NetworkPolicy with:
-- **Ingress**: Allow from same namespace on the app's ports.
+- **Ingress**: Allow from same namespace and from the operator pod on the app's ports. `allowSameNamespace: false` does not remove the operator rule.
 - **Egress**: Allow to same namespace (pod-to-pod), allow DNS (UDP 53 to
   kube-dns).
 - **Policy types**: Both Ingress and Egress.

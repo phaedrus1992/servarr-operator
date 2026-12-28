@@ -62,9 +62,17 @@ fn arb_status() -> impl Strategy<Value = ServarrAppStatus> {
         any::<i64>(),
         prop::collection::vec(arb_condition(), 0..10),
         arb_backup_status(),
+        prop::option::of(".{0,20}"),
     )
         .prop_map(
-            |(ready, ready_replicas, observed_generation, conditions, backup_status)| {
+            |(
+                ready,
+                ready_replicas,
+                observed_generation,
+                conditions,
+                backup_status,
+                cleanuparr_rule_record,
+            )| {
                 ServarrAppStatus {
                     ready,
                     ready_replicas,
@@ -72,6 +80,7 @@ fn arb_status() -> impl Strategy<Value = ServarrAppStatus> {
                     conditions,
                     backup_status,
                     health_warning_count: None,
+                    cleanuparr_rule_record,
                 }
             },
         )

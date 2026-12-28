@@ -29,7 +29,7 @@ jobs:
             ignore-unfixed: 'false'
           # The file server holds a distribution, so only a finding with a fix
           # is something this project can act on.
-          - image: ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
+          - image: ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r2
             ignore-unfixed: 'true'
     steps:
       - name: Checkout

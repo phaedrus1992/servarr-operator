@@ -19,7 +19,7 @@ env:
   IMAGE_NAME: ghcr.io/phaedrus1992/servarr-file-server
   # The base image version, and a revision for each change to images/file-server.
   # image-defaults.toml pins the same tag.
-  IMAGE_TAG: 1.10.0-r1
+  IMAGE_TAG: 1.10.0-r2
 
 jobs:
   test:
