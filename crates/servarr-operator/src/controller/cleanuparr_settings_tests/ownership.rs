@@ -335,3 +335,46 @@ async fn a_rule_record_with_no_key_stops_the_rule_writes() {
     );
     assert!(!wrote(&server, "queue-rules").await);
 }
+
+async fn run_with_copy(server: &MockServer, copy: &str) -> Result<String, Failure> {
+    let client = crate::testutils::build_mock_client(&server.uri()).await;
+    let api = CleanuparrClient::new(&server.uri(), "key").expect("api");
+    let cfg = seeding_cfg(&["tv"]);
+    let mut app = app(cfg.clone());
+    app.status = Some(servarr_crds::ServarrAppStatus {
+        cleanuparr_rule_record: Some(copy.to_owned()),
+        ..Default::default()
+    });
+    reconcile(&client, &app, &cfg, &api).await
+}
+
+#[tokio::test]
+async fn a_deleted_record_map_is_made_again_from_the_status_copy() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    run_case(&server, &seeding_cfg(&["tv"]))
+        .await
+        .expect("first");
+    let copy = fake.status_copy.lock().expect("lock").clone();
+    let copy = copy.as_str().expect("the first run copies the record");
+    *fake.rule_map.lock().expect("lock") = Value::Null;
+    let before = puts(&server).await.len();
+
+    run_with_copy(&server, copy).await.expect("second");
+
+    let map = fake.rule_map.lock().expect("lock").clone();
+    assert_eq!(map["data"]["ownership"], copy);
+    assert_eq!(puts(&server).await.len(), before, "the rule is still owned");
+}
+
+#[tokio::test]
+async fn a_status_copy_that_does_not_parse_fails_the_read() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+
+    let failure = run_with_copy(&server, "not json")
+        .await
+        .expect_err("a broken copy");
+
+    assert!(format!("{failure:?}").contains("ReadFailed"), "{failure:?}");
+}

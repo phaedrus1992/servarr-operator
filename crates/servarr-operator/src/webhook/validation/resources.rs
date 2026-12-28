@@ -1,4 +1,4 @@
-use servarr_crds::{AppConfig, RouteType, ServarrAppSpec};
+use servarr_crds::{AppConfig, AppDefaults, RouteType, ServarrAppSpec};
 
 use super::quantity::parse_quantity;
 
@@ -37,8 +37,16 @@ pub(super) fn validate_port_ranges(spec: &ServarrAppSpec, errors: &mut Vec<Strin
 }
 
 pub(super) fn validate_resource_bounds(spec: &ServarrAppSpec, errors: &mut Vec<String>) {
-    let Some(ref res) = spec.resources else {
+    let Some(ref own) = spec.resources else {
         return;
+    };
+    // The pod gets the built-in default for each empty value, so that is what is checked.
+    let res = match AppDefaults::try_for_app(&spec.app) {
+        Ok(defaults) => own.merge_with(&defaults.resources),
+        Err(reason) => {
+            errors.push(format!("resources: {reason}"));
+            return;
+        }
     };
     for (name, example, limit, request) in [
         (
@@ -72,7 +80,8 @@ pub(super) fn validate_resource_bounds(spec: &ServarrAppSpec, errors: &mut Vec<S
             && limit_value < request_value
         {
             errors.push(format!(
-                "resources.limits.{name} ({limit}) must be >= resources.requests.{name} ({request})"
+                "resources.limits.{name} ({limit}) must be >= resources.requests.{name} \
+                 ({request}). An empty value takes the built-in default of the app"
             ));
         }
     }

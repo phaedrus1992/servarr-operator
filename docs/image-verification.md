@@ -138,7 +138,7 @@ Verify it with this identity:
 cosign verify \
   --certificate-identity-regexp '^https://github\.com/phaedrus1992/servarr-operator/\.github/workflows/file-server-image\.yaml@refs/heads/(main|release/.+)$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r1
+  ghcr.io/phaedrus1992/servarr-file-server:1.10.0-r2
 ```
 
 ## Helm charts

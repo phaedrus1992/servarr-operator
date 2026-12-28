@@ -288,6 +288,27 @@ pub struct ResourceList {
     pub memory: String,
 }
 
+impl ResourceRequirements {
+    /// Each value of `self` wins. An empty value takes the value of `base` (#1087).
+    #[must_use]
+    pub fn merge_with(&self, base: &Self) -> Self {
+        Self {
+            limits: self.limits.merge_with(&base.limits),
+            requests: self.requests.merge_with(&base.requests),
+        }
+    }
+}
+
+impl ResourceList {
+    fn merge_with(&self, base: &Self) -> Self {
+        let pick = |own: &String, other: &String| if own.is_empty() { other } else { own }.clone();
+        Self {
+            cpu: pick(&self.cpu, &base.cpu),
+            memory: pick(&self.memory, &base.memory),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeSpec {

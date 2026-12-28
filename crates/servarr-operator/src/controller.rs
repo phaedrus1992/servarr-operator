@@ -70,6 +70,7 @@ mod cleanup_classify;
 mod cleanup_events;
 mod cleanup_instances;
 mod cleanup_seerr_kinds;
+mod sync_consent;
 mod sync_instances;
 use cleanup::{cleanup_prowlarr_registration, cleanup_seerr_registration};
 mod download_health;
@@ -2067,6 +2068,7 @@ mod tests {
             }],
             backup_status: None,
             health_warning_count: None,
+            cleanuparr_rule_record: None,
         }
     }
 

@@ -31,6 +31,7 @@ pub fn config_checksum(app: &ServarrApp) -> Option<String> {
         crate::configmap::build_prowlarr_definitions(app),
         crate::file_server::build_config(app),
         crate::configmap::build_tar_unpack(app),
+        crate::configmap::build_bazarr_init(app),
     ];
 
     let mut hasher = Sha256::new();
@@ -97,7 +98,10 @@ pub fn build(
     };
     let security = app.spec.security.as_ref().unwrap_or(&defaults.security);
     let svc_spec = app.spec.service.as_ref().unwrap_or(&defaults.service);
-    let resources = app.spec.resources.as_ref().unwrap_or(&defaults.resources);
+    let resources = &app.spec.resources.as_ref().map_or_else(
+        || defaults.resources.clone(),
+        |own| own.merge_with(&defaults.resources),
+    );
     // Always merge the app-type default persistence with the spec so that
     // app-type-specific PVCs (e.g. SshBastion's host-keys) are preserved even
     // when a MediaStack injects NFS mounts via stack defaults.

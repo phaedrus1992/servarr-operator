@@ -95,6 +95,32 @@ per-`app` default, so you can override just `tag` — e.g. to pin a `develop`
 build — without repeating the default `repository`. If `digest` is set, it
 takes precedence over `tag`.
 
+#### Subgen on arm64
+
+The default Subgen image has an `amd64` build only, and it can use an NVIDIA GPU.
+On an `arm64` node, select the CPU image of Subgen and the node:
+
+```yaml
+apiVersion: servarr.dev/v1alpha1
+kind: ServarrApp
+metadata:
+  name: subgen
+spec:
+  app: Subgen
+  image:
+    repository: mccloud/subgen
+    tag: cpu
+    pullPolicy: Always
+  scheduling:
+    nodeSelector:
+      kubernetes.io/arch: arm64
+```
+
+The CPU image transcribes more slowly than the GPU image. Do not set `gpu` or an NVIDIA node selector with it.
+The `cpu` tag moves. For a fixed image, set `image.digest` to the digest of the multi-platform manifest.
+`docker buildx imagetools inspect mccloud/subgen:cpu` shows that digest and the platforms.
+On a cluster with both architectures, keep the GPU image on `amd64` nodes with `kubernetes.io/arch: amd64`.
+
 ```yaml
 spec:
   image:
@@ -271,6 +297,10 @@ spec:
 **Type:** `ResourceRequirements` -- **Optional**
 
 CPU and memory resource limits and requests for the container.
+Set only the values that you want to change.
+An empty or absent value takes the next layer: `split4kOverrides`, then the app, then the `MediaStack` defaults, then the built-in default of the app.
+The webhook rejects a request that is above its limit after this merge.
+For example, `limits.cpu: 50m` alone is rejected, because the default request is `100m`.
 
 | Sub-field | Type | Default |
 |---|---|---|
@@ -537,7 +567,7 @@ spec:
 
 **Type:** `bool` -- **Optional**
 
-Simple toggle to create a NetworkPolicy for the app. When `true`, the operator generates a policy with both Ingress and Egress rules: ingress on the app's service ports from the same namespace, plus egress for same-namespace pod-to-pod traffic and DNS resolution.
+Simple toggle to create a NetworkPolicy for the app. When `true`, the operator generates a policy with both Ingress and Egress rules: ingress on the app's service ports from the same namespace and from the operator pod, plus egress for same-namespace pod-to-pod traffic and DNS resolution.
 
 For fine-grained control, use `networkPolicyConfig` instead (it takes precedence over this field).
 
@@ -602,8 +632,12 @@ After that, the operator applies your `settings` one more time, so your values h
 A `rpc-whitelist` of yours must also hold the addresses of the operator and of the apps that call Transmission.
 The operator adds the loopback addresses `127.0.0.1` and `::1` for the health probe.
 With `rpc-host-whitelist-enabled`, the list must hold the Service name.
-If you set no whitelist keys, the image turns the IP whitelist off unless the `WHITELIST` environment variable is set.
-An app with no `adminCredentials` accepts RPC calls from any client that can reach it.
+The image turns the IP whitelist on only when the `WHITELIST` environment variable is set.
+When the app has no `adminCredentials` and no `appConfig.transmission.auth`, the operator sets `WHITELIST` to `127.0.0.1,::1,10.*,172.*,192.168.*`.
+Transmission then refuses a client from another address range, such as `100.64.0.0/10` or an IPv6 pod network.
+Set `WHITELIST` in `env` to use another list.
+When the app has credentials, the whitelist is off unless `env` sets `WHITELIST`, and the credentials control access.
+The default list admits every pod of a `10.*`, `172.*`, or `192.168.*` network.
 Set `adminCredentials`, or restrict access with `networkPolicyConfig`.
 
 When `adminCredentials` is set, the operator sends one request without credentials at each reconcile.
@@ -938,7 +972,7 @@ The operator records the id of each rule that it makes, in the ConfigMap `<app>-
 When a rule that it made leaves the spec, the operator turns the rule off and does not delete it.
 If a `transmissionRef` does not name one saved client, the operator keeps each seeding rule with a name from that ref. It also keeps the dead-torrent or unlinked settings until each ref of that list resolves.
 When two saved clients have the name of one cleaner ref, no cleaner ref counts as resolved.
-A delete of the ConfigMap `<app>-rule-ids` removes the record. The operator then treats its earlier rules as yours.
+A second copy of the record is in `status.cleanuparrRuleRecord`. If you delete the ConfigMap, the operator makes it again from that copy.
 A turned-off seeding rule has the category `servarr-operator-disabled` and `deleteSourceFiles: false`, because Cleanuparr has no `enabled` field for it.
 A rule in the spec with the name of a rule that you made is not changed. The condition reason is then `ConfigurationRequired`.
 The name match ignores case. A rule name has no space at its start or end.
@@ -1252,6 +1286,53 @@ spec:
 spec:
   gpu:
     nvidia: 1
+```
+
+---
+
+### Sync into another namespace
+
+`namespaceScope` of a sync block can name a namespace that is not the namespace of the app.
+`subgenSync` is the exception: it refuses every other namespace.
+That namespace must allow it with an annotation on its `Namespace` object.
+The value is the namespace of the syncing app, or a list of names with commas between them.
+
+```bash
+kubectl annotate namespace media servarr.dev/allow-sync-from=infra
+```
+
+Without the annotation, the sync condition is `False` with reason `NamespaceNotAllowed`.
+The operator needs `get` on `namespaces`, so upgrade the chart with the operator.
+An operator that watches one namespace has no such permission, and reports `NamespaceCheckFailed`.
+If you remove the annotation, the sync stops and the entries that it made stay.
+A delete of an app in that namespace then does not reach the instance, so remove its entry by hand.
+A new or removed annotation takes effect at the next reconcile, within five minutes.
+A sync within one namespace needs no annotation.
+
+A sync into another namespace also needs network traffic between the apps.
+The default `NetworkPolicy` of each app blocks it, where the network plugin enforces policy.
+Add policies for each direction that the apps use (#1153).
+Prowlarr also needs the reverse direction, because Sonarr, Radarr and Lidarr call Prowlarr to search.
+This example opens one direction:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: bazarr-to-media, namespace: infra }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/instance: bazarr } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: media } } }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sonarr-from-infra, namespace: media }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/instance: sonarr } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: infra } } }]
 ```
 
 ---

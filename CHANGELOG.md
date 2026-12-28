@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Keep a second copy of the Cleanuparr rule record in `status.cleanuparrRuleRecord`. When the `<app>-rule-ids` ConfigMap is deleted, the operator makes it again, and still knows which rules it made. Upgrade `servarr-crds` before the operator (#1104).
 - Sign both published Helm charts with cosign keyless signing. See `docs/image-verification.md` to verify a chart (#1114).
 - Add the `FileServer` app: read-only `rsync` and SFTP, where each user sees only the folders listed for that user. It runs its own image, `servarr-file-server` (#1060).
 - Add `appConfig.cleanuparr`. The operator turns on the queue cleaner, the download cleaner, the orphaned-files scan, and the content blocker of Cleanuparr, and sets the blocklist. An absent object leaves the settings alone. The operator writes nothing while another cleanup is active, such as an unsuspended `download-cleanup` CronJob. The `CleanuparrConfigReady` condition reports the result. Upgrade both charts with the operator, because it needs read access to CronJobs (#792).
@@ -84,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** keep the Transmission RPC IP whitelist on for an app with no credentials. The operator sets it through the `WHITELIST` environment variable of the image. Clients outside `10.*`, `172.*`, and `192.168.*` are now refused, such as pods on an IPv6 network. Set `adminCredentials`, or set `WHITELIST` in `env` (#891).
+- **Breaking:** require consent for a sync into another namespace. When `namespaceScope` names another namespace, annotate that namespace with `servarr.dev/allow-sync-from: <namespace of the app>`, or the sync stops with `NamespaceNotAllowed` and a delete of an app does not reach that instance. The operator now needs `get` on `namespaces`, so upgrade the chart with the operator (#1148).
 - Stop making a random API key Secret for a Cleanuparr app that sets `adminCredentials`. Cleanuparr rejects such a key, so the operator now stores the key that Cleanuparr gives. An app with no `adminCredentials` keeps the old behavior (#785).
 - Read the Houndarr admin credentials from the generic `adminCredentials.secretName`. The `houndarrSync.adminCredentialsSecret` field stays as a legacy fallback. The webhook rejects a spec that sets both to different Secrets (#786).
 - **Action needed for an Overseerr volume.** The Seerr ownership migration is now off by default. It runs a root init container, which restricted Pod Security rejects. If the config volume still belongs to the Overseerr user, upgrade the `servarr-crds` chart, set `appConfig.seerr.migrateConfigOwnership: true`, then upgrade the operator (#547).
@@ -121,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Fix SFTP on the file server on a node with a high open-file limit. The session used a full CPU and the client was disconnected. The image is now `1.10.0-r2` (#1155).
+- Set the Bazarr API key where Bazarr reads it, `auth.apikey`. Each call of the operator got HTTP 401, so Bazarr sync and the Bazarr admin credentials did not work. The Bazarr pod restarts at the upgrade, and an existing `config.yaml` gets the key (#1152).
+- Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).
+- Keep the `lastTransitionTime` of a condition while its status does not change, except where it is the time of the last check. A new time on each pass restarted the reconcile at once, about once each second for an app that could not be reached (#1151).
+- Accept a partial `resources` block. Each empty value takes the value of the next layer: `split4kOverrides`, app, `MediaStack` defaults, built-in default. Before, the API server refused the Deployment (#1087).
 - A failed read of the Deployment now says so in the `Ready` condition, not only that no replica is ready.
 - The CRD drift hook now fails when `git status` fails.
 - A variable of `spec.env` with the name of an operator credential variable no longer gives two variables of that name, which the API server refused.
@@ -201,7 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `AppHealthy` as `Unknown` when `apiHealthCheck` is on and `apiKeySecret` is unset. The condition was absent before (#835).
 - Turn the missing, cutoff, and upgrade searches on for a new Houndarr instance. The operator registered instances with all searches off, and reports a failed registration that Houndarr answered with a success status (#794).
 - Report a cross-app sync failure when the operator cannot read the API key Secret of an app. Bazarr no longer disables an integration for that reason (#789).
-- Turn off the Transmission RPC IP whitelist by default. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN.
+- Turn off the Transmission RPC IP whitelist when the app has credentials. A whitelisted client is exempt from the RPC credentials, so `adminCredentials` did not apply to localhost or the LAN (#891).
 - Fix the Transmission self-heal skipping completed torrents whose data was deleted. Detection now matches any local-error torrent. Removal still requires a 0% torrent after verify (#840).
 - Hold back Transmission torrents when every torrent in their download directory reports missing data. The directory may be unmounted. The condition reason is `DownloadDirUnavailable` (#840).
 - Report a torrent without a `hashString` as `Unknown`, not as a clean pass (#840).

@@ -2863,7 +2863,7 @@ fn test_networkpolicy_cleanuparr_bootstrap_ready_opens_normal_ingress() {
         "Bootstrap-ready Cleanuparr should have the normal same-namespace ingress rule"
     );
 
-    // Should NOT have the operator-only rule
+    // The operator rule stays, beside the same-namespace rule (#1150).
     let operator_rule = ingress.iter().find(|r| {
         r.from.as_ref().is_some_and(|peers| {
             peers.iter().any(|p| {
@@ -2877,8 +2877,8 @@ fn test_networkpolicy_cleanuparr_bootstrap_ready_opens_normal_ingress() {
         })
     });
     assert!(
-        operator_rule.is_none(),
-        "Bootstrap-ready Cleanuparr should not have the operator-only ingress rule"
+        operator_rule.is_some(),
+        "the operator must reach a bootstrap-ready Cleanuparr"
     );
 }
 
@@ -2923,7 +2923,7 @@ fn test_networkpolicy_cleanuparr_bootstrap_no_operator_namespace_falls_back() {
 }
 
 #[test]
-fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
+fn test_networkpolicy_non_cleanuparr_admits_operator_and_namespace() {
     let app = ServarrApp {
         metadata: ObjectMeta {
             name: Some("sonarr".into()),
@@ -2958,7 +2958,7 @@ fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
         "Non-Cleanuparr app should have normal ingress rules regardless of operator_namespace"
     );
 
-    // Should NOT have the operator-only rule
+    // The operator rule stays, beside the same-namespace rule (#1150).
     let operator_rule = ingress.iter().find(|r| {
         r.from.as_ref().is_some_and(|peers| {
             peers.iter().any(|p| {
@@ -2971,10 +2971,8 @@ fn test_networkpolicy_non_cleanuparr_ignores_operator_namespace() {
             })
         })
     });
-    assert!(
-        operator_rule.is_none(),
-        "Non-Cleanuparr app should not have the operator-only ingress rule"
-    );
+    assert!(operator_rule.is_some(), "the operator must reach a Sonarr");
+    assert!(ingress.len() > 1, "the normal rules stay");
 }
 
 // ---------------------------------------------------------------------------
