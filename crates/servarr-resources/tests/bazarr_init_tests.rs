@@ -135,8 +135,9 @@ fn a_hand_made_key_reads_back_as_the_same_string() {
         "true",
         "null",
         "1_000",
-        "a: b",
-        "a #b",
+        "a:b",
+        "#a",
+        "@int5",
         "[a]",
         "it's",
         "a\\b",
@@ -159,9 +160,22 @@ fn a_line_break_at_the_end_of_the_key_is_dropped() {
 }
 
 #[test]
-fn a_key_with_a_line_break_inside_fails_and_names_the_secret() {
+fn a_key_that_an_http_header_cannot_hold_fails_and_names_the_secret() {
     let script = include_str!("../src/configmap/bazarr-init.sh");
-    for key in ["a\nb", "a\rb", "\n"] {
+    let keys = [
+        "a\nb",
+        "a\rb",
+        "\n",
+        "a b",
+        "a: b",
+        "a #b",
+        " a",
+        "a ",
+        "a\tb",
+        "a\u{1}b",
+        "caf\u{e9}",
+    ];
+    for key in keys {
         let output = Command::new("sh")
             .args(["-c", script])
             .env("BAZARR_API_KEY", key)
@@ -174,4 +188,53 @@ fn a_key_with_a_line_break_inside_fails_and_names_the_secret() {
             "{key:?}"
         );
     }
+}
+
+proptest::proptest! {
+    // Each case starts a shell twice for each shape, so the count stays low.
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn each_visible_ascii_key_reads_back(key in "[!-~]{1,48}") {
+        for existing in [None, Some("auth:\n  apikey: random\n")] {
+            proptest::prop_assert_eq!(read_back(&key, existing), key.clone());
+        }
+    }
+}
+
+#[test]
+fn the_init_container_names_the_secret_that_it_reads() {
+    let mut app = servarr_crds::ServarrApp::new(
+        "bazarr",
+        servarr_crds::ServarrAppSpec {
+            app: servarr_crds::AppType::Bazarr,
+            ..Default::default()
+        },
+    );
+    app.metadata.namespace = Some("media".into());
+    app.metadata.uid = Some("uid-bazarr".into());
+    let deployment = servarr_resources::deployment::build(&app, &Default::default())
+        .expect("build the deployment");
+    let pod = deployment
+        .spec
+        .and_then(|s| s.template.spec)
+        .expect("pod spec");
+    let init = pod
+        .init_containers
+        .unwrap_or_default()
+        .into_iter()
+        .find(|c| c.name == "bazarr-init")
+        .expect("bazarr-init");
+    let env = init.env.unwrap_or_default();
+    let named = env
+        .iter()
+        .find(|e| e.name == "BAZARR_API_KEY_SECRET")
+        .and_then(|e| e.value.clone());
+    let read = env
+        .iter()
+        .find(|e| e.name == "BAZARR_API_KEY")
+        .and_then(|e| e.value_from.as_ref()?.secret_key_ref.as_ref())
+        .map(|r| r.name.clone());
+    assert_eq!(named, read);
+    assert!(named.is_some());
 }

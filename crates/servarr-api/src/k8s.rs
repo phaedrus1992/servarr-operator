@@ -142,6 +142,8 @@ pub async fn read_secret_key(
     Ok(value)
 }
 
+const API_KEY_ENTRY: &str = "api-key";
+
 /// Read several keys of one Secret with one request, so all values come from one version.
 ///
 /// # Errors
@@ -170,6 +172,11 @@ pub async fn read_secret_keys<const N: usize>(
             name: secret_name.to_string(),
             key: key.to_string(),
         })?;
+        // A Secret that is made from a file often ends with a line break, which an HTTP
+        // header cannot hold. A password keeps each byte.
+        if key == API_KEY_ENTRY {
+            value.truncate(value.trim_end_matches(['\r', '\n']).len());
+        }
         if value.trim().is_empty() {
             return Err(SecretError::EmptyValue {
                 name: secret_name.to_string(),

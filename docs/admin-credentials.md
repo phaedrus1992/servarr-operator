@@ -141,7 +141,7 @@ healthy, and re-applied on every reconcile.
 | Jellyfin | Startup wizard (`POST /Startup/User`) on first run; `POST /Users/{id}/Password` thereafter |
 | Tautulli | `POST /api/v2?cmd=set_credentials` |
 | Seerr | `PUT /api/v1/auth/local` |
-| Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr changes some values before it stores them, so the operator refuses `true`, `false`, `None`, `null` and `undefined`, and a user name such as `007`, `+7` or `1_000`. After the write, the operator logs in with the account and reports a refused login |
+| Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr changes some values before it stores them, so the operator refuses `true`, `false`, `None`, `null` and `undefined`, and a user name such as `007`, `+7` or `1_000`. After the write, the operator logs in with the account and reports a refused login. An `api-key` Secret that you make for Bazarr must hold visible ASCII characters with no space |
 
 ### Transmission password at rest
 

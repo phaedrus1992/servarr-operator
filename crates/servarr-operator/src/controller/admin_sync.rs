@@ -396,7 +396,7 @@ impl Account<'_> {
     /// Bazarr takes the operator-managed API key.
     async fn bazarr(&self) -> Result<(), Failure> {
         if bazarr_account::bazarr_changes(&self.username, &self.password) {
-            warn!(app = %self.app.name_any(), "Bazarr cannot store the admin account, not set");
+            warn!(app = %self.app.name_any(), "admin-credentials: Bazarr cannot store the admin account, not set");
             return Err(Failure::Report(Box::new(Condition::fail(
                 condition_types::ADMIN_CREDENTIALS_CONFIGURED,
                 "UnusableCredentials",
@@ -408,9 +408,11 @@ impl Account<'_> {
             ))));
         }
         let secret = servarr_resources::common::child_name(self.app, "api-key");
-        let api_key = bazarr_account::bazarr_api_key(self.client, self.ns, &secret)
+        let api_key = servarr_api::read_secret_key(self.client, self.ns, &secret, "api-key")
             .await
             .map_err(|e| {
+                warn!(app = %self.app.name_any(), error = %e.public_summary(),
+                    "admin-credentials: cannot read the Bazarr API key");
                 let condition = unknown("ApiKeyReadError", e.public_summary(), self.now);
                 Failure::Report(Box::new(condition))
             })?;
@@ -425,10 +427,15 @@ impl Account<'_> {
             .login(&self.username, &self.password)
             .await
             .map_err(|e| match e {
-                servarr_api::ApiError::ApiResponse { status: 403, .. } => {
-                    Failure::Sync("Bazarr saved the account and then refused its login".into())
-                }
-                other => sync_failed(other),
+                servarr_api::ApiError::ApiResponse { status: 403, .. } => Failure::Sync(
+                    "Bazarr saved the account and then refused its login. Change the user \
+                         name or the password in the admin Secret"
+                        .into(),
+                ),
+                other => Failure::Sync(format!(
+                    "Bazarr saved the account, but the login check failed: {}",
+                    other.log_summary()
+                )),
             })
     }
 }

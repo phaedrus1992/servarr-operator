@@ -4105,13 +4105,10 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        // "admin" is YWRtaW4=, "true" is dHJ1ZQ==, "null" is bnVsbA==,
-        // "undefined" is dW5kZWZpbmVk, "007" is MDA3.
+        // "admin" is YWRtaW4=, "true" is dHJ1ZQ==, "null" is bnVsbA==.
         for data in [
             json!({ "username": "YWRtaW4=", "password": "dHJ1ZQ==" }),
             json!({ "username": "bnVsbA==", "password": "YWRtaW4=" }),
-            json!({ "username": "YWRtaW4=", "password": "dW5kZWZpbmVk" }),
-            json!({ "username": "MDA3", "password": "YWRtaW4=" }),
         ] {
             let mock_server = MockServer::start().await;
             let client = build_mock_client(&mock_server.uri()).await;

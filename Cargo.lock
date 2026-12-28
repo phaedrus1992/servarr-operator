@@ -3073,6 +3073,7 @@ dependencies = [
  "prometheus",
  "proptest",
  "rand 0.10.5",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",
