@@ -52,7 +52,7 @@ fn desired_hash(existing: Option<&str>, password: &str) -> String {
 }
 
 /// True when `secret` has an owner reference to `app`. The operator writes only Secrets it owns.
-fn is_owned_by(secret: &Secret, app: &ServarrApp) -> bool {
+pub(super) fn is_owned_by(secret: &Secret, app: &ServarrApp) -> bool {
     let Some(uid) = app.metadata.uid.as_ref() else {
         return false;
     };

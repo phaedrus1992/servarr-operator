@@ -126,7 +126,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Set the Bazarr admin password so that it opens the form login. The operator sent the MD5 of the password, which Bazarr hashed again. The operator now refuses `true`, `false`, `None` and `null`, which Bazarr cannot store (#1159).
+- Replace the pod on update when the app has a config volume. Two pods no longer write one database at the same time, which crashed a new Sonarr pod. An update now has a short break (#1167).
+- Say in the `ApiKeyRejected` message that a line break at the end of `api-key` causes it (#1175).
+- Add the Service names of SABnzbd to `host_whitelist`, so that SABnzbd accepts the calls of the operator. It answered 403 to each call. Names that you added stay, and a password with `&` or `#` now arrives whole (#1172).
+- Set up the Jellyfin admin account without an error on each later pass. A login that works is not changed. A new password is set with the old one, which the operator keeps in a `<app>-applied-admin` Secret (#1174).
+- Set the Tautulli admin login. The operator called a command that Tautulli does not have, and got 401. An init container now writes the login into `config.ini`, and the operator checks it. An app with nothing mounted at `/config` gets an empty volume there, so that the login or the API key still reaches it (#1173).
+- Set the Bazarr admin password so that it opens the form login. The operator sent the MD5 of the password, which Bazarr hashed again. The operator now refuses the values that Bazarr changes before it stores them: `true`, `false`, `None`, `null`, `undefined`, and a user name such as `007` or `1_000`. It also logs in after the write, and reports a refused login (#1159, #1162, #1163).
+- Accept a Bazarr API key of visible ASCII characters with no space, such as a base64 key that you made yourself. Another key stops the pod with a message that names the Secret. The operator and the Bazarr pod drop a line break at the end of an `api-key` value. Sonarr, Radarr, Lidarr and Prowlarr read the Secret themselves, so their `api-key` must hold no line break (#1164).
 - Fix SFTP on the file server on a node with a high open-file limit. The session used a full CPU and the client was disconnected. The image is now `1.10.0-r2` (#1155).
 - Set the Bazarr API key where Bazarr reads it, `auth.apikey`. Each call of the operator got HTTP 401, so Bazarr sync and the Bazarr admin credentials did not work. The Bazarr pod restarts at the upgrade, and an existing `config.yaml` gets the key (#1152).
 - Admit the operator pod in the NetworkPolicy of each app. A cluster-wide operator timed out on each API call where the network plugin enforces policy (#1150).

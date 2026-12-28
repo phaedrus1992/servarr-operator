@@ -14,5 +14,6 @@ hex = "=0.4.3"
 tracing.workspace = true
 
 [dev-dependencies]
+serde_yaml = { workspace = true }
 tempfile = "=3.27.0"
 proptest.workspace = true

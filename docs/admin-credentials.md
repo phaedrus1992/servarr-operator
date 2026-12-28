@@ -125,7 +125,7 @@ override pattern native to these apps:
 
 When the Secret is rotated, the operator computes a SHA-256 checksum of the credentials and
 writes it as a pod template annotation (`servarr.dev/admin-credentials-checksum`). The changed
-annotation triggers a rolling update, causing pods to restart and pick up the new
+annotation replaces the pod, with a short break, which causes the app to restart and pick up the new
 `secretKeyRef` values.
 
 ### API-configured apps
@@ -138,10 +138,10 @@ healthy, and re-applied on every reconcile.
 |-----|-----------|
 | SABnzbd | `GET /api?mode=set_config&section=misc&keyword=username/password` |
 | Transmission | `settings.json`, written at pod start. The operator checks the result through RPC |
-| Jellyfin | Startup wizard (`POST /Startup/User`) on first run; `POST /Users/{id}/Password` thereafter |
-| Tautulli | `POST /api/v2?cmd=set_credentials` |
+| Jellyfin | Startup wizard (`POST /Startup/User`) on first run. After that, the operator logs in with the account, and changes nothing when the login works. A new password goes to `POST /Users/{id}/Password` with the old one, which the operator keeps in the `<app>-applied-admin` Secret. A new user name is not supported |
+| Tautulli | An init container writes the user name and the password hash into `config.ini` at pod start. A changed Secret restarts the pod. The operator then checks the login with `POST /auth/signin` |
 | Seerr | `PUT /api/v1/auth/local` |
-| Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr cannot use `true`, `false`, `None` or `null` as a user name or a password |
+| Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr changes some values before it stores them, so the operator refuses `true`, `false`, `None`, `null` and `undefined`, and a user name such as `007`, `+7` or `1_000`. After the write, the operator logs in with the account and reports a refused login. An `api-key` Secret that you make for Bazarr must hold visible ASCII characters with no space |
 
 ### Transmission password at rest
 
@@ -175,8 +175,10 @@ kubectl patch secret media-admin -n servarr-system \
   --patch='{"stringData":{"password":"newpassword"}}'
 ```
 
-- **Servarr v3 apps** restart automatically (rolling update triggered by checksum annotation change).
-- **API-configured apps** pick up the new credentials on the next reconcile cycle (typically within seconds).
+- **Servarr v3 apps and Tautulli** restart automatically when the checksum annotation changes. The old pod stops before the new one starts.
+- **API-configured apps** pick up the new credentials on the next reconcile cycle (typically within seconds). After a successful login, the operator does not log in to Jellyfin or Tautulli again for an hour. After Jellyfin refuses a login, the operator also waits an hour. A changed Secret is checked at once.
+- **Tautulli** needs an image that holds the `hashing_passwords` module. Without it the pod does not start, so that Tautulli never starts with no login. When the app mounts nothing at `/config`, the pod gets an empty volume there, and the login is written again at each pod start.
+- **Jellyfin** keeps the last applied password, as plain text, in the `<app>-applied-admin` Secret. Delete that Secret if you remove `adminCredentials`.
 
 ---
 

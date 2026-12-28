@@ -47,6 +47,17 @@ impl LoginHolds {
         hold
     }
 
+    /// Forget each other wait whose key is equal to `key` up to the last `|`.
+    pub(crate) fn forget_others(&self, key: &str) {
+        let Some((app, _)) = key.rsplit_once('|') else {
+            return;
+        };
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.retain(|held, _| {
+            held == key || held.rsplit_once('|').is_none_or(|(other, _)| other != app)
+        });
+    }
+
     /// The wait of `key`. `None` when its login can run.
     pub(crate) fn held(&self, key: &str) -> Option<Hold> {
         let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -61,6 +72,43 @@ impl LoginHolds {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn forget_others_keeps_the_key_and_the_other_apps(
+            keys in proptest::collection::hash_set((0..3u8, 0..3u8), 1..8),
+            chosen in (0..3u8, 0..3u8),
+        ) {
+            let name = |(app, account): (u8, u8)| format!("{app}|url|{account}");
+            let holds = LoginHolds::default();
+            for key in &keys {
+                holds.hold(&name(*key), Duration::from_secs(3600));
+            }
+
+            holds.forget_others(&name(chosen));
+            holds.forget_others(&name(chosen));
+
+            for key in keys {
+                let kept = key.0 != chosen.0 || key == chosen;
+                prop_assert_eq!(holds.held(&name(key)).is_some(), kept);
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_account_forgets_the_waits_of_the_same_app_only() {
+        let holds = LoginHolds::default();
+        for key in ["uid|url|a", "uid|url|b", "other|url|a", "no-separator"] {
+            holds.hold(key, Duration::from_secs(3600));
+        }
+        holds.forget_others("uid|url|b");
+        holds.forget_others("no-separator");
+
+        assert!(holds.held("uid|url|a").is_none());
+        for key in ["uid|url|b", "other|url|a", "no-separator"] {
+            assert!(holds.held(key).is_some(), "{key}");
+        }
+    }
 
     proptest! {
         #[test]

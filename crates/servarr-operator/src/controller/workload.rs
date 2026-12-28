@@ -1,5 +1,6 @@
 //! The Deployment of an app.
 
+use super::deploy;
 use super::*;
 use crate::apply_error::apply_error;
 
@@ -11,7 +12,9 @@ pub(super) async fn apply(
     deployment: &Deployment,
 ) -> Result<Option<Action>, Error> {
     let api = Api::<Deployment>::namespaced(pass.client.clone(), &pass.ns);
-    delete_on_selector_change(pass, &api, deployment).await?;
+    if delete_before_apply(pass, &api, deployment).await? {
+        return Ok(Some(Action::requeue(Duration::from_secs(10))));
+    }
     subgen_sync::release_sync_env(&api, pass.app).await?;
     patch(pass, &api, deployment).await?;
 
@@ -39,41 +42,61 @@ async fn patch(
     Ok(())
 }
 
-/// `spec.selector.matchLabels` is immutable, and an `AppType` rename changes it (#44).
+/// Delete a Deployment that the apply cannot change. `deploy::must_recreate` gives the cases.
 ///
 /// The PVCs belong to the ServarrApp, so a delete of the Deployment keeps the data. A Deployment
 /// that this app does not own stays, and the apply reports the conflict.
-async fn delete_on_selector_change(
+async fn delete_before_apply(
     pass: &Pass<'_>,
     api: &Api<Deployment>,
     desired: &Deployment,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let existing = match api.get(&pass.name).await {
         Ok(existing) => existing,
-        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(()),
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(false),
         Err(e) => return Err(Error::Kube(e)),
     };
     let owned = existing
         .owner_references()
         .iter()
         .any(|r| Some(r.uid.as_str()) == pass.app.metadata.uid.as_deref());
-    if owned && selector(&existing) != selector(desired) {
+    if owned && deploy::must_recreate(&existing, desired) {
+        if existing.metadata.deletion_timestamp.is_some() {
+            pass.publish(TenantEvent {
+                type_: EventType::Warning,
+                reason: "WaitingForDelete",
+                note: TenantSafeMessage::new(
+                    "The old Deployment is not gone yet. A pod of it may be stuck",
+                ),
+                action: "Delete",
+            })
+            .await;
+            return Ok(true);
+        }
         warn!(
             name = %pass.name,
-            "Deployment selector changed (immutable field) — deleting to recreate"
+            "the selector of the Deployment changed, deleting it to create it again"
         );
-        api.delete(&pass.name, &DeleteParams::default())
+        // Foreground: the object stays until its pods are gone.
+        api.delete(&pass.name, &DeleteParams::foreground())
             .await
             .map_err(apply_error(format!(
-                "Deployment {} (the delete for its new selector)",
+                "Deployment {} (the delete before it is created again)",
+                pass.name
+            )))?;
+        return Ok(true);
+    } else if owned && deploy::must_switch_to_recreate(&existing, desired) {
+        let strategy = serde_json::json!({
+            "spec": { "strategy": { "type": "Recreate", "rollingUpdate": null } }
+        });
+        api.patch(&pass.name, &PatchParams::default(), &Patch::Merge(strategy))
+            .await
+            .map_err(apply_error(format!(
+                "Deployment {} (the change to the Recreate strategy)",
                 pass.name
             )))?;
     }
-    Ok(())
-}
-
-fn selector(deployment: &Deployment) -> Option<&std::collections::BTreeMap<String, String>> {
-    deployment.spec.as_ref()?.selector.match_labels.as_ref()
+    Ok(false)
 }
 
 enum Drift {

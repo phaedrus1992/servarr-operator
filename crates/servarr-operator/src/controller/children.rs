@@ -109,15 +109,15 @@ async fn apply_config_maps(pass: &Pass<'_>) -> Result<(), Error> {
 
 /// Create the API key Secret, and roll the pods when the admin Secret changes.
 ///
-/// The checksum annotation rolls the pods of Sonarr, Radarr, Lidarr and Prowlarr. Transmission gets no
-/// annotation, so a changed Secret takes effect at the next pod restart, and the credential check
-/// of each pass reports the difference.
+/// The checksum annotation rolls the pods of Sonarr, Radarr, Lidarr, Prowlarr and Tautulli.
+/// Transmission gets no annotation, so a changed Secret takes effect at the next pod restart,
+/// and the credential check of each pass reports the difference.
 async fn apply_secrets(pass: &Pass<'_>) -> Result<(), Error> {
     tracing::debug!(name = %pass.name, "ensuring API key secret");
     ensure_api_key_secret(pass.client, pass.app).await?;
     let rolls = matches!(
         pass.app.spec.app,
-        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr
+        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr | AppType::Tautulli
     );
     if rolls && let Some(ref credentials) = pass.app.spec.admin_credentials {
         let secret_name = &credentials.secret_name;
