@@ -59,6 +59,7 @@ mod discovery;
 use discovery::{
     DiscoveredApp, Discovery, discover_apps, pick_primary, unreadable_arr_apps, with_skipped_suffix,
 };
+mod applied_admin;
 mod bazarr_account;
 mod bazarr_sync;
 use bazarr_sync::sync_bazarr_apps;

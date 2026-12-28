@@ -333,10 +333,38 @@ impl Account<'_> {
 
     async fn jellyfin(&self) -> Result<(), Failure> {
         let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
-        client
-            .configure_admin(&self.username, &self.password)
+        let mut result = client
+            .configure_admin(&self.username, &self.password, None)
+            .await;
+        // Jellyfin needs the old password to set a new one, so read it only on a refusal.
+        if let Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) = result {
+            let previous = applied_admin::applied_password(self.client, self.app, self.ns)
+                .await
+                .map_err(|e| {
+                    warn!(app = %self.app.name_any(), error = %e.public_summary(),
+                        "admin-credentials: cannot read the applied password");
+                    let condition = unknown("SecretReadError", e.public_summary(), self.now);
+                    Failure::Report(Box::new(condition))
+                })?;
+            result = client
+                .configure_admin(&self.username, &self.password, previous.as_deref())
+                .await;
+        }
+        result.map_err(|e| match e {
+            servarr_api::ApiError::ApiResponse { status: 401, .. } => Failure::Sync(
+                "Jellyfin refuses the user name and the password of the admin Secret. Set \
+                 the same account in Jellyfin, and do not rename the user"
+                    .into(),
+            ),
+            other => sync_failed(other),
+        })?;
+        applied_admin::remember_password(self.client, self.app, self.ns, &self.password)
             .await
-            .map_err(sync_failed)
+            .map_err(|e| {
+                Failure::Sync(format!(
+                    "Jellyfin has the account, but the operator cannot keep it: {e}"
+                ))
+            })
     }
 
     async fn tautulli(&self) -> Result<(), Failure> {
