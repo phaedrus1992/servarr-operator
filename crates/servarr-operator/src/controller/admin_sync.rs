@@ -779,10 +779,12 @@ mod tests {
             .await;
     }
 
-    async fn jellyfin_pass(server: &MockServer) -> Option<Condition> {
+    /// One reconcile. The holds are global and a mock server can get the address of an earlier
+    /// one, so each test has its own `uid`.
+    async fn jellyfin_pass(server: &MockServer, uid: &str) -> Option<Condition> {
         let app: ServarrApp = serde_json::from_value(serde_json::json!({
             "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
-            "metadata": { "name": "app", "namespace": "test", "uid": "uid-app" },
+            "metadata": { "name": "app", "namespace": "test", "uid": uid },
             "spec": { "app": "Jellyfin", "adminCredentials": { "secretName": "admin" } }
         }))
         .expect("app");
@@ -817,7 +819,11 @@ mod tests {
         let server = jellyfin(200, status(404)).await;
         for password in ["first", "second", "first", "first"] {
             password_for_one_pass(&server, password).await;
-            let condition = jellyfin_pass(&server).await;
+            let condition = jellyfin_pass(
+                &server,
+                "a_password_that_returns_to_an_earlier_one_is_checked_again",
+            )
+            .await;
             assert_eq!(reason(condition).0, "True", "{password}");
         }
         // The last pass is inside the hour of the same password.
@@ -829,12 +835,26 @@ mod tests {
         for (login_status, first_pass) in [(200, "True"), (401, "False")] {
             let server = jellyfin(login_status, status(404)).await;
             password_for_one_pass(&server, "first").await;
-            assert_eq!(reason(jellyfin_pass(&server).await).0, first_pass);
+            assert_eq!(
+                reason(
+                    jellyfin_pass(
+                        &server,
+                        &format!("an_open_setup_wizard_ends_each_hold-{login_status}")
+                    )
+                    .await
+                )
+                .0,
+                first_pass
+            );
             assert_eq!(wizard_writes(&server).await, 0);
 
             open_the_wizard(&server).await;
             password_for_one_pass(&server, "first").await;
-            jellyfin_pass(&server).await;
+            jellyfin_pass(
+                &server,
+                &format!("an_open_setup_wizard_ends_each_hold-{login_status}"),
+            )
+            .await;
             assert_eq!(wizard_writes(&server).await, 1, "{login_status}");
         }
     }
@@ -844,7 +864,13 @@ mod tests {
         let server = jellyfin(401, status(404)).await;
         for _ in 0..2 {
             password_for_one_pass(&server, "first").await;
-            assert_eq!(reason(jellyfin_pass(&server).await).1, "SyncFailed");
+            assert_eq!(
+                reason(
+                    jellyfin_pass(&server, "a_refused_login_is_held_for_the_same_account").await
+                )
+                .1,
+                "SyncFailed"
+            );
         }
         assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 1);
     }
@@ -854,7 +880,17 @@ mod tests {
         let server = jellyfin(401, status(403)).await;
         for _ in 0..2 {
             password_for_one_pass(&server, "first").await;
-            assert_eq!(reason(jellyfin_pass(&server).await).1, "SecretReadError");
+            assert_eq!(
+                reason(
+                    jellyfin_pass(
+                        &server,
+                        "an_applied_password_that_cannot_be_read_sends_no_login"
+                    )
+                    .await
+                )
+                .1,
+                "SecretReadError"
+            );
         }
         assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 0);
     }
