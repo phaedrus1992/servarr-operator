@@ -434,6 +434,9 @@ pub fn operator_reserved_volume_names(spec: &super::ServarrAppSpec) -> Vec<&'sta
     if matches!(spec.app, super::AppType::Sabnzbd) {
         reserved.push("sabnzbd-scripts");
     }
+    if matches!(spec.app, super::AppType::Tautulli) && spec.admin_credentials.is_some() {
+        reserved.push("tautulli-scripts");
+    }
     reserved
 }
 

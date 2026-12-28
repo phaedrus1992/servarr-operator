@@ -1,5 +1,6 @@
 mod env;
 mod pod;
+mod tautulli;
 use env::build_env_vars;
 
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
@@ -504,6 +505,17 @@ fn build_volumes(app: &ServarrApp, persistence: &PersistenceSpec) -> Vec<Volume>
         });
     }
 
+    if matches!(app.spec.app, AppType::Tautulli) && app.spec.admin_credentials.is_some() {
+        volumes.push(Volume {
+            name: "tautulli-scripts".into(),
+            config_map: Some(ConfigMapVolumeSource {
+                name: common::child_name(app, "tautulli-config"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+
     // SABnzbd ConfigMap for host_whitelist
     if matches!(app.spec.app, AppType::Sabnzbd) {
         volumes.push(Volume {
@@ -969,6 +981,20 @@ fn build_init_containers(
             }]),
             ..Default::default()
         });
+    }
+
+    if matches!(app.spec.app, AppType::Tautulli)
+        && let Some(ref account) = app.spec.admin_credentials
+    {
+        init.push(tautulli::credentials_init(
+            image,
+            &account.secret_name,
+            SecurityContext {
+                run_as_user: Some(uid),
+                run_as_group: Some(gid),
+                ..security_context.clone()
+            },
+        ));
     }
 
     // SABnzbd host_whitelist init container

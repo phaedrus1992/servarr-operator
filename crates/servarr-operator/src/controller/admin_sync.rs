@@ -369,10 +369,18 @@ impl Account<'_> {
 
     async fn tautulli(&self) -> Result<(), Failure> {
         let client = servarr_api::TautulliClient::new(&self.base_url).map_err(sync_failed)?;
+        // The init container writes the login. This call checks that Tautulli takes it.
         client
-            .set_credentials(&self.username, &self.password)
+            .login(&self.username, &self.password)
             .await
-            .map_err(sync_failed)
+            .map_err(|e| match e {
+                servarr_api::ApiError::ApiResponse { status: 401, .. } => Failure::Sync(
+                    "Tautulli refuses the login of the admin Secret. The pod writes it at \
+                     start, so read the tautulli-credentials lines of the pod log"
+                        .into(),
+                ),
+                other => sync_failed(other),
+            })
     }
 
     async fn seerr(&self) -> Result<(), Failure> {

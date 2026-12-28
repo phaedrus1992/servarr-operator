@@ -117,7 +117,7 @@ async fn apply_secrets(pass: &Pass<'_>) -> Result<(), Error> {
     ensure_api_key_secret(pass.client, pass.app).await?;
     let rolls = matches!(
         pass.app.spec.app,
-        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr
+        AppType::Sonarr | AppType::Radarr | AppType::Lidarr | AppType::Prowlarr | AppType::Tautulli
     );
     if rolls && let Some(ref credentials) = pass.app.spec.admin_credentials {
         let secret_name = &credentials.secret_name;

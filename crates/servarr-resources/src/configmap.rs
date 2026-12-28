@@ -13,6 +13,7 @@ pub fn build(app: &ServarrApp) -> Option<ConfigMap> {
     match app.spec.app {
         AppType::Transmission => build_transmission(app),
         AppType::Sabnzbd => build_sabnzbd(app),
+        AppType::Tautulli => build_tautulli(app),
         _ => None,
     }
 }
@@ -144,6 +145,26 @@ fn build_sabnzbd(app: &ServarrApp) -> Option<ConfigMap> {
             ..Default::default()
         },
         data: Some(data),
+        ..Default::default()
+    })
+}
+
+/// The script that writes the admin login into the config.ini of Tautulli.
+fn build_tautulli(app: &ServarrApp) -> Option<ConfigMap> {
+    app.spec.admin_credentials.as_ref()?;
+    let name = common::child_name(app, "tautulli-config");
+    Some(ConfigMap {
+        metadata: ObjectMeta {
+            name: Some(name),
+            namespace: Some(common::app_namespace(app)),
+            labels: Some(common::labels(app)),
+            owner_references: Some(vec![common::owner_reference(app)]),
+            ..Default::default()
+        },
+        data: Some(BTreeMap::from([(
+            "tautulli-credentials.py".to_string(),
+            include_str!("configmap/tautulli-credentials.py").to_string(),
+        )])),
         ..Default::default()
     })
 }

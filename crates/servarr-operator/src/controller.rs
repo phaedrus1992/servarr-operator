@@ -7829,9 +7829,10 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        Mock::given(method("GET"))
-            .and(path("/api/v2"))
-            .respond_with(ResponseTemplate::new(200))
+        Mock::given(method("POST"))
+            .and(path("/auth/signin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "success" })))
+            .expect(1)
             .mount(&mock_server)
             .await;
 
