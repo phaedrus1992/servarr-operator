@@ -693,7 +693,7 @@ spec:
 | `hostWhitelist` | `[]string` | `[]` |
 | `tarUnpack` | `bool` | `false` |
 
-`hostWhitelist` lists hostnames SABnzbd should accept connections from (required for reverse proxy setups). The operator also adds the names of the Service. A name that you add in SABnzbd stays, and a name that you remove from `hostWhitelist` is removed at the next pod start. The pod writes `sabnzbd.ini` as the app user, so that user must be able to write `/config`. On NFS or `hostPath`, give the directory to the `uid` and `gid` of the app. `tarUnpack` installs compression tools and adds a post-processing script for automatic archive unpacking.
+`hostWhitelist` lists hostnames SABnzbd should accept connections from (required for reverse proxy setups). The operator also adds the names of the Service. A name that you add in SABnzbd stays, and a name that you remove from `hostWhitelist` is removed at the next pod start, unless `sabnzbd.ini` already held it before the operator added it. The pod writes `sabnzbd.ini` as the app user, so that user must be able to write `/config`. On NFS or `hostPath`, give the directory to the `uid` and `gid` of the app. `tarUnpack` installs compression tools and adds a post-processing script for automatic archive unpacking.
 
 ```yaml
 spec:

@@ -127,7 +127,15 @@ impl JellyfinClient {
             .send()
             .await
             .map_err(ApiError::from)?;
-        Ok(resp.status().as_u16() == 200)
+        let status = resp.status();
+        // A server that starts answers 503, which says nothing about the wizard.
+        if status.is_server_error() {
+            return Err(ApiError::ApiResponse {
+                status: status.as_u16(),
+                body: String::new(),
+            });
+        }
+        Ok(status.as_u16() == 200)
     }
 
     /// Advance the startup wizard past step 1 (`POST /Startup/Configuration`).
@@ -444,6 +452,17 @@ mod tests {
             .mount(&server)
             .await;
         assert!(client(&server).startup_pending().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn startup_pending_is_an_error_while_the_server_starts() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/Startup/Configuration"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert!(client(&server).startup_pending().await.is_err());
     }
 
     #[tokio::test]

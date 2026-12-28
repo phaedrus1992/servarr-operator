@@ -73,6 +73,28 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    proptest! {
+        #[test]
+        fn forget_others_keeps_the_key_and_the_other_apps(
+            keys in proptest::collection::hash_set((0..3u8, 0..3u8), 1..8),
+            chosen in (0..3u8, 0..3u8),
+        ) {
+            let name = |(app, account): (u8, u8)| format!("{app}|url|{account}");
+            let holds = LoginHolds::default();
+            for key in &keys {
+                holds.hold(&name(*key), Duration::from_secs(3600));
+            }
+
+            holds.forget_others(&name(chosen));
+            holds.forget_others(&name(chosen));
+
+            for key in keys {
+                let kept = key.0 != chosen.0 || key == chosen;
+                prop_assert_eq!(holds.held(&name(key)).is_some(), kept);
+            }
+        }
+    }
+
     #[test]
     fn a_newer_account_forgets_the_waits_of_the_same_app_only() {
         let holds = LoginHolds::default();
@@ -99,8 +121,6 @@ mod tests {
                 holds.hold(&app.to_string(), Duration::from_secs(hours * 3600));
                 last[app] = hours * 3600;
             }
-
-            holds.forget_others("x|unrelated");
 
             for (app, wait) in last.into_iter().enumerate() {
                 let held = holds.held(&app.to_string());

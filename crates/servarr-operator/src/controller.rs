@@ -175,7 +175,10 @@ pub enum Error {
          operator can write its derived Secret"
     )]
     SecretNotOwned(String),
-    #[error("Secret {0} holds no readable password: delete it, so the operator writes it again")]
+    #[error(
+        "Secret {0} holds no readable password: set the admin Secret to the password that the \
+         app has now, then delete this Secret"
+    )]
     SecretUnreadable(String),
 }
 

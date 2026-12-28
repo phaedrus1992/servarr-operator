@@ -213,6 +213,27 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+        #[test]
+        fn any_api_key_arrives_as_it_is(key in "[ -~]{1,24}") {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            runtime.block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(query_param("apikey", key.as_str()))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "status": true })),
+                    )
+                    .mount(&server)
+                    .await;
+                let client = SabnzbdClient::new(&server.uri(), &key).expect("client");
+                client.set_config("misc", "username", "admin").await.expect("set_config");
+            });
+        }
+    }
+
     #[tokio::test]
     async fn set_config_calls_correct_endpoint() {
         let server = MockServer::start().await;

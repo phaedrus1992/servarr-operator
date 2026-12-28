@@ -1,57 +1,48 @@
-//! The init containers follow the volume that holds `/config`.
+//! The init containers write where the app reads.
 
-use k8s_openapi::api::core::v1::{Container, VolumeMount};
+use k8s_openapi::api::core::v1::{Container, EmptyDirVolumeSource, Volume, VolumeMount};
 
 const CONFIG: &str = "config";
-
-/// An init container that writes the login of the app. Without it the app starts open.
-const WRITES_LOGIN: &str = "tautulli-credentials";
+/// The volume that the app and an init container share when nothing else is at their path.
+const SCRATCH: &str = "config-scratch";
 
 pub(super) fn is_config_path(path: &str) -> bool {
     path.trim_end_matches('/') == "/config"
 }
 
-/// Point the `config` mount of each init container at what the app mounts at `/config`.
+/// Point each `config` mount of the init containers at what the app mounts at the same path.
 ///
-/// Persistence can drop the `config` volume and put an NFS mount there. With nothing at
-/// `/config`, a container that writes the config has nothing to write to.
-///
-/// # Errors
-///
-/// Nothing is mounted at `/config`, and an init container has to write the login there.
-pub(super) fn follow(init: &mut Vec<Container>, app_mounts: &[VolumeMount]) -> Result<(), String> {
-    if app_mounts.iter().any(|m| m.name == CONFIG) {
-        return Ok(());
-    }
-    let uses_config = |c: &Container| c.volume_mounts.iter().flatten().any(|m| m.name == CONFIG);
-    let Some(target) = app_mounts.iter().find(|m| is_config_path(&m.mount_path)) else {
-        if init
-            .iter()
-            .any(|c| c.name == WRITES_LOGIN && uses_config(c))
-        {
-            return Err(
-                "adminCredentials needs a volume at /config, and the app has none there. Keep \
-                 the config volume, or mount another volume at /config"
-                    .to_string(),
-            );
-        }
-        for container in init.iter().filter(|c| uses_config(c)) {
-            tracing::warn!(
-                container = %container.name,
-                "nothing is mounted at /config, so the init container does not run"
-            );
-        }
-        init.retain(|c| !uses_config(c));
-        return Ok(());
-    };
-    for mount in init
+/// Persistence can drop the `config` volume, mount it elsewhere, or put an NFS mount in its
+/// place. When the app mounts nothing at the path, the two share an empty volume that lasts as
+/// long as the pod, so the app reads what the init container wrote.
+pub(super) fn follow(
+    init: &mut [Container],
+    app_mounts: &mut Vec<VolumeMount>,
+    volumes: &mut Vec<Volume>,
+) {
+    let config_mounts = init
         .iter_mut()
         .flat_map(|c| c.volume_mounts.iter_mut().flatten())
-    {
-        if mount.name == CONFIG {
+        .filter(|m| m.name == CONFIG);
+    for mount in config_mounts {
+        let same_path = |m: &&VolumeMount| {
+            m.mount_path.trim_end_matches('/') == mount.mount_path.trim_end_matches('/')
+        };
+        if let Some(target) = app_mounts.iter().find(same_path) {
             mount.name.clone_from(&target.name);
             mount.sub_path.clone_from(&target.sub_path);
+            continue;
         }
+        volumes.push(Volume {
+            name: SCRATCH.into(),
+            empty_dir: Some(EmptyDirVolumeSource::default()),
+            ..Default::default()
+        });
+        mount.name = SCRATCH.into();
+        app_mounts.push(VolumeMount {
+            name: SCRATCH.into(),
+            mount_path: mount.mount_path.clone(),
+            ..Default::default()
+        });
     }
-    Ok(())
 }

@@ -346,12 +346,17 @@ impl Account<'_> {
     async fn jellyfin(&self) -> Result<(), Failure> {
         let key = self.check_key();
         login_checks::forget_other_accounts(&key);
-        // A new config volume opens the setup wizard again, and this request needs no login.
-        if login_checks::PASSED.held(&key).is_some() && !self.jellyfin_wizard_is_open().await? {
-            return Ok(());
-        }
-        if let Some(hold) = login_checks::REFUSED.held(&key) {
-            return Err(jellyfin_refusal(&hold.retry_at));
+        let refused = login_checks::REFUSED.held(&key);
+        if refused.is_some() || login_checks::PASSED.held(&key).is_some() {
+            // A new config volume opens the setup wizard again. This request needs no login.
+            let wizard_is_open = servarr_api::JellyfinClient::new(&self.base_url)
+                .map_err(sync_failed)?
+                .startup_pending()
+                .await
+                .map_err(sync_failed)?;
+            if !wizard_is_open {
+                return refused.map_or(Ok(()), |hold| Err(jellyfin_refusal(&hold.retry_at)));
+            }
         }
         self.set_jellyfin_account(&key).await?;
         applied_admin::remember_password(self.client, self.app, self.ns, &self.password)
@@ -368,28 +373,18 @@ impl Account<'_> {
         Ok(())
     }
 
-    async fn jellyfin_wizard_is_open(&self) -> Result<bool, Failure> {
-        servarr_api::JellyfinClient::new(&self.base_url)
-            .map_err(sync_failed)?
-            .startup_pending()
-            .await
-            .map_err(sync_failed)
-    }
-
     async fn set_jellyfin_account(&self, key: &str) -> Result<(), Failure> {
+        // Jellyfin needs the old password to set a new one. A Secret that cannot be read stops
+        // the pass before a login, so no failed login counts against the account.
+        let previous = self.applied_password().await?;
         let client = servarr_api::JellyfinClient::new(&self.base_url).map_err(sync_failed)?;
         let mut result = client.configure_admin(&self.username, &self.password).await;
-        // Jellyfin needs the old password to set a new one, so read it only on a refusal.
-        if let Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) = result {
-            // The login failed, so the hold applies to a failed read also.
-            let previous = self.applied_password().await.inspect_err(|_| {
-                login_checks::wait(&login_checks::REFUSED, key);
-            })?;
-            if let Some(old) = previous.filter(|old| *old != self.password) {
-                result = client
-                    .change_password(&self.username, &old, &self.password)
-                    .await;
-            }
+        if let Err(servarr_api::ApiError::ApiResponse { status: 401, .. }) = result
+            && let Some(old) = previous.filter(|old| *old != self.password)
+        {
+            result = client
+                .change_password(&self.username, &old, &self.password)
+                .await;
         }
         result.map_err(|e| match e {
             servarr_api::ApiError::ApiResponse { status: 401, .. } => {
@@ -628,12 +623,13 @@ mod tests {
 
     #[tokio::test]
     async fn each_failed_step_names_its_reason() {
+        // Jellyfin reads the applied password before it logs in.
         for (app_type, account, expected) in [
             ("Jellyfin", false, ("Unknown", "SecretReadError")),
             ("Sabnzbd", true, ("False", "NoApiKey")),
             ("Seerr", true, ("False", "NoApiKey")),
             ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
-            ("Jellyfin", true, ("False", "SyncFailed")),
+            ("Jellyfin", true, ("Unknown", "SecretReadError")),
             ("Tautulli", true, ("False", "SyncFailed")),
             ("Sonarr", true, ("False", "SyncFailed")),
             ("Transmission", true, ("False", "SyncFailed")),
@@ -800,6 +796,22 @@ mod tests {
         requests.iter().filter(|r| r.url.path() == wanted).count()
     }
 
+    async fn wizard_writes(server: &MockServer) -> usize {
+        let requests = server.received_requests().await.expect("requests");
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/Startup/Configuration")
+            .count()
+    }
+
+    async fn open_the_wizard(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/Startup/Configuration"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn a_password_that_returns_to_an_earlier_one_is_checked_again() {
         let server = jellyfin(200, status(404)).await;
@@ -813,29 +825,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_open_setup_wizard_ends_the_hold_of_a_passed_login() {
-        let server = jellyfin(200, status(404)).await;
-        password_for_one_pass(&server, "first").await;
-        assert_eq!(reason(jellyfin_pass(&server).await).0, "True");
+    async fn an_open_setup_wizard_ends_each_hold() {
+        for (login_status, first_pass) in [(200, "True"), (401, "False")] {
+            let server = jellyfin(login_status, status(404)).await;
+            password_for_one_pass(&server, "first").await;
+            assert_eq!(reason(jellyfin_pass(&server).await).0, first_pass);
+            assert_eq!(wizard_writes(&server).await, 0);
 
-        Mock::given(method("GET"))
-            .and(path("/Startup/Configuration"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        password_for_one_pass(&server, "first").await;
-        jellyfin_pass(&server).await;
-        // The wizard starts with a second request to this path, which is its first write.
-        assert!(requests_to(&server, "/Startup/Configuration").await >= 3);
+            open_the_wizard(&server).await;
+            password_for_one_pass(&server, "first").await;
+            jellyfin_pass(&server).await;
+            assert_eq!(wizard_writes(&server).await, 1, "{login_status}");
+        }
     }
 
     #[tokio::test]
-    async fn a_refused_login_is_held_when_the_applied_password_cannot_be_read() {
-        let server = jellyfin(401, status(403)).await;
-        for expected in ["SecretReadError", "SyncFailed"] {
+    async fn a_refused_login_is_held_for_the_same_account() {
+        let server = jellyfin(401, status(404)).await;
+        for _ in 0..2 {
             password_for_one_pass(&server, "first").await;
-            assert_eq!(reason(jellyfin_pass(&server).await).1, expected);
+            assert_eq!(reason(jellyfin_pass(&server).await).1, "SyncFailed");
         }
         assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_applied_password_that_cannot_be_read_sends_no_login() {
+        let server = jellyfin(401, status(403)).await;
+        for _ in 0..2 {
+            password_for_one_pass(&server, "first").await;
+            assert_eq!(reason(jellyfin_pass(&server).await).1, "SecretReadError");
+        }
+        assert_eq!(requests_to(&server, "/Users/AuthenticateByName").await, 0);
     }
 }

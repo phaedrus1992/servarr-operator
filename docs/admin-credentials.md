@@ -177,7 +177,7 @@ kubectl patch secret media-admin -n servarr-system \
 
 - **Servarr v3 apps and Tautulli** restart automatically when the checksum annotation changes. The old pod stops before the new one starts.
 - **API-configured apps** pick up the new credentials on the next reconcile cycle (typically within seconds). After a successful login, the operator does not log in to Jellyfin or Tautulli again for an hour. After Jellyfin refuses a login, the operator also waits an hour. A changed Secret is checked at once.
-- **Tautulli** needs a volume at `/config` and an image that holds the `hashing_passwords` module. Without them the operator or the pod refuses to start it, so that it never starts with no login.
+- **Tautulli** needs an image that holds the `hashing_passwords` module. Without it the pod does not start, so that Tautulli never starts with no login. When the app mounts nothing at `/config`, the pod gets an empty volume there, and the login is written again at each pod start.
 - **Jellyfin** keeps the last applied password, as plain text, in the `<app>-applied-admin` Secret. Delete that Secret if you remove `adminCredentials`.
 
 ---

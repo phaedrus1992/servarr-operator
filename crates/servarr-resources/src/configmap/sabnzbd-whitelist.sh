@@ -24,11 +24,13 @@ if [ ! -f "$INI_FILE" ]; then
   printf '[misc]\n' >"$INI_FILE"
 fi
 
+TMP=""
+ADDED=""
+trap 'rm -f "$TMP" "$ADDED"' EXIT
+trap 'exit 1' HUP INT TERM
 TMP=$(mktemp "$INI_FILE.XXXXXX")
 ADDED=$(mktemp "$STATE.XXXXXX")
 export ADDED
-trap 'rm -f "$TMP" "$ADDED"' EXIT
-trap 'exit 1' HUP INT TERM
 # The copy takes the mode and the owner of the file.
 cp -p "$INI_FILE" "$TMP"
 awk '
@@ -97,4 +99,6 @@ else
   mv "$TMP" "$INI_FILE"
   echo "sabnzbd-whitelist: updated $INI_FILE"
 fi
-printf '%s\n' "$NEW" >"$STATE"
+TMP=$(mktemp "$STATE.XXXXXX")
+printf '%s\n' "$NEW" >"$TMP"
+mv "$TMP" "$STATE"

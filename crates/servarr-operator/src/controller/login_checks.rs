@@ -19,7 +19,8 @@ pub(super) static REFUSED: LazyLock<LoginHolds> = LazyLock::new(LoginHolds::defa
 
 /// One account on one app. A changed Secret is another key, so it is checked at once.
 pub(super) fn key(app: &ServarrApp, base_url: &str, username: &str, password: &str) -> String {
-    let digest = Sha256::digest(format!("{username}\0{password}"));
+    // The length keeps two accounts apart whatever characters they hold.
+    let digest = Sha256::digest(format!("{}:{username}{password}", username.len()));
     let uid = app.metadata.uid.as_deref().unwrap_or_default();
     format!("{uid}|{base_url}|{}", hex::encode(digest))
 }
@@ -34,4 +35,28 @@ pub(super) fn forget_other_accounts(key: &str) {
 /// Do not log in with this account for [`WAIT`]. Returns the time of the next attempt.
 pub(super) fn wait(holds: &LoginHolds, key: &str) -> String {
     holds.hold(key, WAIT).retry_at
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn a_nul_in_a_name_does_not_join_two_accounts() {
+        let app: ServarrApp = ServarrApp::new("app", Default::default());
+        assert_ne!(key(&app, "url", "a\0b", "c"), key(&app, "url", "a", "b\0c"));
+    }
+
+    proptest! {
+        #[test]
+        fn two_accounts_share_a_key_only_when_they_are_equal(
+            first in ("[a:0\u{0}]{0,4}", "[a:0\u{0}]{0,4}"),
+            second in ("[a:0\u{0}]{0,4}", "[a:0\u{0}]{0,4}"),
+        ) {
+            let app: ServarrApp = ServarrApp::new("app", Default::default());
+            let of = |(user, password): &(String, String)| key(&app, "url", user, password);
+            prop_assert_eq!(of(&first) == of(&second), first == second);
+        }
+    }
 }

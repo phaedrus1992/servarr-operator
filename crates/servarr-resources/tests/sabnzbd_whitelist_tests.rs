@@ -232,3 +232,65 @@ fn a_name_that_the_user_typed_stays_after_the_list_drops_it() {
     let text = std::fs::read_to_string(&ini).expect("read the file");
     assert_eq!(text, "[misc]\nhost_whitelist = mine, other, \n");
 }
+
+/// The names in the file after one run of the script for each list of `runs`.
+fn after_runs(typed: &[String], runs: &[Vec<String>]) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let ini = dir.path().join("sabnzbd.ini");
+    let existing = format!("[misc]\nhost_whitelist = {}\n", typed.join(", "));
+    std::fs::write(&ini, existing).expect("write the file");
+    let script = include_str!("../src/configmap/sabnzbd-whitelist.sh").replace(
+        "INI_FILE=/config/sabnzbd.ini",
+        &format!("INI_FILE='{}'", ini.display()),
+    );
+    for wanted in runs {
+        let status = Command::new("sh")
+            .args(["-c", &script, "whitelist", &wanted.join(", ")])
+            .status()
+            .expect("run the script");
+        assert!(status.success(), "{status}");
+    }
+    names(&std::fs::read_to_string(&ini).expect("read the file"))
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn a_typed_name_stays_and_a_dropped_name_goes(
+        typed in proptest::collection::vec("[a-c]{1,2}", 0..3),
+        runs in proptest::collection::vec(proptest::collection::vec("[a-d]{1,2}", 1..4), 1..4),
+    ) {
+        let found = after_runs(&typed, &runs);
+        let wanted = runs.last().expect("one run or more");
+        for name in typed.iter().chain(wanted) {
+            proptest::prop_assert!(found.contains(name), "{name} is not in {found:?}");
+        }
+        for name in &found {
+            proptest::prop_assert!(typed.contains(name) || wanted.contains(name), "{name} stays");
+        }
+    }
+}
+
+#[test]
+fn a_directory_that_cannot_be_written_names_the_user_that_needs_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).expect("make the directory");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("lock it");
+    let script = include_str!("../src/configmap/sabnzbd-whitelist.sh").replace(
+        "INI_FILE=/config/sabnzbd.ini",
+        &format!("INI_FILE='{}'", locked.join("sabnzbd.ini").display()),
+    );
+    let output = Command::new("sh")
+        .args(["-c", &script, "whitelist", "sab"])
+        .output()
+        .expect("run the script");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock it");
+
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("Give it to uid"), "{message}");
+}

@@ -61,6 +61,18 @@ async fn delete_before_apply(
         .iter()
         .any(|r| Some(r.uid.as_str()) == pass.app.metadata.uid.as_deref());
     if owned && deploy::must_recreate(&existing, desired) {
+        if existing.metadata.deletion_timestamp.is_some() {
+            pass.publish(TenantEvent {
+                type_: EventType::Warning,
+                reason: "WaitingForDelete",
+                note: TenantSafeMessage::new(
+                    "The old Deployment is not gone yet. A pod of it may be stuck",
+                ),
+                action: "Delete",
+            })
+            .await;
+            return Ok(true);
+        }
         warn!(
             name = %pass.name,
             "the selector of the Deployment changed, deleting it to create it again"

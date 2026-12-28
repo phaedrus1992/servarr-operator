@@ -132,8 +132,8 @@ pub fn build(
 
     let container_ports = build_container_ports(svc_spec, app);
     let has_host_port = container_ports.iter().any(|p| p.host_port.is_some());
-    let volume_mounts = build_volume_mounts(&persistence, app);
-    let volumes = build_volumes(app, &persistence);
+    let mut volume_mounts = build_volume_mounts(&persistence, app);
+    let mut volumes = build_volumes(app, &persistence);
     let env_vars = build_env_vars(app, &defaults, uid, gid, &persistence);
     let (container_security, pod_security) =
         build_security_contexts(security, app, &defaults, uid, gid);
@@ -151,7 +151,7 @@ pub fn build(
         build_ssh_bastion_init_containers(&mut init_containers, app, &image, &container_security);
     }
 
-    config_mount::follow(&mut init_containers, &volume_mounts)?;
+    config_mount::follow(&mut init_containers, &mut volume_mounts, &mut volumes);
 
     // SshBastion: override the image CMD to tell sshd which port to listen on.
     // panubo/sshd defaults to port 22 but operators configure port 2222 via
