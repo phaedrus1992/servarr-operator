@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 1.1.0 removes `UN_DELETE_DELAY` and the top-level `delete_delay` (set the delay on each instance), improves Syncthing support, and adds a command hook that can wait before extracting
 - **Cleanuparr**: `2.11.3` -> `2.11.5`
 
+### Changed
+
+- Write Transmission `settings.json` with mode `0644` in place of `0660`, and set the config directory to `0755`. Each user that can reach the volume can read the file, which holds the salted hash of the RPC password.
+
 ### Fixed
 
 - Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
