@@ -134,7 +134,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Set the admin login of Prowlarr and Lidarr. The operator called an API that they don't have, so both ran with no login (#1181).
 - Reach the API of Seerr. The Seerr sync never worked, and with it on, the delete of a Sonarr or Radarr never finished (#1182).
 - Update a Sonarr or Radarr that Seerr already has. Seerr refused each update with HTTP 400 (#1182).
-- Report `NotSupported` for `adminCredentials` on Seerr, which no call of the Seerr API can apply. Finish the setup of Seerr in its web page (#1183).
+- Report `NotSupported` for `adminCredentials` on Seerr. The operator sets no Seerr login, and a stack default no longer reaches Seerr. Finish the setup of Seerr in its web page (#1183).
+- Keep what a user set in Seerr. An update changes only the fields of the operator, and the profile and folder only when `appConfig` gives them (#1182).
+- Keep the Seerr servers that a user added. `autoRemove` removes only a server whose host is a Service of the synced namespace (#1182).
+- Stop making a random API key Secret for Seerr, which Seerr refused. If you have one, put the key from Settings > General of Seerr into it (#1182).
 - Run the Maintainerr sync without an `apiKeySecret`. It waited for a Secret that nothing made (#1184).
 - Stop the Seerr ownership migration also for an existing claim or an NFS mount at `/app/config` under another volume name.
 - Add the Service names of SABnzbd to `host_whitelist`, so that SABnzbd accepts the calls of the operator. It answered 403 to each call. Names that you added stay, and a password with `&` or `#` now arrives whole (#1172).

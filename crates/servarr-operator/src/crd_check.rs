@@ -3,11 +3,10 @@
 //! silently-pruned field on the next server-side apply (#543).
 
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
-    CustomResourceDefinition, JSONSchemaProps, JSONSchemaPropsOrArray,
+    CustomResourceDefinition, JSONSchemaPropsOrArray,
 };
 use kube::{Api, Client};
 use servarr_api::k8s::kube_err_summary;
-use std::collections::BTreeMap;
 use tracing::warn;
 
 /// `v1.3.0` added `spec.apiHealthCheck` to both CRDs (the Transmission self-heal trigger) — a
@@ -60,7 +59,13 @@ fn staleness_reason(crd: &CustomResourceDefinition) -> Option<String> {
         .and_then(|spec| spec.properties.as_ref());
     // A MediaStack holds the fields of an app in each item of `spec.apps`.
     let (path, app) = match spec.and_then(|p| p.get("apps")) {
-        Some(apps) => (".spec.apps[]", item_properties(apps)),
+        Some(apps) => (
+            ".spec.apps[]",
+            match apps.items.as_ref() {
+                Some(JSONSchemaPropsOrArray::Schema(item)) => item.properties.as_ref(),
+                _ => None,
+            },
+        ),
         None => (".spec", spec),
     };
 
@@ -74,21 +79,30 @@ fn staleness_reason(crd: &CustomResourceDefinition) -> Option<String> {
     }
 }
 
-fn item_properties(array: &JSONSchemaProps) -> Option<&BTreeMap<String, JSONSchemaProps>> {
-    match array.items.as_ref()? {
-        JSONSchemaPropsOrArray::Schema(item) => item.properties.as_ref(),
-        JSONSchemaPropsOrArray::Schemas(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
         CustomResourceDefinitionSpec, CustomResourceDefinitionVersion, CustomResourceValidation,
+        JSONSchemaProps,
     };
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
     use kube::CustomResourceExt;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_mediastack_crd_without_the_field_in_its_apps_is_stale() {
+        let apps = JSONSchemaProps {
+            items: Some(JSONSchemaPropsOrArray::Schema(Box::default())),
+            ..Default::default()
+        };
+        let mut schema = schema_with_spec_properties(&[]);
+        if let Some(spec) = schema.properties.as_mut().and_then(|p| p.get_mut("spec")) {
+            spec.properties = Some(BTreeMap::from([("apps".to_string(), apps)]));
+        }
+        let reason = staleness_reason(&crd_with_schema(CR_VERSION, Some(schema)));
+        assert!(reason.is_some_and(|r| r.contains(".spec.apps[].apiHealthCheck")));
+    }
 
     #[test]
     fn the_crds_of_this_build_are_not_stale() {

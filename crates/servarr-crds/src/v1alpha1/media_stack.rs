@@ -349,7 +349,11 @@ impl StackApp {
             maintainerr_sync: self.maintainerr_sync.clone(),
             cleanuparr_sync: self.cleanuparr_sync.clone(),
             houndarr_sync: self.houndarr_sync.clone(),
-            admin_credentials: self.admin_credentials.clone().or(d.admin_credentials),
+            // Seerr takes no admin credentials, so it must not inherit the stack default.
+            admin_credentials: self.admin_credentials.clone().or_else(|| {
+                d.admin_credentials
+                    .filter(|_| !matches!(self.app, AppType::Seerr))
+            }),
         }
     }
 }

@@ -1383,6 +1383,10 @@ Seerr makes its own API key. Finish the setup of Seerr, copy the key from Settin
 | `autoRemove` | `bool` | `true` |
 
 When `autoRemove` is true, servers are removed from Seerr when their corresponding ServarrApp CRs are deleted.
+A server is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so a server that you added with another host stays.
+
+On a server that Seerr already has, the sync sets the name, host, port, key, SSL, 4K and default flags.
+It sets the profile and folder only when `appConfig` gives them.
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.

@@ -30,6 +30,11 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
         }
     };
 
+    // Seerr makes its own key, so a random one in the Secret cannot work.
+    if matches!(app.spec.app, AppType::Seerr) {
+        return Ok(());
+    }
+
     let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
 
     // Only create if the Secret does not already exist.
@@ -444,7 +449,9 @@ impl Account<'_> {
     }
 
     async fn seerr(&self) -> Result<(), Failure> {
-        // A Seerr has no user before its setup, and no call of its API sets a login (#1183).
+        // Seerr has no user before its setup, and it signs a user in by email, not by the
+        // user name of the Secret.
+        warn!(app = %self.app.name_any(), "admin-credentials: Seerr takes no adminCredentials");
         Err(Failure::Report(Box::new(Condition::fail(
             condition_types::ADMIN_CREDENTIALS_CONFIGURED,
             "NotSupported",
@@ -543,11 +550,11 @@ impl Account<'_> {
 }
 
 /// Resolve the API key for a `sync_admin_credentials` arm that authenticates with one
-/// (Sabnzbd, Seerr, the *arr family). Prefers the per-reconcile shared resolution (#525);
+/// (Sabnzbd, the *arr family). Prefers the per-reconcile shared resolution (#525);
 /// falls back to a direct Secret read when none was passed, so a caller that did not resolve
 /// it still gets the pre-#525 behavior. Returns `Ok(Some(key))` on success, `Ok(None)` when
 /// `apiKeySecret` is unset — the caller applies its own unset policy (an empty key for the *arr
-/// family, a `NoApiKey` failure for SABnzbd/Seerr) — or `Err(cond)` with the shared
+/// family, a `NoApiKey` failure for SABnzbd) — or `Err(cond)` with the shared
 /// `ApiKeyReadError` Condition when the Secret read failed.
 async fn sync_api_key(
     client: &Client,

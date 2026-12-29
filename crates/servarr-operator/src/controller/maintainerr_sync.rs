@@ -108,7 +108,7 @@ fn failure_text(failures: u32, failed: &[String], skipped: &[String], in_use: &[
     format!("{message}. In use: {}", in_use.join(", "))
 }
 
-/// A client with the operator-managed API key of Maintainerr.
+/// A client that sends the key of `apiKeySecret` when one is set, for Maintainerr.
 async fn maintainerr_client(
     client: &Client,
     maintainerr: &ServarrApp,
@@ -250,7 +250,13 @@ fn list_failed(step: &str, maintainerr: &str, e: &ApiError) -> TenantSafeMessage
     let summary = e.log_summary();
     error!(%maintainerr, step, error = %summary,
         "failed to list existing servers from Maintainerr; aborting sync to prevent duplicates");
-    TenantSafeMessage::new(format!("{step} failed: {summary}"))
+    let hint = match e {
+        ApiError::ApiResponse {
+            status: 401 | 403, ..
+        } => ". Put the API key of Maintainerr into a Secret and name it in apiKeySecret",
+        _ => "",
+    };
+    TenantSafeMessage::new(format!("{step} failed: {summary}{hint}"))
 }
 
 struct Target<'a> {

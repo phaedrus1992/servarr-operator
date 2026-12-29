@@ -53,18 +53,14 @@ pub(super) async fn sync_seerr_servers(
     let all_read = failed.is_empty() && keyless.is_empty();
 
     // Get existing server registrations
-    let existing_sonarr = seerr_client.list_sonarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Sonarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
-    let existing_radarr = seerr_client.list_radarr().await.map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to list Seerr Radarr servers: {}",
-            e.log_summary()
-        ))
-    })?;
+    let existing_sonarr = seerr_client
+        .list_sonarr()
+        .await
+        .map_err(|e| list_failed("Sonarr", &e))?;
+    let existing_radarr = seerr_client
+        .list_radarr()
+        .await
+        .map_err(|e| list_failed("Radarr", &e))?;
 
     // Get Seerr config for default profile/directory settings
     let seerr_config = match &seerr.spec.app_config {
@@ -142,12 +138,28 @@ pub(super) async fn sync_seerr_servers(
                         failed.push(format!("{}: the Seerr server has no id", existing.name));
                         continue;
                     };
-                    cross_app::record_failure(
-                        &mut failed,
-                        "update",
-                        &app.name,
-                        seerr_client.update_sonarr(id, settings).await.err(),
-                    );
+                    let profile_given = if is4k {
+                        sonarr_defaults.and_then(|d| d.four_k.as_ref()).is_some()
+                    } else {
+                        sonarr_defaults.is_some()
+                    };
+                    let optional = sonarr_defaults
+                        .and_then(|d| {
+                            if is4k {
+                                d.four_k.as_ref().and_then(|f| f.enable_season_folders)
+                            } else {
+                                d.enable_season_folders
+                            }
+                        })
+                        .map(|_| "enableSeasonFolders");
+                    let outcome = match owned_fields(&settings, profile_given, optional) {
+                        Ok(changes) => seerr_client.update_sonarr(id, changes).await,
+                        Err(e) => Err(servarr_api::ApiError::Transport {
+                            kind: "cannot encode the Seerr server",
+                            detail: e.to_string(),
+                        }),
+                    };
+                    cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
                     info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
                     cross_app::record_failure(
@@ -211,12 +223,30 @@ pub(super) async fn sync_seerr_servers(
                         failed.push(format!("{}: the Seerr server has no id", existing.name));
                         continue;
                     };
-                    cross_app::record_failure(
-                        &mut failed,
-                        "update",
-                        &app.name,
-                        seerr_client.update_radarr(id, settings).await.err(),
-                    );
+                    let profile_given = if is4k {
+                        radarr_defaults.and_then(|d| d.four_k.as_ref()).is_some()
+                    } else {
+                        radarr_defaults.is_some()
+                    };
+                    let optional = radarr_defaults
+                        .and_then(|d| {
+                            if is4k {
+                                d.four_k
+                                    .as_ref()
+                                    .and_then(|f| f.minimum_availability.as_ref())
+                            } else {
+                                d.minimum_availability.as_ref()
+                            }
+                        })
+                        .map(|_| "minimumAvailability");
+                    let outcome = match owned_fields(&settings, profile_given, optional) {
+                        Ok(changes) => seerr_client.update_radarr(id, changes).await,
+                        Err(e) => Err(servarr_api::ApiError::Transport {
+                            kind: "cannot encode the Seerr server",
+                            detail: e.to_string(),
+                        }),
+                    };
+                    cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
                     info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");
                     cross_app::record_failure(
@@ -236,7 +266,8 @@ pub(super) async fn sync_seerr_servers(
     if auto_remove && all_read {
         for existing in &existing_sonarr {
             let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_sonarr_keys.contains(&key) {
+            if made_by_operator(&existing.hostname, target_ns) && !synced_sonarr_keys.contains(&key)
+            {
                 let Some(id) = existing.id.map(|id| id as i32) else {
                     failed.push(format!("{}: the Seerr server has no id", existing.name));
                     continue;
@@ -252,7 +283,8 @@ pub(super) async fn sync_seerr_servers(
         }
         for existing in &existing_radarr {
             let key = (existing.hostname.clone(), existing.port as i32);
-            if !synced_radarr_keys.contains(&key) {
+            if made_by_operator(&existing.hostname, target_ns) && !synced_radarr_keys.contains(&key)
+            {
                 let Some(id) = existing.id.map(|id| id as i32) else {
                     failed.push(format!("{}: the Seerr server has no id", existing.name));
                     continue;
@@ -296,4 +328,97 @@ pub(super) async fn sync_seerr_servers(
     )
     .await;
     Ok(())
+}
+
+/// True when the operator can have made a server with this host: a Service of `namespace`.
+/// Every other server is one that a user added, and auto-remove keeps it.
+fn made_by_operator(hostname: &str, namespace: &str) -> bool {
+    hostname
+        .strip_suffix(".svc")
+        .and_then(|h| h.strip_suffix(namespace))
+        .is_some_and(|h| h.len() > 1 && h.ends_with('.'))
+}
+
+/// The fields of `settings` that an update sets. The user keeps the rest, and keeps the
+/// profile and the folder too when appConfig gives none.
+fn owned_fields<T: serde::Serialize>(
+    settings: &T,
+    profile_given: bool,
+    optional: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>, serde_json::Error> {
+    let mut fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::to_value(settings)?)?;
+    let always = [
+        "name",
+        "hostname",
+        "port",
+        "apiKey",
+        "useSsl",
+        "is4k",
+        "isDefault",
+    ];
+    let profile = ["activeProfileId", "activeProfileName", "activeDirectory"];
+    fields.retain(|key, _| {
+        always.contains(&key.as_str())
+            || (profile_given && profile.contains(&key.as_str()))
+            || optional == Some(key.as_str())
+    });
+    Ok(fields)
+}
+
+fn list_failed(kind: &str, error: &servarr_api::ApiError) -> TenantSafeMessage {
+    let hint = match error {
+        servarr_api::ApiError::ApiResponse {
+            status: 401 | 403, ..
+        } => ". Copy the API key from Settings > General of Seerr into the Secret of apiKeySecret",
+        _ => "",
+    };
+    TenantSafeMessage::new(format!(
+        "failed to list Seerr {kind} servers: {}{hint}",
+        error.log_summary()
+    ))
+}
+
+#[cfg(test)]
+mod server_field_tests {
+    use super::{made_by_operator, owned_fields};
+
+    #[test]
+    fn only_a_service_of_the_namespace_is_from_the_operator() {
+        assert!(made_by_operator("sonarr.media.svc", "media"));
+        for host in [
+            "sonarr",
+            "192.168.1.5",
+            "sonarr.example.com",
+            "sonarr.other.svc",
+            "sonarr.notmedia.svc",
+            ".media.svc",
+        ] {
+            assert!(!made_by_operator(host, "media"), "{host}");
+        }
+    }
+
+    #[test]
+    fn an_update_sets_the_profile_only_when_appconfig_gives_one() {
+        let settings = overseerr::models::RadarrSettings::default();
+        let without = owned_fields(&settings, false, None).expect("fields");
+        let mut keys: Vec<&str> = without.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "apiKey",
+                "hostname",
+                "is4k",
+                "isDefault",
+                "name",
+                "port",
+                "useSsl"
+            ]
+        );
+        let with = owned_fields(&settings, true, Some("minimumAvailability")).expect("fields");
+        for key in ["activeProfileId", "activeDirectory", "minimumAvailability"] {
+            assert!(with.contains_key(key), "{key}");
+        }
+    }
 }

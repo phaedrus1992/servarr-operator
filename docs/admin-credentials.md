@@ -106,6 +106,8 @@ spec:
 When `split4k: true` is set on a Sonarr or Radarr app, both the standard and the
 4K child instances inherit the same `adminCredentials` from the StackApp entry.
 
+A Seerr app does not inherit `defaults.adminCredentials`, because Seerr takes none.
+
 ---
 
 ## How Credentials Are Applied
@@ -114,19 +116,12 @@ The mechanism varies by app type.
 
 ### Servarr v3 apps (Sonarr, Radarr, Lidarr, Prowlarr)
 
-Credentials are injected as environment variables in the Deployment, using the double-underscore
-override pattern native to these apps:
+The operator writes the account with `PUT /api/v3/config/host` (Sonarr, Radarr) or
+`PUT /api/v1/config/host` (Lidarr, Prowlarr), with the authentication method `Forms`.
 
-| Env var | Source |
-|---------|--------|
-| `{APP}__AUTH__USERNAME` | `secret.username` |
-| `{APP}__AUTH__PASSWORD` | `secret.password` |
-| `{APP}__AUTH__METHOD`   | `Forms` (hardcoded) |
-
-When the Secret is rotated, the operator computes a SHA-256 checksum of the credentials and
-writes it as a pod template annotation (`servarr.dev/admin-credentials-checksum`). The changed
-annotation replaces the pod, with a short break, which causes the app to restart and pick up the new
-`secretKeyRef` values.
+When the Secret is rotated, the operator writes a checksum of the credentials as a pod template
+annotation (`servarr.dev/admin-credentials-checksum`). The changed annotation replaces the pod, with
+a short break, and the next pass writes the new account.
 
 ### API-configured apps
 

@@ -5583,7 +5583,6 @@ mod tests {
         let m_server = MockServer::start().await;
 
         let maintainerr = maintainerr_app_with_plex_sync(None);
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
         // The secret of this Seerr app does not exist.
         let seerr = json!([{
             "apiVersion": "servarr.dev/v1alpha1",
@@ -5604,6 +5603,21 @@ mod tests {
             message.contains("seerr my-seerr: cannot read the API key Secret"),
             "{message}"
         );
+    }
+
+    #[tokio::test]
+    async fn no_api_key_secret_is_made_for_seerr() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut app = make_test_app("my-seerr", "test", AppType::Seerr);
+        app.spec.api_key_secret = Some("seerr-key".to_string());
+
+        super::ensure_api_key_secret(&client, &app)
+            .await
+            .expect("no call to make");
+
+        let requests = mock_server.received_requests().await.expect("requests");
+        assert!(requests.is_empty(), "{requests:?}");
     }
 
     #[tokio::test]

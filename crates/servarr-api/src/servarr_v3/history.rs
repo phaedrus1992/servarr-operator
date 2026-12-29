@@ -129,7 +129,7 @@ impl ServarrClient {
     }
 
     async fn history_page(&self, number: i32) -> Result<Vec<RawRecord>, ApiError> {
-        // The client base is `api/v3/`, and Lidarr serves `api/v1/`.
+        // Lidarr serves `api/v1/`.
         let route = match self.kind {
             AppKind::Sonarr | AppKind::Radarr => "history",
             AppKind::Lidarr => "../v1/history",

@@ -1252,64 +1252,6 @@ mod seerr_client {
         let result = client.delete_radarr(3).await;
         assert!(result.is_ok());
     }
-
-    #[tokio::test]
-    async fn update_sonarr_returns_settings() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("PUT"))
-            .and(path("/api/v1/settings/sonarr/2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(make_sonarr_settings_json()))
-            .mount(&server)
-            .await;
-
-        let settings = overseerr::models::SonarrSettings::new(
-            "Sonarr Updated".to_string(),
-            "sonarr".to_string(),
-            8989.0,
-            "abc123".to_string(),
-            false,
-            1.0,
-            "Any".to_string(),
-            "/tv".to_string(),
-            false,
-            true,
-            true,
-        );
-
-        let client = SeerrClient::new(&server.uri(), "test-key");
-        let result = client.update_sonarr(2, settings).await.unwrap();
-        assert_eq!(result.name, "Sonarr Main");
-    }
-
-    #[tokio::test]
-    async fn update_radarr_returns_settings() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("PUT"))
-            .and(path("/api/v1/settings/radarr/4"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(make_radarr_settings_json()))
-            .mount(&server)
-            .await;
-
-        let settings = overseerr::models::RadarrSettings::new(
-            "Radarr Updated".to_string(),
-            "radarr".to_string(),
-            7878.0,
-            "xyz789".to_string(),
-            false,
-            1.0,
-            "Any".to_string(),
-            "/movies".to_string(),
-            false,
-            "released".to_string(),
-            true,
-        );
-
-        let client = SeerrClient::new(&server.uri(), "test-key");
-        let result = client.update_radarr(4, settings).await.unwrap();
-        assert_eq!(result.name, "Radarr Main");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1789,29 +1731,39 @@ async fn maintainerr_gets_a_key_header_only_when_there_is_a_key() {
 }
 
 #[tokio::test]
-async fn a_seerr_server_update_has_no_id_in_the_body() {
-    let server = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("PUT"))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-        .mount(&server)
-        .await;
-    let client = servarr_api::SeerrClient::new(&server.uri(), "key");
-    let sonarr = overseerr::models::SonarrSettings {
-        id: Some(3.0),
-        ..Default::default()
-    };
-    let radarr = overseerr::models::RadarrSettings {
-        id: Some(4.0),
-        ..Default::default()
-    };
-    // Only the request matters here, so the decode of the empty answer is not checked.
-    let _ = client.update_sonarr(3, sonarr).await;
-    let _ = client.update_radarr(4, radarr).await;
+async fn a_seerr_server_update_keeps_the_fields_that_it_does_not_set() {
+    for kind in ["sonarr", "radarr"] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(format!("/api/v1/settings/{kind}")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    { "id": 3, "name": "old", "tags": [7], "syncEnabled": true }
+                ])),
+            )
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path(format!(
+                "/api/v1/settings/{kind}/3"
+            )))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = servarr_api::SeerrClient::new(&server.uri(), "key");
+        let changes = serde_json::Map::from_iter([("name".to_string(), "new".into())]);
+        if kind == "sonarr" {
+            client.update_sonarr(3, changes).await.expect(kind);
+        } else {
+            client.update_radarr(3, changes).await.expect(kind);
+        }
 
-    let requests = server.received_requests().await.expect("requests");
-    assert_eq!(requests.len(), 2);
-    for request in requests {
-        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("json");
-        assert_eq!(body.get("id"), None, "{}", request.url);
+        let requests = server.received_requests().await.expect("requests");
+        let body: serde_json::Value = serde_json::from_slice(&requests[1].body).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({ "name": "new", "tags": [7], "syncEnabled": true })
+        );
     }
 }

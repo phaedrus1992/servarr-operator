@@ -1,4 +1,4 @@
-use crate::client::ApiError;
+use crate::client::{ApiError, HttpClient};
 use crate::sdk::sdk_client;
 
 /// Client for the Seerr settings API.
@@ -27,6 +27,32 @@ impl SeerrClient {
         Self { config }
     }
 
+    /// The SDK models drop the fields that they don't know, such as `tags`, and Seerr replaces
+    /// the whole server on a PUT. The merge is therefore on the JSON that Seerr returns.
+    async fn update_server(
+        &self,
+        kind: &str,
+        id: i32,
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ApiError> {
+        let key = self.config.api_key.as_ref().map(|k| k.key.as_str());
+        let http = HttpClient::new(&format!("{}/", self.config.base_path), key)?;
+        let path = format!("settings/{kind}");
+        let servers: Vec<serde_json::Map<String, serde_json::Value>> = http.get(&path).await?;
+        let mut server = servers
+            .into_iter()
+            .find(|s| s.get("id").and_then(serde_json::Value::as_f64) == Some(f64::from(id)))
+            .ok_or_else(|| ApiError::ApiResponse {
+                status: 404,
+                body: String::new(),
+            })?;
+        server.extend(changes);
+        // Seerr takes the id from the path, and refuses a body that has one.
+        server.remove("id");
+        let _: serde_json::Value = http.put(&format!("{path}/{id}"), &server).await?;
+        Ok(())
+    }
+
     /// List all Sonarr server registrations.
     pub async fn list_sonarr(&self) -> Result<Vec<overseerr::models::SonarrSettings>, ApiError> {
         overseerr::apis::settings_api::list_sonarr(&self.config)
@@ -44,20 +70,17 @@ impl SeerrClient {
             .map_err(ApiError::from)
     }
 
-    /// Update an existing Sonarr server registration.
+    /// Set `changes` on the stored Sonarr server `id`, and keep its other fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Seerr refuses a call or holds no server with this id.
     pub async fn update_sonarr(
         &self,
         id: i32,
-        settings: overseerr::models::SonarrSettings,
-    ) -> Result<overseerr::models::SonarrSettings, ApiError> {
-        // Seerr takes the id from the path, and refuses a body that has one.
-        let settings = overseerr::models::SonarrSettings {
-            id: None,
-            ..settings
-        };
-        overseerr::apis::settings_api::update_sonarr(&self.config, id, settings)
-            .await
-            .map_err(ApiError::from)
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ApiError> {
+        self.update_server("sonarr", id, changes).await
     }
 
     /// Remove a Sonarr server registration.
@@ -85,20 +108,17 @@ impl SeerrClient {
             .map_err(ApiError::from)
     }
 
-    /// Update an existing Radarr server registration.
+    /// Set `changes` on the stored Radarr server `id`, and keep its other fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Seerr refuses a call or holds no server with this id.
     pub async fn update_radarr(
         &self,
         id: i32,
-        settings: overseerr::models::RadarrSettings,
-    ) -> Result<overseerr::models::RadarrSettings, ApiError> {
-        // Seerr takes the id from the path, and refuses a body that has one.
-        let settings = overseerr::models::RadarrSettings {
-            id: None,
-            ..settings
-        };
-        overseerr::apis::settings_api::update_radarr(&self.config, id, settings)
-            .await
-            .map_err(ApiError::from)
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ApiError> {
+        self.update_server("radarr", id, changes).await
     }
 
     /// Remove a Radarr server registration.
