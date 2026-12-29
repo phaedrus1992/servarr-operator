@@ -151,7 +151,12 @@ pub fn build(
         build_ssh_bastion_init_containers(&mut init_containers, app, &image, &container_security);
     }
 
-    config_mount::follow(&mut init_containers, &mut volume_mounts, &mut volumes);
+    config_mount::follow(
+        &app.name_any(),
+        &mut init_containers,
+        &mut volume_mounts,
+        &mut volumes,
+    );
 
     // SshBastion: override the image CMD to tell sshd which port to listen on.
     // panubo/sshd defaults to port 22 but operators configure port 2222 via

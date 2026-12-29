@@ -267,26 +267,14 @@ pub fn build_unpackerr_init(app: &ServarrApp) -> Option<ConfigMap> {
     ] {
         if instance.is_some() {
             blocks.push_str(&format!(
-                "cat >> \"$CONFIG\" << UNPACKERR_INSTANCE_EOF\n[[{kind}]]\n  url = \"${{{url_env_var}}}\"\n  api_key = \"${{{api_key_env_var}}}\"\nUNPACKERR_INSTANCE_EOF\n",
+                "URL=$(toml_string {url_env_var} \"${{{url_env_var}}}\")\nKEY=$(toml_string {api_key_env_var} \"${{{api_key_env_var}}}\")\ncat >>\"$TMP\" <<UNPACKERR_INSTANCE_EOF\n[[{kind}]]\n  url = $URL\n  api_key = $KEY\nUNPACKERR_INSTANCE_EOF\n",
             ));
         }
     }
 
     let script = format!(
-        r#"#!/bin/sh
-set -eu
-CONFIG=/config/unpackerr.conf
-if [ -f "$CONFIG" ]; then
-  echo "unpackerr-init: config already exists, skipping"
-  exit 0
-fi
-mkdir -p "$(dirname "$CONFIG")"
-cat > "$CONFIG" << UNPACKERR_EOF
-[webserver]
-  metrics = true
-UNPACKERR_EOF
-{blocks}echo "unpackerr-init: wrote $CONFIG"
-"#
+        "{}{blocks}mv \"$TMP\" \"$CONFIG\"\necho \"unpackerr-init: wrote $CONFIG\"\n",
+        include_str!("configmap/unpackerr-init.sh")
     );
 
     Some(ConfigMap {

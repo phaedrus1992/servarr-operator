@@ -16,6 +16,7 @@ pub(super) async fn sync_prowlarr_apps(
     let sync = Registrar {
         api: prowlarr_client(client, prowlarr, base_url_override).await?,
         name: prowlarr.name_any(),
+        url: service_url(prowlarr)?,
     };
 
     // Discover apps in target namespace
@@ -98,6 +99,22 @@ async fn prowlarr_client(
             ))
         })?;
 
+    let url = match base_url_override {
+        Some(url) => url.to_owned(),
+        None => service_url(prowlarr)?,
+    };
+
+    servarr_api::ProwlarrClient::new(&url, &key).map_err(|e| {
+        TenantSafeMessage::new(format!(
+            "failed to create Prowlarr client: {}",
+            e.log_summary()
+        ))
+    })
+}
+
+/// The URL of the Service of this Prowlarr. The operator calls it, and so does each *arr app.
+fn service_url(prowlarr: &ServarrApp) -> Result<String, TenantSafeMessage> {
+    let ns = prowlarr.namespace().unwrap_or_else(|| "default".into());
     let name = servarr_resources::common::service_name(prowlarr);
     let defaults = servarr_crds::AppDefaults::try_for_app(&prowlarr.spec.app)
         .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
@@ -107,16 +124,7 @@ async fn prowlarr_client(
         .as_ref()
         .unwrap_or(&defaults.service)
         .url_port();
-    let url = base_url_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("http://{name}.{ns}.svc:{port}"));
-
-    servarr_api::ProwlarrClient::new(&url, &key).map_err(|e| {
-        TenantSafeMessage::new(format!(
-            "failed to create Prowlarr client: {}",
-            e.log_summary()
-        ))
-    })
+    Ok(format!("http://{name}.{ns}.svc:{port}"))
 }
 
 fn base_url(app: &ProwlarrApp) -> Option<&str> {
@@ -132,7 +140,7 @@ fn field<'a>(app: &'a ProwlarrApp, name: &str) -> Option<&'a str> {
 
 /// The registration that Prowlarr must hold for `app`, or `None` for a type that it
 /// cannot hold.
-fn registration(app: &DiscoveredApp) -> Option<ProwlarrApp> {
+fn registration(app: &DiscoveredApp, prowlarr_url: &str) -> Option<ProwlarrApp> {
     let (implementation, contract) = match app.app_type {
         AppType::Sonarr => ("Sonarr", "SonarrSettings"),
         AppType::Radarr => ("Radarr", "RadarrSettings"),
@@ -150,6 +158,8 @@ fn registration(app: &DiscoveredApp) -> Option<ProwlarrApp> {
         implementation: implementation.into(),
         config_contract: contract.into(),
         fields: vec![
+            // Without it Prowlarr sends `localhost`, which no *arr app can reach (#1178).
+            field("prowlarrUrl", prowlarr_url.to_owned()),
             field("baseUrl", app.base_url()),
             field("apiKey", app.api_key.clone()),
         ],
@@ -160,6 +170,7 @@ fn registration(app: &DiscoveredApp) -> Option<ProwlarrApp> {
 struct Registrar {
     api: servarr_api::ProwlarrClient,
     name: String,
+    url: String,
 }
 
 impl Registrar {
@@ -169,7 +180,7 @@ impl Registrar {
         held: Option<&ProwlarrApp>,
         failed: &mut Vec<String>,
     ) {
-        let Some(mut wanted) = registration(app) else {
+        let Some(mut wanted) = registration(app, &self.url) else {
             return;
         };
         let (verb, outcome) = match held {

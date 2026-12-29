@@ -132,7 +132,7 @@ impl JellyfinClient {
         if status.is_server_error() {
             return Err(ApiError::ApiResponse {
                 status: status.as_u16(),
-                body: String::new(),
+                body: resp.bounded_text().await.unwrap_or_default(),
             });
         }
         Ok(status.as_u16() == 200)
@@ -462,7 +462,11 @@ mod tests {
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;
-        assert!(client(&server).startup_pending().await.is_err());
+        let result = client(&server).startup_pending().await;
+        assert!(
+            matches!(result, Err(ApiError::ApiResponse { status: 503, .. })),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

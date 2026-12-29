@@ -42,6 +42,9 @@ async fn patch(
     Ok(())
 }
 
+/// Pods stop well inside this time, unless something holds them.
+const STUCK_AFTER_SECS: i64 = 300;
+
 /// Delete a Deployment that the apply cannot change. `deploy::must_recreate` gives the cases.
 ///
 /// The PVCs belong to the ServarrApp, so a delete of the Deployment keeps the data. A Deployment
@@ -61,16 +64,21 @@ async fn delete_before_apply(
         .iter()
         .any(|r| Some(r.uid.as_str()) == pass.app.metadata.uid.as_deref());
     if owned && deploy::must_recreate(&existing, desired) {
-        if existing.metadata.deletion_timestamp.is_some() {
-            pass.publish(TenantEvent {
-                type_: EventType::Warning,
-                reason: "WaitingForDelete",
-                note: TenantSafeMessage::new(
-                    "The old Deployment is not gone yet. A pod of it may be stuck",
-                ),
-                action: "Delete",
-            })
-            .await;
+        if let Some(deleted) = &existing.metadata.deletion_timestamp {
+            let waited = deleted
+                .0
+                .duration_until(k8s_openapi::jiff::Timestamp::now());
+            if waited.as_secs() > STUCK_AFTER_SECS {
+                pass.publish(TenantEvent {
+                    type_: EventType::Warning,
+                    reason: "WaitingForDelete",
+                    note: TenantSafeMessage::new(
+                        "The old Deployment is not gone yet. A pod of it may be stuck",
+                    ),
+                    action: "Delete",
+                })
+                .await;
+            }
             return Ok(true);
         }
         warn!(
