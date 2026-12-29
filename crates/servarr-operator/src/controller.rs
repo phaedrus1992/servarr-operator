@@ -5625,6 +5625,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_maintainerr_key_secret_names_the_fix() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut maintainerr = maintainerr_app_with_plex_sync(None);
+        maintainerr.spec.api_key_secret = Some("gone".to_string());
+
+        let message = sync_maintainerr_servers(&client, &maintainerr, "test", None)
+            .await
+            .expect_err("the Secret does not exist")
+            .to_string();
+
+        assert!(message.contains("or remove apiKeySecret"), "{message}");
+    }
+
+    #[tokio::test]
     async fn sync_maintainerr_no_plex_servarrapp_skips_plex() {
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
@@ -7135,7 +7150,7 @@ mod tests {
             "id": 9, "name": "old-sonarr", "hostname": "old-sonarr.test.svc",
             "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
             "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
-            "enableSeasonFolders": true, "isDefault": false
+            "enableSeasonFolders": true, "isDefault": true
         }, {
             "id": 10, "name": "by-hand", "hostname": "sonarr.example.com",
             "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
@@ -7146,6 +7161,10 @@ mod tests {
         // The discovered Sonarr is added.
         Mock::given(method("POST"))
             .and(path("/api/v1/settings/sonarr"))
+            // The default of the removed server goes to the new one.
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "isDefault": true }),
+            ))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,

@@ -121,7 +121,8 @@ async fn maintainerr_client(
             .await
             .map_err(|e| {
                 TenantSafeMessage::new(format!(
-                    "failed to read Maintainerr API key: {}",
+                    "failed to read Maintainerr API key: {}. Create the Secret {secret}, or remove \
+                     apiKeySecret, because Maintainerr needs no key",
                     e.public_summary()
                 ))
             })?,

@@ -82,6 +82,26 @@ pub(super) async fn sync_seerr_servers(
     let mut synced_radarr_keys: std::collections::HashSet<(String, i32)> =
         std::collections::HashSet::new();
 
+    // A server that this pass removes holds no default for the new one.
+    let removed = |hostname: &str, port: f64, app_type: AppType| {
+        auto_remove
+            && all_read
+            && cross_app::made_by_operator(hostname, target_ns)
+            && !discovered
+                .iter()
+                .any(|a| a.app_type == app_type && a.host == hostname && f64::from(a.port) == port)
+    };
+    let mut sonarr_default_held: std::collections::HashSet<bool> = existing_sonarr
+        .iter()
+        .filter(|s| s.is_default && !removed(&s.hostname, s.port, AppType::Sonarr))
+        .map(|s| s.is4k)
+        .collect();
+    let mut radarr_default_held: std::collections::HashSet<bool> = existing_radarr
+        .iter()
+        .filter(|s| s.is_default && !removed(&s.hostname, s.port, AppType::Radarr))
+        .map(|s| s.is4k)
+        .collect();
+
     for app in &discovered {
         let hostname = app.host.clone();
         let port = f64::from(app.port); // Seerr API uses f64 for port numbers
@@ -116,12 +136,6 @@ pub(super) async fn sync_seerr_servers(
                     )
                 };
 
-                // Only a main instance takes the default, and never from a server of the user.
-                let is_default = matches!(app.instance.as_deref(), None | Some("4k"))
-                    && !existing_sonarr
-                        .iter()
-                        .any(|s| s.is_default && s.is4k == is4k);
-
                 let settings = overseerr::models::SonarrSettings::new(
                     app.name.clone(),
                     hostname.clone(),
@@ -133,7 +147,7 @@ pub(super) async fn sync_seerr_servers(
                     root_folder,
                     is4k,
                     enable_season_folders,
-                    is_default,
+                    false,
                 );
 
                 let profile_given = if is4k {
@@ -168,6 +182,9 @@ pub(super) async fn sync_seerr_servers(
                     };
                     cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
+                    let mut settings = settings;
+                    settings.is_default =
+                        takes_default(&mut sonarr_default_held, app.instance.as_deref(), is4k);
                     info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
                     cross_app::record_failure(
                         &mut failed,
@@ -207,12 +224,6 @@ pub(super) async fn sync_seerr_servers(
                     )
                 };
 
-                // Only a main instance takes the default, and never from a server of the user.
-                let is_default = matches!(app.instance.as_deref(), None | Some("4k"))
-                    && !existing_radarr
-                        .iter()
-                        .any(|s| s.is_default && s.is4k == is4k);
-
                 let settings = overseerr::models::RadarrSettings::new(
                     app.name.clone(),
                     hostname.clone(),
@@ -224,7 +235,7 @@ pub(super) async fn sync_seerr_servers(
                     root_folder,
                     is4k,
                     minimum_availability,
-                    is_default,
+                    false,
                 );
 
                 let profile_given = if is4k {
@@ -261,6 +272,9 @@ pub(super) async fn sync_seerr_servers(
                     };
                     cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
+                    let mut settings = settings;
+                    settings.is_default =
+                        takes_default(&mut radarr_default_held, app.instance.as_deref(), is4k);
                     info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");
                     cross_app::record_failure(
                         &mut failed,
@@ -372,6 +386,16 @@ pub(super) fn key_hint(error: &servarr_api::ApiError) -> &'static str {
         } => ". Copy the API key from Settings > General of Seerr into the Secret of apiKeySecret",
         _ => "",
     }
+}
+
+/// True when a new server must be the default: a main instance, and no server of its kind
+/// (4K or not) holds the default. `held` then records it, so that one server takes it.
+fn takes_default(
+    held: &mut std::collections::HashSet<bool>,
+    instance: Option<&str>,
+    is4k: bool,
+) -> bool {
+    matches!(instance, None | Some("4k")) && held.insert(is4k)
 }
 
 fn list_failed(kind: &str, error: &servarr_api::ApiError) -> TenantSafeMessage {
