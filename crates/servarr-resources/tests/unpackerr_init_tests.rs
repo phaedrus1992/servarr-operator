@@ -90,3 +90,27 @@ proptest::proptest! {
         proptest::prop_assert_eq!(written(&url, &key), (url, key));
     }
 }
+
+#[test]
+fn a_user_other_than_the_writer_can_read_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temporary directory");
+    assert!(
+        run(dir.path(), "http://sonarr:8989", "abc")
+            .status
+            .success()
+    );
+    let file = std::fs::metadata(dir.path().join("unpackerr.conf")).expect("the file");
+    assert_eq!(file.permissions().mode() & 0o777, 0o644);
+}
+
+#[test]
+fn an_empty_key_is_refused_so_that_a_later_start_can_write_it() {
+    for key in ["", "\n"] {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let output = run(dir.path(), "http://sonarr:8989", key);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!dir.path().join("unpackerr.conf").exists(), "{key:?}");
+    }
+}

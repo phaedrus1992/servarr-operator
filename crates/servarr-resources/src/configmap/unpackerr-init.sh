@@ -5,9 +5,6 @@ set -eu
 # The character classes below mean ASCII.
 export LC_ALL=C
 CONFIG=/config/unpackerr.conf
-# The file holds the API keys of the *arr apps.
-umask 077
-
 NL='
 '
 CR=$(printf '\r')
@@ -22,7 +19,13 @@ toml_string() {
     return 1
     ;;
   esac
-  printf '"%s"' "$(printf '%s' "$value" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  if [ -z "$value" ]; then
+    echo "unpackerr-init: $1 is empty. Correct the Secret or the url" >&2
+    return 1
+  fi
+  # An assignment keeps the status of sed, so a failed sed stops the script.
+  escaped=$(printf '%s' "$value" | sed 's/\\/\\\\/g; s/"/\\"/g') || return 1
+  printf '"%s"' "$escaped"
 }
 
 if [ -f "$CONFIG" ]; then
@@ -30,10 +33,12 @@ if [ -f "$CONFIG" ]; then
   exit 0
 fi
 mkdir -p "$(dirname "$CONFIG")"
-# A start that fails leaves no file, so the next start writes it.
+# A start that fails leaves no unpackerr.conf, so the next start writes it.
 TMP=$(mktemp "$CONFIG.XXXXXX")
 trap 'rm -f "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
+# The app can run as another user than this container, and mktemp makes a private file.
+chmod 644 "$TMP"
 cat >"$TMP" <<UNPACKERR_EOF
 [webserver]
   metrics = true
