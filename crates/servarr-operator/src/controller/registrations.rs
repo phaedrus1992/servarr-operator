@@ -112,7 +112,7 @@ impl<'a> Records<'a> {
 /// The record of a registration whose app is gone.
 pub(super) struct Deleted {
     pub(super) name: String,
-    pub(super) id: String,
+    id: String,
     /// The address that the operator registered.
     pub(super) url: String,
 }
