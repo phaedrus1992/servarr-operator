@@ -10,7 +10,7 @@ pub(super) async fn sync_seerr_servers(
     recorder: &Recorder,
     obj_ref: &k8s_openapi::api::core::v1::ObjectReference,
     base_url_override: Option<&str>,
-) -> Result<(), TenantSafeMessage> {
+) -> Result<Vec<String>, TenantSafeMessage> {
     let seerr_name = seerr.name_any();
     let ns = seerr.namespace().unwrap_or_else(|| "default".into());
 
@@ -102,6 +102,9 @@ pub(super) async fn sync_seerr_servers(
         .map(|s| s.is4k)
         .collect();
 
+    // Servers that cannot take a request yet.
+    let mut unready: Vec<String> = Vec::new();
+
     for app in &discovered {
         let hostname = app.host.clone();
         let port = f64::from(app.port); // Seerr API uses f64 for port numbers
@@ -173,18 +176,21 @@ pub(super) async fn sync_seerr_servers(
                             }
                         })
                         .map(|_| "enableSeasonFolders");
+                    if !profile_given && existing.active_directory.is_empty() {
+                        unready.push(app.name.clone());
+                    }
                     let outcome = match owned_fields(&settings, profile_given, optional) {
                         Ok(changes) => seerr_client.update_sonarr(id, changes).await,
-                        Err(e) => Err(servarr_api::ApiError::Transport {
-                            kind: "cannot encode the Seerr server",
-                            detail: e.to_string(),
-                        }),
+                        Err(e) => Err(encoding_failed(&e)),
                     };
                     cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
                     let mut settings = settings;
                     settings.is_default =
                         takes_default(&mut sonarr_default_held, app.instance.as_deref(), is4k);
+                    if !profile_given {
+                        unready.push(app.name.clone());
+                    }
                     info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
                     cross_app::record_failure(
                         &mut failed,
@@ -263,18 +269,21 @@ pub(super) async fn sync_seerr_servers(
                             }
                         })
                         .map(|_| "minimumAvailability");
+                    if !profile_given && existing.active_directory.is_empty() {
+                        unready.push(app.name.clone());
+                    }
                     let outcome = match owned_fields(&settings, profile_given, optional) {
                         Ok(changes) => seerr_client.update_radarr(id, changes).await,
-                        Err(e) => Err(servarr_api::ApiError::Transport {
-                            kind: "cannot encode the Seerr server",
-                            detail: e.to_string(),
-                        }),
+                        Err(e) => Err(encoding_failed(&e)),
                     };
                     cross_app::record_failure(&mut failed, "update", &app.name, outcome.err());
                 } else {
                     let mut settings = settings;
                     settings.is_default =
                         takes_default(&mut radarr_default_held, app.instance.as_deref(), is4k);
+                    if !profile_given {
+                        unready.push(app.name.clone());
+                    }
                     info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");
                     cross_app::record_failure(
                         &mut failed,
@@ -356,7 +365,7 @@ pub(super) async fn sync_seerr_servers(
         },
     )
     .await;
-    Ok(())
+    Ok(unready)
 }
 
 /// The fields of `settings` that an update sets. The user keeps the rest, and keeps the
@@ -396,6 +405,13 @@ fn takes_default(
     is4k: bool,
 ) -> bool {
     matches!(instance, None | Some("4k")) && held.insert(is4k)
+}
+
+fn encoding_failed(error: &serde_json::Error) -> servarr_api::ApiError {
+    servarr_api::ApiError::Transport {
+        kind: "cannot encode the Seerr server",
+        detail: error.to_string(),
+    }
 }
 
 fn list_failed(kind: &str, error: &servarr_api::ApiError) -> TenantSafeMessage {

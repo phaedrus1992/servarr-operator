@@ -86,12 +86,13 @@ pub(super) async fn maybe_sync_seerr(
     let now = chrono_now();
     let result =
         sync_seerr_servers(client, app, target_ns, recorder, obj_ref, base_url_override).await;
+    let ok_message = seerr_synced(result.as_deref().unwrap_or_default());
     Some(result_to_condition(
-        result,
+        result.map(|_| ()),
         ConditionSpec {
             condition_type: condition_types::SEERR_SYNC_READY,
             ok_reason: "SyncComplete",
-            ok_message: TenantSafeMessage::new("Sonarr and Radarr servers synced into Seerr"),
+            ok_message,
             fail_reason: "SyncFailed",
             fail_log: "Seerr sync failed",
         },
@@ -214,6 +215,18 @@ pub(super) async fn maybe_sync_maintainerr(
         },
         &app.name_any(),
         &now,
+    ))
+}
+
+/// The message of a successful Seerr sync, which names each server that cannot take a request.
+fn seerr_synced(unready: &[String]) -> TenantSafeMessage {
+    let done = "Sonarr and Radarr servers synced into Seerr";
+    if unready.is_empty() {
+        return TenantSafeMessage::new(done);
+    }
+    TenantSafeMessage::new(format!(
+        "{done}. No profile or folder yet: {}. Set them in appConfig.seerr or in Seerr",
+        unready.join(", ")
     ))
 }
 

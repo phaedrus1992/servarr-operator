@@ -14,11 +14,6 @@ use crate::apply_error::apply_error;
 pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
     let ns = servarr_resources::common::app_namespace(app);
     let ns = ns.as_str();
-    // Cleanuparr generates its own key, so a random key made here never works. With
-    // adminCredentials, the bootstrap writes the key Secret after Cleanuparr returns its key (#785).
-    if matches!(app.spec.app, AppType::Cleanuparr) && app.spec.admin_credentials.is_some() {
-        return Ok(());
-    }
     // For Bazarr, the operator always manages the API key secret using a
     // deterministic name (<app-name>-api-key), regardless of apiKeySecret spec.
     let (secret_name, is_bazarr) = if matches!(app.spec.app, AppType::Bazarr) {
@@ -30,8 +25,12 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
         }
     };
 
-    // Seerr and Maintainerr make their own keys, so a random one in the Secret cannot work.
-    if matches!(app.spec.app, AppType::Seerr | AppType::Maintainerr) {
+    // These apps make their own keys, so a random one in the Secret cannot work. The Cleanuparr
+    // bootstrap writes the key Secret itself (#785).
+    if matches!(
+        app.spec.app,
+        AppType::Seerr | AppType::Maintainerr | AppType::Cleanuparr
+    ) {
         return Ok(());
     }
 

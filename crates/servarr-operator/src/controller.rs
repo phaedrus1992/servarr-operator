@@ -5005,6 +5005,71 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "sonarr.test.svc" },
+                "radarr": { "ip": "radarr.test.svc" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let mock_uri = mock_server.uri();
+        let result = sync_bazarr_apps(&client, &bazarr, "test", Some(&mock_uri)).await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn sync_bazarr_apps_keeps_links_that_a_user_set() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let bazarr = make_test_app("my-bazarr", "test", AppType::Bazarr);
+
+        // child_name(bazarr, "api-key") = "my-bazarr-api-key"
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/my-bazarr-api-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "my-bazarr-api-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": []
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Neither host is a Service of the namespace, so no write is made.
+        Mock::given(method("POST"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "192.168.1.5" },
+                "radarr": { "ip": "radarr.example.com" }
+            })))
+            .mount(&mock_server)
+            .await;
+
         let mock_uri = mock_server.uri();
         let result = sync_bazarr_apps(&client, &bazarr, "test", Some(&mock_uri)).await;
         assert!(result.is_ok());
@@ -5067,6 +5132,15 @@ mod tests {
             .and(path("/api/system/settings"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(2)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "sonarr.test.svc" },
+                "radarr": { "ip": "radarr.test.svc" }
+            })))
             .mount(&mock_server)
             .await;
 
@@ -6937,7 +7011,7 @@ mod tests {
         let obj_ref = seerr.object_ref(&());
         let uri = mock_server.uri();
         match sync_seerr_servers(&client, seerr, "test", &recorder, &obj_ref, Some(&uri)).await {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
     }

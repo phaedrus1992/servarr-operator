@@ -1386,7 +1386,9 @@ When `autoRemove` is true, servers are removed from Seerr when their correspondi
 A server is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so a server that you added with another host stays.
 
 On a server that Seerr already has, the sync sets the name, host, port, key, SSL and 4K flag.
-A new server becomes the default only when it is a main instance and no server of its kind is the default.
+A new server becomes the default only when it is a main instance, with no `instance` or with `4k`, and no server of its kind is the default.
+4K servers have their own default.
+The `SeerrSyncReady` message names each server that has no profile or folder yet.
 It sets the profile and folder only when `appConfig` gives them.
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.

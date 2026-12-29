@@ -137,6 +137,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Report `NotSupported` for `adminCredentials` on Seerr. The operator sets no Seerr login, and a stack default no longer reaches Seerr. Finish the setup of Seerr in its web page (#1183).
 - Keep what a user set in Seerr. An update changes only the fields of the operator, and the profile and folder only when `appConfig` gives them (#1182).
 - Remove a deleted app from Cleanuparr, Houndarr and Maintainerr. Turn it off with `autoRemove: false` in the sync block (#1185).
+- Name each Seerr server with no profile or folder in the `SeerrSyncReady` message (#1187).
+- Keep the tags and the sync level of a Prowlarr application on an update (#1188).
+- Stop making a random API key Secret for Cleanuparr, which makes its own (#1189).
+- Keep a Bazarr link to a Sonarr or Radarr that the operator does not manage (#1190).
 - Keep the Prowlarr applications that a user added. `autoRemove` removes only one whose host is a Service of the synced namespace (#1186).
 - Leave the Seerr default flag to the user, and give it to no second instance.
 - Keep the Seerr servers that a user added. `autoRemove` removes only a server whose host is a Service of the synced namespace (#1182).

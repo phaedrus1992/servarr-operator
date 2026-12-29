@@ -135,6 +135,28 @@ impl BazarrClient {
             .await
     }
 
+    /// The hosts of the Sonarr and the Radarr that Bazarr holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` on request failure, a non-2xx response or a body that is not JSON.
+    pub async fn arr_hosts(&self) -> Result<(String, String), ApiError> {
+        let url = format!("{}/api/system/settings", self.base_url);
+        let request = self.http.get(&url).header("X-API-KEY", &self.api_key);
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.bounded_text().await.unwrap_or_default();
+            return Err(ApiError::ApiResponse {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        let settings: serde_json::Value = response.bounded_json().await?;
+        let host = |kind: &str| settings[kind]["ip"].as_str().unwrap_or_default().to_owned();
+        Ok((host("sonarr"), host("radarr")))
+    }
+
     /// Disable Radarr in Bazarr.
     ///
     /// # Errors

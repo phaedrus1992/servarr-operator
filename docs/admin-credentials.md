@@ -108,6 +108,8 @@ When `split4k: true` is set on a Sonarr or Radarr app, both the standard and the
 
 A Seerr app does not inherit `defaults.adminCredentials`, because Seerr takes none.
 
+Cleanuparr and Houndarr take the account at their first setup, which the operator does for you.
+
 ---
 
 ## How Credentials Are Applied

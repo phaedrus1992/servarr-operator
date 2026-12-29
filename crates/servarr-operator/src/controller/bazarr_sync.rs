@@ -34,7 +34,8 @@ pub(super) async fn sync_bazarr_apps(
         .as_ref()
         .is_none_or(|s| s.auto_remove);
     if auto_remove {
-        disable_vanished(&bazarr_client, &bazarr.name_any(), &found, &mut failed).await;
+        let name = bazarr.name_any();
+        disable_vanished(&bazarr_client, &name, &found, target_ns, &mut failed).await;
     }
     if failed.is_empty() {
         return Ok(skipped);
@@ -170,9 +171,19 @@ async fn disable_vanished(
     bazarr: &BazarrClient,
     bazarr_name: &str,
     found: &Discovery,
+    namespace: &str,
     failed: &mut Vec<String>,
 ) {
-    if !exists(found, AppType::Sonarr) {
+    if exists(found, AppType::Sonarr) && exists(found, AppType::Radarr) {
+        return;
+    }
+    let (sonarr, radarr) = match bazarr.arr_hosts().await {
+        Ok(hosts) => hosts,
+        Err(e) => return keep_failure(Err(e), "read the settings", bazarr_name, failed),
+    };
+    // A link to a host that the operator does not manage is one that a user set.
+    let ours = |host: &str| cross_app::made_by_operator(host, namespace);
+    if !exists(found, AppType::Sonarr) && ours(&sonarr) {
         keep_failure(
             bazarr.disable_sonarr().await,
             "disable_sonarr",
@@ -180,7 +191,7 @@ async fn disable_vanished(
             failed,
         );
     }
-    if !exists(found, AppType::Radarr) {
+    if !exists(found, AppType::Radarr) && ours(&radarr) {
         keep_failure(
             bazarr.disable_radarr().await,
             "disable_radarr",
