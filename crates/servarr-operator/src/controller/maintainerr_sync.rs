@@ -115,15 +115,18 @@ async fn maintainerr_client(
     base_url_override: Option<&str>,
 ) -> Result<MaintainerrClient, TenantSafeMessage> {
     let ns = maintainerr.namespace().unwrap_or_else(|| "default".into());
-    let secret = servarr_resources::common::child_name(maintainerr, "api-key");
-    let key = servarr_api::read_secret_key(client, &ns, &secret, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Maintainerr API key: {}",
-                e.public_summary()
-            ))
-        })?;
+    // Maintainerr takes its calls with no key, so none is needed (#1184).
+    let key = match maintainerr.spec.api_key_secret.as_deref() {
+        Some(secret) => servarr_api::read_secret_key(client, &ns, secret, "api-key")
+            .await
+            .map_err(|e| {
+                TenantSafeMessage::new(format!(
+                    "failed to read Maintainerr API key: {}",
+                    e.public_summary()
+                ))
+            })?,
+        None => String::new(),
+    };
     let defaults = servarr_crds::AppDefaults::try_for_app(&maintainerr.spec.app)
         .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
     let service = maintainerr

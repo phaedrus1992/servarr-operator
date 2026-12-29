@@ -140,7 +140,7 @@ healthy, and re-applied on every reconcile.
 | Transmission | `settings.json`, written at pod start. The operator checks the result through RPC |
 | Jellyfin | Startup wizard (`POST /Startup/User`) on first run. After that, the operator logs in with the account, and changes nothing when the login works. A new password goes to `POST /Users/{id}/Password` with the old one, which the operator keeps in the `<app>-applied-admin` Secret. A new user name is not supported |
 | Tautulli | An init container writes the user name and the password hash into `config.ini` at pod start. A changed Secret restarts the pod. The operator then checks the login with `POST /auth/signin` |
-| Seerr | `PUT /api/v1/auth/local` |
+| Seerr | Not supported. Finish the setup in the web page of Seerr. The operator reports `AdminCredentialsConfigured=False` with reason `NotSupported` |
 | Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr changes some values before it stores them, so the operator refuses `true`, `false`, `None`, `null` and `undefined`, and a user name such as `007`, `+7` or `1_000`. After the write, the operator logs in with the account and reports a refused login. An `api-key` Secret that you make for Bazarr must hold visible ASCII characters with no space |
 
 ### Transmission password at rest

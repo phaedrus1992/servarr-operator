@@ -1126,7 +1126,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!([make_sonarr_settings_json()])),
@@ -1147,7 +1147,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(make_sonarr_settings_json()))
             .mount(&server)
             .await;
@@ -1177,7 +1177,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!([make_radarr_settings_json()])),
@@ -1198,7 +1198,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(make_radarr_settings_json()))
             .mount(&server)
             .await;
@@ -1228,7 +1228,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/settings/sonarr/5"))
+            .and(path("/api/v1/settings/sonarr/5"))
             .respond_with(ResponseTemplate::new(200).set_body_json(make_sonarr_settings_json()))
             .mount(&server)
             .await;
@@ -1243,7 +1243,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/settings/radarr/3"))
+            .and(path("/api/v1/settings/radarr/3"))
             .respond_with(ResponseTemplate::new(200).set_body_json(make_radarr_settings_json()))
             .mount(&server)
             .await;
@@ -1258,7 +1258,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("PUT"))
-            .and(path("/settings/sonarr/2"))
+            .and(path("/api/v1/settings/sonarr/2"))
             .respond_with(ResponseTemplate::new(200).set_body_json(make_sonarr_settings_json()))
             .mount(&server)
             .await;
@@ -1287,7 +1287,7 @@ mod seerr_client {
         let server = MockServer::start().await;
 
         Mock::given(method("PUT"))
-            .and(path("/settings/radarr/4"))
+            .and(path("/api/v1/settings/radarr/4"))
             .respond_with(ResponseTemplate::new(200).set_body_json(make_radarr_settings_json()))
             .mount(&server)
             .await;
@@ -1729,4 +1729,89 @@ async fn a_blank_secret_value_is_refused() {
         ),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn the_admin_login_goes_to_the_api_version_of_the_app() {
+    use servarr_api::{AppKind, ServarrClient};
+
+    for (kind, version) in [
+        (AppKind::Sonarr, "v3"),
+        (AppKind::Radarr, "v3"),
+        (AppKind::Lidarr, "v1"),
+        (AppKind::Prowlarr, "v1"),
+    ] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(format!(
+                "/api/{version}/config/host"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 1 })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path(format!(
+                "/api/{version}/config/host/1"
+            )))
+            .respond_with(wiremock::ResponseTemplate::new(202).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ServarrClient::new(&server.uri(), "key", kind).expect("client");
+        client
+            .configure_admin("admin", "secret")
+            .await
+            .expect(version);
+    }
+}
+
+#[tokio::test]
+async fn maintainerr_gets_a_key_header_only_when_there_is_a_key() {
+    for (key, sent) in [("", None), ("abc", Some("abc"))] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        let client = servarr_api::MaintainerrClient::new(&server.uri(), key).expect("client");
+        // Only the request matters here, so the decode of the empty answer is not checked.
+        let _ = client.list_sonarr().await;
+        let requests = server.received_requests().await.expect("requests");
+        let header = requests[0]
+            .headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(header, sent);
+    }
+}
+
+#[tokio::test]
+async fn a_seerr_server_update_has_no_id_in_the_body() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("PUT"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount(&server)
+        .await;
+    let client = servarr_api::SeerrClient::new(&server.uri(), "key");
+    let sonarr = overseerr::models::SonarrSettings {
+        id: Some(3.0),
+        ..Default::default()
+    };
+    let radarr = overseerr::models::RadarrSettings {
+        id: Some(4.0),
+        ..Default::default()
+    };
+    // Only the request matters here, so the decode of the empty answer is not checked.
+    let _ = client.update_sonarr(3, sonarr).await;
+    let _ = client.update_radarr(4, radarr).await;
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("json");
+        assert_eq!(body.get("id"), None, "{}", request.url);
+    }
 }

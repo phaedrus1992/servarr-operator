@@ -142,13 +142,11 @@ pub(super) async fn sync_seerr_servers(
                         failed.push(format!("{}: the Seerr server has no id", existing.name));
                         continue;
                     };
-                    let mut updated = settings;
-                    updated.id = existing.id;
                     cross_app::record_failure(
                         &mut failed,
                         "update",
                         &app.name,
-                        seerr_client.update_sonarr(id, updated).await.err(),
+                        seerr_client.update_sonarr(id, settings).await.err(),
                     );
                 } else {
                     info!(seerr = %seerr_name, app = %app.name, "adding Sonarr server to Seerr");
@@ -213,13 +211,11 @@ pub(super) async fn sync_seerr_servers(
                         failed.push(format!("{}: the Seerr server has no id", existing.name));
                         continue;
                     };
-                    let mut updated = settings;
-                    updated.id = existing.id;
                     cross_app::record_failure(
                         &mut failed,
                         "update",
                         &app.name,
-                        seerr_client.update_radarr(id, updated).await.err(),
+                        seerr_client.update_radarr(id, settings).await.err(),
                     );
                 } else {
                     info!(seerr = %seerr_name, app = %app.name, "adding Radarr server to Seerr");

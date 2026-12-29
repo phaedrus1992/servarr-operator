@@ -1,6 +1,3 @@
-use crate::bounded_body::BoundedBody;
-use serde::Serialize;
-
 use crate::client::ApiError;
 use crate::sdk::sdk_client;
 
@@ -13,13 +10,6 @@ pub struct SeerrClient {
     config: overseerr::apis::configuration::Configuration,
 }
 
-/// Request body for `PUT /api/v1/auth/local`.
-#[derive(Serialize)]
-struct LocalAuthRequest<'a> {
-    username: &'a str,
-    password: &'a str,
-}
-
 impl SeerrClient {
     /// Create a new Seerr API client.
     ///
@@ -28,7 +18,8 @@ impl SeerrClient {
     pub fn new(base_url: &str, api_key: &str) -> Self {
         let mut config = overseerr::apis::configuration::Configuration::new();
         config.client = sdk_client();
-        config.base_path = base_url.trim_end_matches('/').to_string();
+        // The SDK adds only the path of each route, such as `/settings/sonarr` (#1182).
+        config.base_path = format!("{}/api/v1", base_url.trim_end_matches('/'));
         config.api_key = Some(overseerr::apis::configuration::ApiKey {
             prefix: None,
             key: api_key.to_string(),
@@ -59,6 +50,11 @@ impl SeerrClient {
         id: i32,
         settings: overseerr::models::SonarrSettings,
     ) -> Result<overseerr::models::SonarrSettings, ApiError> {
+        // Seerr takes the id from the path, and refuses a body that has one.
+        let settings = overseerr::models::SonarrSettings {
+            id: None,
+            ..settings
+        };
         overseerr::apis::settings_api::update_sonarr(&self.config, id, settings)
             .await
             .map_err(ApiError::from)
@@ -95,6 +91,11 @@ impl SeerrClient {
         id: i32,
         settings: overseerr::models::RadarrSettings,
     ) -> Result<overseerr::models::RadarrSettings, ApiError> {
+        // Seerr takes the id from the path, and refuses a body that has one.
+        let settings = overseerr::models::RadarrSettings {
+            id: None,
+            ..settings
+        };
         overseerr::apis::settings_api::update_radarr(&self.config, id, settings)
             .await
             .map_err(ApiError::from)
@@ -107,41 +108,16 @@ impl SeerrClient {
             .map_err(ApiError::from)
             .map(|_| ())
     }
-
-    /// Configure local authentication via `PUT /api/v1/auth/local`.
-    ///
-    /// Sets the admin username and password for Seerr's local auth provider.
-    pub async fn setup_local_auth(&self, username: &str, password: &str) -> Result<(), ApiError> {
-        let url = format!("{}/api/v1/auth/local", self.config.base_path);
-        let body = LocalAuthRequest { username, password };
-        let resp = self
-            .config
-            .client
-            .put(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(ApiError::from)?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            let status = resp.status().as_u16();
-            let body = resp.bounded_text().await.unwrap_or_default();
-            Err(ApiError::ApiResponse { status, body })
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn seerr_client_new_constructs() {
         let client = SeerrClient::new("http://localhost:5055", "test-key");
-        assert_eq!(client.config.base_path, "http://localhost:5055");
+        assert_eq!(client.config.base_path, "http://localhost:5055/api/v1");
         assert!(client.config.api_key.is_some());
         let api_key = client.config.api_key.as_ref().unwrap();
         assert_eq!(api_key.key, "test-key");
@@ -151,35 +127,6 @@ mod tests {
     #[test]
     fn seerr_client_new_trims_trailing_slash() {
         let client = SeerrClient::new("http://localhost:5055/", "key");
-        assert_eq!(client.config.base_path, "http://localhost:5055");
-    }
-
-    #[tokio::test]
-    async fn setup_local_auth_calls_correct_endpoint() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/api/v1/auth/local"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = SeerrClient::new(&server.uri(), "test-key");
-        client.setup_local_auth("admin", "pass").await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn setup_local_auth_returns_error_on_failure() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/api/v1/auth/local"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("Unauthorized"))
-            .mount(&server)
-            .await;
-        let client = SeerrClient::new(&server.uri(), "test-key");
-        let err = client.setup_local_auth("admin", "wrong").await.unwrap_err();
-        match err {
-            ApiError::ApiResponse { status, .. } => assert_eq!(status, 401),
-            other => panic!("unexpected: {other}"),
-        }
+        assert_eq!(client.config.base_path, "http://localhost:5055/api/v1");
     }
 }

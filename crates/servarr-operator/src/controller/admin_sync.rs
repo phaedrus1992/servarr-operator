@@ -444,11 +444,16 @@ impl Account<'_> {
     }
 
     async fn seerr(&self) -> Result<(), Failure> {
-        let api_key = self.required_api_key("Seerr").await?;
-        servarr_api::SeerrClient::new(&self.base_url, &api_key)
-            .setup_local_auth(&self.username, &self.password)
-            .await
-            .map_err(sync_failed)
+        // A Seerr has no user before its setup, and no call of its API sets a login (#1183).
+        Err(Failure::Report(Box::new(Condition::fail(
+            condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+            "NotSupported",
+            TenantSafeMessage::new(
+                "Seerr takes no adminCredentials. Finish the setup in the web page of Seerr, \
+                 and remove adminCredentials from this app",
+            ),
+            self.now,
+        ))))
     }
 
     /// A 401 means that authentication is on and the operator holds no valid API key, for
@@ -637,7 +642,7 @@ mod tests {
         for (app_type, account, expected) in [
             ("Jellyfin", false, ("Unknown", "SecretReadError")),
             ("Sabnzbd", true, ("False", "NoApiKey")),
-            ("Seerr", true, ("False", "NoApiKey")),
+            ("Seerr", true, ("False", "NotSupported")),
             ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
             ("Jellyfin", true, ("Unknown", "SecretReadError")),
             ("Tautulli", true, ("False", "SyncFailed")),

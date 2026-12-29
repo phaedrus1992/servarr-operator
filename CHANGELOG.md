@@ -130,6 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Say in the `ApiKeyRejected` message that a line break at the end of `api-key` causes it (#1175).
 - Escape the API keys and URLs that Unpackerr gets, so that a quote or a backslash no longer makes `unpackerr.conf` invalid. A file that is already there stays as it is. Delete `/config/unpackerr.conf` to have a broken one written again (#1165).
 - Send Prowlarr the address of its own Service when the operator registers an app. The sync could not register any app, because Prowlarr sent `localhost:9696` to Sonarr, Radarr and Lidarr (#1178).
+- Stop the warning at startup that called the `mediastacks` CRD stale when it was current.
+- Set the admin login of Prowlarr and Lidarr. The operator called an API that they don't have, so both ran with no login (#1181).
+- Reach the API of Seerr. The Seerr sync never worked, and with it on, the delete of a Sonarr or Radarr never finished (#1182).
+- Update a Sonarr or Radarr that Seerr already has. Seerr refused each update with HTTP 400 (#1182).
+- Report `NotSupported` for `adminCredentials` on Seerr, which no call of the Seerr API can apply. Finish the setup of Seerr in its web page (#1183).
+- Run the Maintainerr sync without an `apiKeySecret`. It waited for a Secret that nothing made (#1184).
 - Stop the Seerr ownership migration also for an existing claim or an NFS mount at `/app/config` under another volume name.
 - Add the Service names of SABnzbd to `host_whitelist`, so that SABnzbd accepts the calls of the operator. It answered 403 to each call. Names that you added stay, and a password with `&` or `#` now arrives whole (#1172).
 - Set up the Jellyfin admin account without an error on each later pass. A login that works is not changed. A new password is set with the old one, which the operator keeps in a `<app>-applied-admin` Secret (#1174).
