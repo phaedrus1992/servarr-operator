@@ -102,5 +102,17 @@ pub fn operator_reserved_volume_names(spec: &ServarrAppSpec) -> Vec<&'static str
     if matches!(spec.app, AppType::Tautulli) && spec.admin_credentials.is_some() {
         reserved.push("tautulli-scripts");
     }
+    // The volume that an app gets when nothing is mounted where an init container writes.
+    if matches!(
+        spec.app,
+        AppType::Transmission
+            | AppType::Bazarr
+            | AppType::Unpackerr
+            | AppType::Sabnzbd
+            | AppType::Tautulli
+            | AppType::Seerr
+    ) {
+        reserved.push("config-scratch");
+    }
     reserved
 }

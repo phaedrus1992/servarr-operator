@@ -3970,6 +3970,8 @@ fn expected_reserved_volume_names(app: &ServarrApp) -> std::collections::HashSet
                 .into_iter()
                 .map(str::to_string),
         )
+        // `build` adds this one after `build_volumes`, only when an init mount needs it.
+        .filter(|name| name != "config-scratch")
         .collect()
 }
 

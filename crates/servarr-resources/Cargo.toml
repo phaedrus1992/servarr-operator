@@ -17,3 +17,4 @@ tracing.workspace = true
 serde_yaml = { workspace = true }
 tempfile = "=3.27.0"
 proptest.workspace = true
+toml = "=1.2.3"

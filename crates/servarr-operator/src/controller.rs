@@ -4404,6 +4404,19 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
+
+        // The *arr app calls Prowlarr back by this URL, so it cannot be `localhost` (#1178).
+        let requests = mock_server.received_requests().await.expect("requests");
+        let added = requests
+            .iter()
+            .find(|r| r.method.as_str() == "POST" && r.url.path() == "/api/v1/applications")
+            .expect("the add request");
+        let body: serde_json::Value = serde_json::from_slice(&added.body).expect("JSON");
+        let sent = body["fields"]
+            .as_array()
+            .and_then(|fields| fields.iter().find(|f| f["name"] == "prowlarrUrl"))
+            .expect("the prowlarrUrl field");
+        assert_eq!(sent["value"], "http://my-prowlarr.test.svc:9696");
     }
 
     #[tokio::test]

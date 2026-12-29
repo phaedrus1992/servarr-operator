@@ -157,3 +157,86 @@ fn a_config_volume_at_another_path_does_not_hide_the_login() {
     assert_eq!(app, step);
     assert_eq!(step, "config-scratch");
 }
+
+#[test]
+fn the_name_of_the_scratch_volume_is_reserved() {
+    let app = ServarrAppSpec {
+        app: AppType::Sabnzbd,
+        ..Default::default()
+    };
+    let reserved = servarr_crds::operator_reserved_volume_names(&app);
+    assert!(reserved.contains(&"config-scratch"), "{reserved:?}");
+}
+
+#[test]
+fn a_root_migration_does_not_run_on_a_volume_of_the_user() {
+    let claim = PvcVolume {
+        name: "state".into(),
+        mount_path: "/app/config/".into(),
+        existing_claim_name: Some("theirs".into()),
+        ..Default::default()
+    };
+    let nfs = NfsMount {
+        name: "share".into(),
+        server: "nas".into(),
+        path: "/export".into(),
+        mount_path: "/app/config".into(),
+        ..Default::default()
+    };
+    for persistence in [
+        without_config_volume(vec![claim], vec![]),
+        without_config_volume(vec![], vec![nfs]),
+    ] {
+        let spec = ServarrAppSpec {
+            app: AppType::Seerr,
+            persistence: Some(persistence),
+            ..Default::default()
+        };
+        assert!(!servarr_resources::seerr_migration::blockers(&spec).is_empty());
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn each_mount_has_one_volume_and_each_path_one_mount(
+        app_type in proptest::sample::select(vec![
+            AppType::Bazarr, AppType::Sabnzbd, AppType::Tautulli, AppType::Transmission,
+        ]),
+        config_at in proptest::option::of(proptest::sample::select(vec![
+            "/config", "/config/", "/data",
+        ])),
+        other in proptest::option::of(proptest::sample::select(vec!["/config", "/media"])),
+    ) {
+        let volume = |name: &str, path: &str| PvcVolume {
+            name: name.into(),
+            mount_path: path.into(),
+            ..Default::default()
+        };
+        let volumes: Vec<PvcVolume> = config_at
+            .map(|path| volume("config", path))
+            .into_iter()
+            .chain(other.filter(|p| !config_at.is_some_and(|c| c.starts_with(p)))
+                .map(|path| volume("other", path)))
+            .collect();
+        let persistence = PersistenceSpec {
+            removed_default_volumes: vec!["config".into(), "downloads".into()],
+            volumes,
+            nfs_mounts: vec![],
+        };
+        let deployment = build_with(app_type, persistence).expect("build the deployment");
+        let pod = deployment.spec.and_then(|s| s.template.spec).expect("pod");
+        let volumes: Vec<&str> = pod.volumes.iter().flatten().map(|v| v.name.as_str()).collect();
+        for name in &volumes {
+            proptest::prop_assert_eq!(volumes.iter().filter(|n| *n == name).count(), 1);
+        }
+        for container in pod.containers.iter().chain(pod.init_containers.iter().flatten()) {
+            let mounts: Vec<_> = container.volume_mounts.iter().flatten().collect();
+            for mount in &mounts {
+                proptest::prop_assert!(volumes.contains(&mount.name.as_str()), "{}", mount.name);
+                let path = mount.mount_path.trim_end_matches('/');
+                let same = mounts.iter().filter(|m| m.mount_path.trim_end_matches('/') == path);
+                proptest::prop_assert_eq!(same.count(), 1, "{}", path);
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ pub(super) fn is_config_path(path: &str) -> bool {
 /// place. When the app mounts nothing at the path, the two share an empty volume that lasts as
 /// long as the pod, so the app reads what the init container wrote.
 pub(super) fn follow(
+    app: &str,
     init: &mut [Container],
     app_mounts: &mut Vec<VolumeMount>,
     volumes: &mut Vec<Volume>,
@@ -33,6 +34,11 @@ pub(super) fn follow(
             mount.sub_path.clone_from(&target.sub_path);
             continue;
         }
+        tracing::warn!(
+            %app,
+            path = %mount.mount_path,
+            "nothing is mounted at this path, so the pod gets an empty volume that it loses"
+        );
         volumes.push(Volume {
             name: SCRATCH.into(),
             empty_dir: Some(EmptyDirVolumeSource::default()),
