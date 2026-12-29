@@ -1059,8 +1059,7 @@ stringData:
 **Type:** `AdminCredentialsSpec` -- **Optional**
 
 References a Secret holding the desired admin `username` and `password`. The
-operator applies them declaratively (env-var injection for Servarr v3 apps, live
-API calls for others) and re-applies on Secret rotation. See
+operator applies them declaratively and re-applies on Secret rotation. Some apps take no account. See
 [Admin Credentials](admin-credentials.md) for the full per-app mechanism.
 
 | Sub-field | Type | Default |
@@ -1350,6 +1349,7 @@ Configures Prowlarr cross-app synchronization. Only applies to `Prowlarr`-type a
 | `autoRemove` | `bool` | `true` |
 
 When `autoRemove` is true, apps are removed from Prowlarr when their corresponding ServarrApp CRs are deleted.
+An application is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so one that you added with another host stays.
 
 A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
@@ -1385,7 +1385,8 @@ Seerr makes its own API key. Finish the setup of Seerr, copy the key from Settin
 When `autoRemove` is true, servers are removed from Seerr when their corresponding ServarrApp CRs are deleted.
 A server is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so a server that you added with another host stays.
 
-On a server that Seerr already has, the sync sets the name, host, port, key, SSL, 4K and default flags.
+On a server that Seerr already has, the sync sets the name, host, port, key, SSL and 4K flag.
+A new server becomes the default only when it is a main instance and no server of its kind is the default.
 It sets the profile and folder only when `appConfig` gives them.
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.

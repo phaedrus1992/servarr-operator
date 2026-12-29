@@ -30,8 +30,8 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
         }
     };
 
-    // Seerr makes its own key, so a random one in the Secret cannot work.
-    if matches!(app.spec.app, AppType::Seerr) {
+    // Seerr and Maintainerr make their own keys, so a random one in the Secret cannot work.
+    if matches!(app.spec.app, AppType::Seerr | AppType::Maintainerr) {
         return Ok(());
     }
 

@@ -39,17 +39,15 @@ impl SeerrClient {
         let http = HttpClient::new(&format!("{}/", self.config.base_path), key)?;
         let path = format!("settings/{kind}");
         let servers: Vec<serde_json::Map<String, serde_json::Value>> = http.get(&path).await?;
-        let mut server = servers
+        let server = servers
             .into_iter()
             .find(|s| s.get("id").and_then(serde_json::Value::as_f64) == Some(f64::from(id)))
             .ok_or_else(|| ApiError::ApiResponse {
                 status: 404,
                 body: String::new(),
             })?;
-        server.extend(changes);
-        // Seerr takes the id from the path, and refuses a body that has one.
-        server.remove("id");
-        let _: serde_json::Value = http.put(&format!("{path}/{id}"), &server).await?;
+        let body = merged_server(server, changes);
+        let _: serde_json::Value = http.put(&format!("{path}/{id}"), &body).await?;
         Ok(())
     }
 
@@ -127,6 +125,39 @@ impl SeerrClient {
             .await
             .map_err(ApiError::from)
             .map(|_| ())
+    }
+}
+
+/// The stored server with `changes` on top.
+fn merged_server(
+    mut server: serde_json::Map<String, serde_json::Value>,
+    changes: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    server.extend(changes);
+    // Seerr takes the id from the path, and refuses a body that has one.
+    server.remove("id");
+    server
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merged_server;
+    use proptest::prelude::*;
+
+    fn fields() -> impl Strategy<Value = serde_json::Map<String, serde_json::Value>> {
+        proptest::collection::btree_map("(id|[a-e])", any::<i64>(), 0..6)
+            .prop_map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect())
+    }
+
+    proptest! {
+        #[test]
+        fn a_change_wins_and_every_other_field_stays(stored in fields(), changes in fields()) {
+            let body = merged_server(stored.clone(), changes.clone());
+            prop_assert!(!body.contains_key("id"));
+            for key in stored.keys().chain(changes.keys()).filter(|k| *k != "id") {
+                prop_assert_eq!(body.get(key), changes.get(key).or_else(|| stored.get(key)));
+            }
+        }
     }
 }
 

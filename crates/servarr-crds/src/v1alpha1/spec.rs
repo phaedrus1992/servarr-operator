@@ -142,7 +142,7 @@ pub struct ServarrAppSpec {
     /// Admin credentials for this app. References a user-created Kubernetes Secret
     /// with `username` and `password` keys. The operator reads but never owns this secret.
     ///
-    /// The operator writes the account over the API of the app. Seerr takes none.
+    /// docs/admin-credentials.md names how each app gets the account. Some apps take none.
     #[serde(default)]
     pub admin_credentials: Option<AdminCredentialsSpec>,
 }

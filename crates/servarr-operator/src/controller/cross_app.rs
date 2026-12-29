@@ -318,6 +318,36 @@ pub(super) async fn sync_houndarr_apps(
     Ok(unmanaged)
 }
 
+/// True when the operator can have made an entry with this host: a Service of `namespace`.
+/// Every other entry is one that a user added, and auto-remove keeps it.
+pub(super) fn made_by_operator(hostname: &str, namespace: &str) -> bool {
+    hostname
+        .strip_suffix(&format!(".{namespace}.svc"))
+        .is_some_and(|name| !name.is_empty())
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::made_by_operator;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_service_of_the_namespace_is_from_the_operator(
+            name in "[a-z][a-z0-9-]{0,20}",
+            namespace in "[a-z][a-z0-9-]{0,20}",
+        ) {
+            let service = format!("{name}.{namespace}.svc");
+            prop_assert!(made_by_operator(&service, &namespace));
+            prop_assert!(!made_by_operator(&name, &namespace));
+            let outside = format!("{service}.example.com");
+            prop_assert!(!made_by_operator(&outside, &namespace));
+            let other = format!("x{namespace}");
+            prop_assert!(!made_by_operator(&service, &other));
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "cross_app_tests.rs"]
 mod tests;

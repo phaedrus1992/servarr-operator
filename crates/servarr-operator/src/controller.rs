@@ -4465,6 +4465,10 @@ mod tests {
                 "configContract": "SonarrSettings",
                 "fields": [{ "name": "baseUrl", "value": "http://old-sonarr.test.svc:8989" }],
                 "tags": []
+            }, {
+                "id": 99, "name": "by-hand", "implementation": "Sonarr",
+                "configContract": "SonarrSettings", "syncLevel": "fullSync", "tags": [],
+                "fields": [{ "name": "baseUrl", "value": "http://sonarr.example.com:8989" }]
             }])))
             .mount(&mock_server)
             .await;
@@ -7046,6 +7050,9 @@ mod tests {
 
         Mock::given(method("PUT"))
             .and(path_regex("/settings/sonarr/3"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "activeDirectory": "/tv", "isDefault": false }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": 3, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7126,6 +7133,11 @@ mod tests {
         // Seerr holds a stale Sonarr that no discovered app matches.
         let existing_sonarr = json!([{
             "id": 9, "name": "old-sonarr", "hostname": "old-sonarr.test.svc",
+            "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+            "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+            "enableSeasonFolders": true, "isDefault": false
+        }, {
+            "id": 10, "name": "by-hand", "hostname": "sonarr.example.com",
             "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
             "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
             "enableSeasonFolders": true, "isDefault": false

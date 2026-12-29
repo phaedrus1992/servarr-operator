@@ -55,7 +55,8 @@ pub(super) async fn sync_prowlarr_apps(
     // An app that could not be read is not in the list, so it would look stale.
     if auto_remove && all_read {
         let synced: HashSet<String> = discovered.iter().map(DiscoveredApp::base_url).collect();
-        sync.remove_stale(&existing, &synced, &mut failed).await;
+        let owned = ownership_scope(&existing, target_ns);
+        sync.remove_stale(&owned, &synced, &mut failed).await;
     }
 
     if !failed.is_empty() {
@@ -125,6 +126,17 @@ fn service_url(prowlarr: &ServarrApp) -> Result<String, TenantSafeMessage> {
         .unwrap_or(&defaults.service)
         .url_port();
     Ok(format!("http://{name}.{ns}.svc:{port}"))
+}
+
+fn ownership_scope<'a>(apps: &'a [ProwlarrApp], namespace: &str) -> Vec<&'a ProwlarrApp> {
+    apps.iter()
+        .filter(|app| {
+            base_url(app)
+                .and_then(|url| url.split_once("://"))
+                .and_then(|(_, rest)| rest.split([':', '/']).next())
+                .is_some_and(|host| cross_app::made_by_operator(host, namespace))
+        })
+        .collect()
 }
 
 fn base_url(app: &ProwlarrApp) -> Option<&str> {
@@ -222,12 +234,13 @@ impl Registrar {
     /// Delete each registration whose address no discovered app has.
     async fn remove_stale(
         &self,
-        existing: &[ProwlarrApp],
+        existing: &[&ProwlarrApp],
         synced: &HashSet<String>,
         failed: &mut Vec<String>,
     ) {
         let stale = existing
             .iter()
+            .copied()
             .filter(|a| base_url(a).is_some_and(|url| !url.is_empty() && !synced.contains(url)));
         for app in stale {
             let error = match app.id {
