@@ -3944,6 +3944,18 @@ async fn test_deployment_selector_drift_triggers_delete_then_recreate() {
 
 #[tokio::test]
 async fn a_deployment_that_is_being_deleted_is_not_deleted_again() {
+    let just_now = k8s_openapi::jiff::Timestamp::now().to_string();
+    for (deleted_at, warnings) in [("2026-01-01T00:00:00Z", 1), (just_now.as_str(), 0)] {
+        assert_eq!(
+            warnings_for_a_deletion_of(deleted_at).await,
+            warnings,
+            "{deleted_at}"
+        );
+    }
+}
+
+/// The `WaitingForDelete` events of one reconcile of a Deployment deleted at `deleted_at`.
+async fn warnings_for_a_deletion_of(deleted_at: &str) -> usize {
     let mock_server = MockServer::start().await;
     let client = mock_client(&mock_server.uri()).await;
     let ctx = test_context(client);
@@ -3952,7 +3964,7 @@ async fn a_deployment_that_is_being_deleted_is_not_deleted_again() {
 
     let mut deleting =
         stale_selector_deployment("test-sonarr-stuck", "test", Some("test-uid-12345"));
-    deleting["metadata"]["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
+    deleting["metadata"]["deletionTimestamp"] = json!(deleted_at);
     Mock::given(method("GET"))
         .and(path(path_of))
         .respond_with(ResponseTemplate::new(200).set_body_json(deleting))
@@ -3992,6 +4004,11 @@ async fn a_deployment_that_is_being_deleted_is_not_deleted_again() {
         result.expect("reconcile"),
         Action::requeue(Duration::from_secs(10))
     );
+    let requests = mock_server.received_requests().await.expect("requests");
+    requests
+        .iter()
+        .filter(|r| String::from_utf8_lossy(&r.body).contains("WaitingForDelete"))
+        .count()
 }
 
 #[tokio::test]

@@ -42,12 +42,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn a_nul_in_a_name_does_not_join_two_accounts() {
-        let app: ServarrApp = ServarrApp::new("app", Default::default());
-        assert_ne!(key(&app, "url", "a\0b", "c"), key(&app, "url", "a", "b\0c"));
-    }
-
     proptest! {
         #[test]
         fn two_accounts_share_a_key_only_when_they_are_equal(

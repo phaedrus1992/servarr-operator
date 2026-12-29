@@ -47,6 +47,12 @@ impl LoginHolds {
         hold
     }
 
+    /// Forget the wait of `key`.
+    pub(crate) fn forget(&self, key: &str) {
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.remove(key);
+    }
+
     /// Forget each other wait whose key is equal to `key` up to the last `|`.
     pub(crate) fn forget_others(&self, key: &str) {
         let Some((app, _)) = key.rsplit_once('|') else {

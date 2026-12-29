@@ -16,11 +16,17 @@ pub fn requested(spec: &ServarrAppSpec) -> bool {
 /// The container runs as root. A changed user would make it give the files to a user that the
 /// app does not run as. An existing claim can belong to another workload.
 pub fn blockers(spec: &ServarrAppSpec) -> Vec<&'static str> {
+    // The container writes to whatever is mounted at `/app/config`, under any volume name.
+    let at_config = |path: &str| path.trim_end_matches('/') == "/app/config";
     let existing_claim = spec.persistence.as_ref().is_some_and(|p| {
-        p.volumes
-            .iter()
-            .any(|v| v.name == "config" && v.existing_claim_name.is_some())
+        p.volumes.iter().any(|v| {
+            (v.name == "config" || at_config(&v.mount_path)) && v.existing_claim_name.is_some()
+        })
     });
+    let nfs = spec
+        .persistence
+        .as_ref()
+        .is_some_and(|p| p.nfs_mounts.iter().any(|m| at_config(&m.mount_path)));
     [
         ("uid", spec.uid.is_some()),
         ("gid", spec.gid.is_some()),
@@ -29,6 +35,7 @@ pub fn blockers(spec: &ServarrAppSpec) -> Vec<&'static str> {
             "persistence.volumes[config].existingClaimName",
             existing_claim,
         ),
+        ("persistence.nfsMounts at /app/config", nfs),
     ]
     .into_iter()
     .filter_map(|(field, set)| set.then_some(field))
