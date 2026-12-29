@@ -1466,7 +1466,7 @@ The sync then does not set that variable, and the message of `SubgenSyncReady` n
 
 Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. Maintainerr needs no `apiKeySecret`. When you set one, the operator sends its key. Registration is idempotent: already-registered servers are skipped on subsequent reconciles.
 With `autoRemove` (default `true`), a server, Seerr or Tautulli whose app is deleted is removed at the next sync.
-The sync removes only an address of a Service of the synced namespace, so an entry that you added with another address stays.
+The operator removes only an entry that it recorded when it registered the app, so an entry that you added stays.
 The same applies to `cleanuparrSync` and `houndarrSync`.
 Cleanuparr also loses the download client of a deleted Transmission app. Maintainerr holds one Seerr, one Tautulli and one Plex. For Seerr and Tautulli, the operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
 
@@ -1520,7 +1520,7 @@ An update keeps the enabled state and the HTTP authentication settings that you 
 The operator changes only the clients that it created.
 It records their ids in the `<app>-download-clients` ConfigMap.
 If a client with the same name already exists, `CleanuparrSyncReady` reports the conflict. Delete or rename that client in Cleanuparr.
-The operator does not delete a client when you disable the sync or remove an app.
+The operator removes the client of a deleted Transmission app, unless `cleanuparrSync.autoRemove` is `false`. It removes no client when you disable the sync.
 After a node restart, one `Connection refused` result is normal while Transmission starts.
 
 ---

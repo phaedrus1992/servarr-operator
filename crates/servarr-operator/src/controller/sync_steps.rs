@@ -1029,4 +1029,15 @@ mod tests {
             assert_eq!(reason.as_deref(), Some("NamespaceCheckFailed"));
         }
     }
+
+    #[test]
+    fn the_seerr_message_names_each_server_with_no_profile() {
+        let done = super::seerr_synced(&[]).to_string();
+        assert!(!done.contains("No profile"), "{done}");
+        let unready = super::seerr_synced(&["sonarr".into(), "radarr".into()]).to_string();
+        assert!(
+            unready.contains("No profile or folder yet: sonarr, radarr."),
+            "{unready}"
+        );
+    }
 }

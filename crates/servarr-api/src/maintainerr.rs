@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance, RegisteredEntry};
+use crate::cross_app_sync::{CrossAppSync, ListEntries, RegisteredArrInstance, RegisteredEntry};
 
 /// Client for the Maintainerr auto-configuration API.
 ///
@@ -361,7 +361,7 @@ impl MaintainerrClient {
     }
 }
 
-impl CrossAppSync for MaintainerrClient {
+impl ListEntries for MaintainerrClient {
     async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
         let servers = match kind {
             "sonarr" => self.list_sonarr().await?,
@@ -383,7 +383,9 @@ impl CrossAppSync for MaintainerrClient {
             })
             .collect())
     }
+}
 
+impl CrossAppSync for MaintainerrClient {
     async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
         let id = id
             .parse()

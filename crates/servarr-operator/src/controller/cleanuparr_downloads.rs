@@ -325,15 +325,19 @@ pub(super) async fn read_ids(
 ) -> Result<BTreeMap<String, String>, TenantSafeMessage> {
     let ns = common::app_namespace(cleanuparr);
     // The operator has `list` on ConfigMaps, not `get`.
-    let maps = Api::<ConfigMap>::namespaced(client.clone(), &ns)
+    let maps = match Api::<ConfigMap>::namespaced(client.clone(), &ns)
         .list(&ListParams::default().fields(&format!("metadata.name={name}")))
         .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read the download client ids: {}",
+    {
+        Ok(maps) => maps,
+        Err(e) if servarr_api::k8s::is_kube_not_found(&e) => return Ok(BTreeMap::new()),
+        Err(e) => {
+            return Err(TenantSafeMessage::new(format!(
+                "failed to read the registration ids: {}",
                 kube_err_public_summary(&e)
-            ))
-        })?;
+            )));
+        }
+    };
     let Some(map) = maps.items.into_iter().find(|map| map.name_any() == name) else {
         return Ok(BTreeMap::new());
     };
@@ -351,7 +355,7 @@ pub(super) async fn read_ids(
     Ok(map.data.unwrap_or_default())
 }
 
-async fn write_ids(
+pub(super) async fn write_ids(
     client: &Client,
     cleanuparr: &ServarrApp,
     name: &str,
@@ -379,7 +383,7 @@ async fn write_ids(
         .map(drop)
         .map_err(|e| {
             TenantSafeMessage::new(format!(
-                "failed to save the download client ids: {}",
+                "failed to save the registration ids: {}",
                 kube_err_public_summary(&e)
             ))
         })

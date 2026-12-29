@@ -11,7 +11,7 @@ use crate::bounded_body::BoundedBody;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance, RegisteredEntry};
+use crate::cross_app_sync::{CrossAppSync, ListEntries, RegisteredArrInstance, RegisteredEntry};
 
 mod bootstrap;
 mod downloads;
@@ -119,7 +119,7 @@ impl CleanuparrClient {
     }
 }
 
-impl CrossAppSync for CleanuparrClient {
+impl ListEntries for CleanuparrClient {
     async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
         Self::validate_kind(kind)?;
         let url = format!("{}/api/configuration/{kind}", self.base_url);
@@ -135,7 +135,9 @@ impl CrossAppSync for CleanuparrClient {
             })
             .collect())
     }
+}
 
+impl CrossAppSync for CleanuparrClient {
     async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         let url = format!("{}/api/configuration/{kind}/instances/{id}", self.base_url);

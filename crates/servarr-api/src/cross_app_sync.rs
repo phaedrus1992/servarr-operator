@@ -43,17 +43,7 @@ pub trait CrossAppSync {
         kind: &str,
     ) -> impl Future<Output = Result<Vec<String>, ApiError>> + Send;
 
-    /// The registrations of one *arr `kind`, with their ids and addresses.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ApiError` as [`list_registered`](Self::list_registered) does.
-    fn list_entries(
-        &self,
-        kind: &str,
-    ) -> impl Future<Output = Result<Vec<RegisteredEntry>, ApiError>> + Send;
-
-    /// Remove the registration with the id of a [`RegisteredEntry`].
+    /// Remove the registration with this id.
     ///
     /// # Errors
     ///
@@ -74,4 +64,17 @@ pub trait CrossAppSync {
         kind: &str,
         instance: &RegisteredArrInstance,
     ) -> impl Future<Output = Result<(), ApiError>> + Send;
+}
+
+/// A companion app that reports the id and the address of each registration.
+pub trait ListEntries: CrossAppSync {
+    /// The registrations of one *arr `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` as [`CrossAppSync::list_registered`] does.
+    fn list_entries(
+        &self,
+        kind: &str,
+    ) -> impl Future<Output = Result<Vec<RegisteredEntry>, ApiError>> + Send;
 }

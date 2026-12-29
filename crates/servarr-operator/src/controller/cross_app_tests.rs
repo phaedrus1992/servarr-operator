@@ -1,5 +1,4 @@
 use super::*;
-use crate::controller::Discovery;
 use crate::login_hold::LoginHolds;
 use serde_json::json;
 use servarr_api::{CleanuparrClient, CrossAppSync};
@@ -394,74 +393,4 @@ async fn houndarr_sync_reports_an_absent_admin_secret_and_a_failed_login() {
     .await
     .expect_err("Houndarr refuses the login");
     assert!(error.as_ref().contains("log in to Houndarr"), "{error:?}");
-}
-
-fn sonarr_app() -> DiscoveredApp {
-    DiscoveredApp {
-        port: 8989,
-        ..discovered("sonarr", AppType::Sonarr)
-    }
-}
-
-#[tokio::test]
-async fn only_the_registration_of_a_deleted_app_is_removed() {
-    use wiremock::matchers::{method, path};
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/configuration/sonarr"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "instances": [
-                { "id": "live", "name": "sonarr", "url": "http://sonarr.media.svc:8989/" },
-                { "id": "gone", "name": "old", "url": "http://old.media.svc:8989/" },
-                { "id": "mine", "name": "by-hand", "url": "http://192.168.1.5:8989/" },
-                { "id": "far", "name": "other", "url": "http://old.other.svc:8989/" },
-            ]})),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("DELETE"))
-        .and(path("/api/configuration/sonarr/instances/gone"))
-        .respond_with(ResponseTemplate::new(204))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let client = servarr_api::CleanuparrClient::new(&server.uri(), "key").expect("client");
-    let discovery = Discovery {
-        apps: vec![sonarr_app()],
-        unreadable: Vec::new(),
-        keyless: Vec::new(),
-        primaries: Vec::new(),
-    };
-    let kinds: Kinds = &[(AppType::Sonarr, "sonarr")];
-
-    let failed = remove_left_over(&client, "cleanuparr", kinds, &discovery, "media").await;
-
-    assert!(failed.is_empty(), "{failed:?}");
-    let requests = server.received_requests().await.expect("requests");
-    let deletes = requests.iter().filter(|r| r.method.as_str() == "DELETE");
-    assert_eq!(deletes.count(), 1);
-}
-
-#[tokio::test]
-async fn nothing_is_removed_while_an_app_has_no_key() {
-    let server = MockServer::start().await;
-    let client = servarr_api::CleanuparrClient::new(&server.uri(), "key").expect("client");
-    let discovery = Discovery {
-        apps: Vec::new(),
-        unreadable: Vec::new(),
-        keyless: vec![(AppType::Sonarr, "sonarr".into())],
-        primaries: Vec::new(),
-    };
-    let kinds: Kinds = &[(AppType::Sonarr, "sonarr")];
-
-    let failed = remove_left_over(&client, "cleanuparr", kinds, &discovery, "media").await;
-
-    assert!(failed.is_empty());
-    assert!(
-        server
-            .received_requests()
-            .await
-            .expect("requests")
-            .is_empty()
-    );
 }

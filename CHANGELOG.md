@@ -140,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Name each Seerr server with no profile or folder in the `SeerrSyncReady` message (#1187).
 - Keep the tags and the sync level of a Prowlarr application on an update (#1188).
 - Stop making a random API key Secret for Cleanuparr, which makes its own (#1189).
-- Keep a Bazarr link to a Sonarr or Radarr that the operator does not manage (#1190).
+- Keep a Bazarr link whose host is not a Service of the synced namespace (#1190).
 - Keep the Prowlarr applications that a user added. `autoRemove` removes only one whose host is a Service of the synced namespace (#1186).
 - Leave the Seerr default flag to the user, and give it to no second instance.
 - Keep the Seerr servers that a user added. `autoRemove` removes only a server whose host is a Service of the synced namespace (#1182).

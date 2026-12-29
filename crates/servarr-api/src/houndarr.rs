@@ -35,7 +35,7 @@
 use crate::bounded_body::BoundedBody;
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance, RegisteredEntry};
+use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
 
 mod bootstrap;
 mod cookies;
@@ -228,21 +228,6 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
 }
 
 impl CrossAppSync for HoundarrClient {
-    /// `/api/status` reports no URL, so each entry costs one read of its edit form.
-    async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
-        let mut entries = Vec::new();
-        for instance in self.list_instances(kind).await? {
-            let form = self.get_instance_form(instance.id).await?;
-            let (name, _, url) = form.identity();
-            entries.push(RegisteredEntry {
-                id: instance.id.to_string(),
-                name: name.to_owned(),
-                url: url.to_owned(),
-            });
-        }
-        Ok(entries)
-    }
-
     async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
         Self::validate_kind(kind)?;
         let resp = self

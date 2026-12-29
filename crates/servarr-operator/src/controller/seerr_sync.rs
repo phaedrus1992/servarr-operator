@@ -464,4 +464,15 @@ mod server_field_tests {
             prop_assert!(!fields.contains_key("isDefault"));
         }
     }
+
+    #[test]
+    fn only_one_main_instance_of_a_kind_takes_the_default() {
+        let mut held = std::collections::HashSet::new();
+        assert!(!super::takes_default(&mut held, Some("anime"), false));
+        assert!(super::takes_default(&mut held, None, false));
+        assert!(!super::takes_default(&mut held, None, false));
+        assert!(super::takes_default(&mut held, Some("4k"), true));
+        let mut user_holds = std::collections::HashSet::from([false]);
+        assert!(!super::takes_default(&mut user_holds, None, false));
+    }
 }

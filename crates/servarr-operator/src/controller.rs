@@ -103,6 +103,7 @@ mod owned_delete;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
+mod registrations;
 mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;

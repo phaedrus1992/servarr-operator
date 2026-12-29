@@ -1437,3 +1437,34 @@ async fn a_failure_after_a_sent_request_is_not_a_rejection() {
 
     assert!(!super::is_rejection(&error), "{error:?}");
 }
+
+#[tokio::test]
+async fn the_instance_of_a_deleted_app_is_removed_and_forgotten() {
+    for (status, failures) in [(200, 0), (500, 1)] {
+        let server = MockServer::start().await;
+        mount_configmap_list(
+            &server,
+            configmap_list(json!({
+                "entries": { "gone-uid": 7 },
+                "urls": { "gone-uid": format!("http://gone.{NS}.svc:8989") },
+            })),
+        )
+        .await;
+        mount_configmap_patch_ok(&server).await;
+        let client = houndarr_client(&server).await;
+        Mock::given(method("DELETE"))
+            .and(path("/settings/instances/7"))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let kube = crate::testutils::build_mock_client(&server.uri()).await;
+
+        let failed = remove_deleted(&kube, &app(false, None), &client, &[], NS).await;
+
+        assert_eq!(failed.len(), failures, "{status}: {failed:?}");
+        let requests = server.received_requests().await.expect("requests");
+        let saved = requests.iter().filter(|r| r.method.as_str() == "PATCH");
+        assert_eq!(saved.count(), 1 - failures, "{status}");
+    }
+}

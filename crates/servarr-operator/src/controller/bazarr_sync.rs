@@ -181,7 +181,7 @@ async fn disable_vanished(
         Ok(hosts) => hosts,
         Err(e) => return keep_failure(Err(e), "read the settings", bazarr_name, failed),
     };
-    // A link to a host that the operator does not manage is one that a user set.
+    // A link to a host that is no Service of the namespace is one that a user set.
     let ours = |host: &str| cross_app::made_by_operator(host, namespace);
     if !exists(found, AppType::Sonarr) && ours(&sonarr) {
         keep_failure(

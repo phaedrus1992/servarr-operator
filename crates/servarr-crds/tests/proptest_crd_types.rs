@@ -1071,3 +1071,20 @@ proptest! {
         prop_assert_eq!(user.can_log_in(), user.is_buildable() && has_key);
     }
 }
+
+#[test]
+fn auto_remove_of_each_sync_block_reads_and_writes_its_key() {
+    for on in [true, false] {
+        let json = serde_json::json!({ "autoRemove": on });
+        let maintainerr: MaintainerrSyncSpec = serde_json::from_value(json.clone()).unwrap();
+        let cleanuparr: CleanuparrSyncSpec = serde_json::from_value(json.clone()).unwrap();
+        let houndarr: HoundarrSyncSpec = serde_json::from_value(json).unwrap();
+        for written in [
+            serde_json::to_value(maintainerr).unwrap(),
+            serde_json::to_value(cleanuparr).unwrap(),
+            serde_json::to_value(houndarr).unwrap(),
+        ] {
+            assert_eq!(written["autoRemove"], on);
+        }
+    }
+}
