@@ -769,6 +769,7 @@ fn blocked() -> Outcome {
 fn with_sync(enabled: bool) -> ServarrApp {
     let mut synced = app();
     synced.spec.cleanuparr_sync = Some(servarr_crds::CleanuparrSyncSpec {
+        auto_remove: None,
         enabled,
         ..Default::default()
     });

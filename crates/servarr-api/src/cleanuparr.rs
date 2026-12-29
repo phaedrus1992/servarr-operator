@@ -11,7 +11,7 @@ use crate::bounded_body::BoundedBody;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
+use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance, RegisteredEntry};
 
 mod bootstrap;
 mod downloads;
@@ -42,7 +42,11 @@ struct ConfigurationResponse {
 
 #[derive(Deserialize)]
 struct InstanceEntry {
+    #[serde(default)]
+    id: String,
     name: String,
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Serialize)]
@@ -116,6 +120,28 @@ impl CleanuparrClient {
 }
 
 impl CrossAppSync for CleanuparrClient {
+    async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
+        Self::validate_kind(kind)?;
+        let url = format!("{}/api/configuration/{kind}", self.base_url);
+        let resp = downloads::send(self.client.get(&url)).await?;
+        let body: ConfigurationResponse = resp.bounded_json().await?;
+        Ok(body
+            .instances
+            .into_iter()
+            .map(|i| RegisteredEntry {
+                id: i.id,
+                name: i.name,
+                url: i.url,
+            })
+            .collect())
+    }
+
+    async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
+        Self::validate_kind(kind)?;
+        let url = format!("{}/api/configuration/{kind}/instances/{id}", self.base_url);
+        downloads::send(self.client.delete(&url)).await.map(drop)
+    }
+
     /// # Errors
     ///
     /// Returns `ApiError::Rejected` if `kind` is not one Cleanuparr's

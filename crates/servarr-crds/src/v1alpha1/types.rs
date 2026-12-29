@@ -680,6 +680,9 @@ pub struct MaintainerrSyncSpec {
     /// Namespace to discover companion apps in. Defaults to Maintainerr's own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
+    /// Remove a registration that the operator made when its app is gone. On when absent.
+    #[serde(default)]
+    pub auto_remove: Option<bool>,
     /// Name of the secret containing the Plex authentication token (key: `plex-token`).
     /// Optional; if provided, the operator will configure Plex in Maintainerr.
     #[serde(default)]
@@ -702,6 +705,9 @@ pub struct CleanuparrSyncSpec {
     /// Namespace to discover companion apps in. Defaults to Cleanuparr's own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
+    /// Remove a registration that the operator made when its app is gone. On when absent.
+    #[serde(default)]
+    pub auto_remove: Option<bool>,
     /// Register Transmission apps as Cleanuparr download clients.
     #[serde(default)]
     pub download_clients: Option<super::CleanuparrDownloadClientsSpec>,
@@ -727,6 +733,9 @@ pub struct HoundarrSyncSpec {
     /// Namespace to discover companion apps in. Defaults to Houndarr's own namespace.
     #[serde(default)]
     pub namespace_scope: Option<String>,
+    /// Remove a registration that the operator made when its app is gone. On when absent.
+    #[serde(default)]
+    pub auto_remove: Option<bool>,
     /// Legacy admin login Secret (keys: `username`, `password`) for the
     /// session-cookie login `HoundarrClient` performs. Same Secret shape as the
     /// admin-credentials pattern (`docs/admin-credentials.md`).

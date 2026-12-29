@@ -20,7 +20,16 @@ pub struct RegisteredArrInstance {
     pub api_key: String,
 }
 
-/// List and register *arr instances in a companion app.
+/// One registration as the companion app holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredEntry {
+    /// The id that the companion app gave the registration.
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+/// List, register and remove *arr instances in a companion app.
 pub trait CrossAppSync {
     /// List the names of instances of one *arr `kind` already registered in the
     /// companion app.
@@ -33,6 +42,23 @@ pub trait CrossAppSync {
         &self,
         kind: &str,
     ) -> impl Future<Output = Result<Vec<String>, ApiError>> + Send;
+
+    /// The registrations of one *arr `kind`, with their ids and addresses.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` as [`list_registered`](Self::list_registered) does.
+    fn list_entries(
+        &self,
+        kind: &str,
+    ) -> impl Future<Output = Result<Vec<RegisteredEntry>, ApiError>> + Send;
+
+    /// Remove the registration with the id of a [`RegisteredEntry`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `ApiError` if the request fails or the companion app refuses it.
+    fn remove(&self, kind: &str, id: &str) -> impl Future<Output = Result<(), ApiError>> + Send;
 
     /// Register one *arr instance of the given `kind`.
     ///

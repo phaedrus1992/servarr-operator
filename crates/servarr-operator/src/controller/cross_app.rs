@@ -11,7 +11,7 @@ use super::cleanuparr_downloads::sync_download_clients;
 use super::{DiscoveredApp, discover_apps};
 
 /// The *arr kinds a companion app accepts, paired with the `AppType` discovery filter.
-type Kinds = &'static [(AppType, &'static str)];
+pub(super) type Kinds = &'static [(AppType, &'static str)];
 
 const CLEANUPARR_KINDS: Kinds = &[
     (AppType::Sonarr, "sonarr"),
@@ -203,6 +203,18 @@ pub(super) async fn sync_cleanuparr_apps(
         })?;
 
     let discovery = discover_apps(client, target_ns).await?;
+    let sync = cleanuparr.spec.cleanuparr_sync.as_ref();
+    let mut removal_failed = Vec::new();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        removal_failed = remove_left_over(
+            &cleanuparr_client,
+            &cleanuparr_name,
+            CLEANUPARR_KINDS,
+            &discovery,
+            target_ns,
+        )
+        .await;
+    }
     let counts = sync_cross_app(
         &cleanuparr_client,
         &cleanuparr_name,
@@ -211,8 +223,12 @@ pub(super) async fn sync_cleanuparr_apps(
     )
     .await;
     let unreadable = unreadable_names(CLEANUPARR_KINDS, &discovery.unreadable);
-    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
-    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
+    let failed: Vec<String> = removal_failed
+        .into_iter()
+        .chain(counts.failed.iter().cloned())
+        .chain(unreadable)
+        .collect();
+    let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
 
     let downloads = cleanuparr
         .spec
@@ -298,6 +314,23 @@ pub(super) async fn sync_houndarr_apps(
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;
+    let sync = houndarr.spec.houndarr_sync.as_ref();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        let failed = remove_left_over(
+            &houndarr_client,
+            &houndarr_name,
+            HOUNDARR_KINDS,
+            &discovery,
+            target_ns,
+        )
+        .await;
+        if !failed.is_empty() {
+            let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+            return Err(TenantSafeMessage::new(failure_message(
+                count, "Houndarr", &failed,
+            )));
+        }
+    }
     let unmanaged =
         super::houndarr_adopt::adopt_existing(client, houndarr, &houndarr_client, &discovery.apps)
             .await?;
@@ -324,6 +357,59 @@ pub(super) fn made_by_operator(hostname: &str, namespace: &str) -> bool {
     hostname
         .strip_suffix(&format!(".{namespace}.svc"))
         .is_some_and(|name| !name.is_empty())
+}
+
+/// True when the operator made a registration of `url` and no app of `discovered` has it.
+pub(super) fn is_left_over<'a>(
+    url: &str,
+    namespace: &str,
+    mut discovered: impl Iterator<Item = &'a DiscoveredApp>,
+) -> bool {
+    let url = url.trim_end_matches('/');
+    url_is_from_operator(url, namespace)
+        && !discovered.any(|app| app.base_url().trim_end_matches('/') == url)
+}
+
+/// True when the host of `url` is a Service of `namespace`.
+pub(super) fn url_is_from_operator(url: &str, namespace: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split([':', '/']).next())
+        .is_some_and(|host| made_by_operator(host, namespace))
+}
+
+/// Remove each registration whose app is gone. Returns one line for each failure.
+pub(super) async fn remove_left_over<T: servarr_api::CrossAppSync>(
+    client: &T,
+    app_name: &str,
+    kinds: Kinds,
+    discovery: &super::discovery::Discovery,
+    namespace: &str,
+) -> Vec<String> {
+    // An app that could not be read is not in the list, so it would look deleted.
+    if !discovery.unreadable.is_empty() || !discovery.keyless.is_empty() {
+        return Vec::new();
+    }
+    let mut failed = Vec::new();
+    for (app_type, kind) in kinds {
+        let entries = match client.list_entries(kind).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed.push(format!("list {kind} registrations: {}", e.log_summary()));
+                continue;
+            }
+        };
+        let apps = || discovery.apps.iter().filter(|a| a.app_type == *app_type);
+        for entry in entries {
+            if !is_left_over(&entry.url, namespace, apps()) {
+                continue;
+            }
+            info!(app_name, kind, name = %entry.name, "removing the registration of a deleted app");
+            if let Err(e) = client.remove(kind, &entry.id).await {
+                failed.push(format!("remove {kind} {}: {}", entry.name, e.log_summary()));
+            }
+        }
+    }
+    failed
 }
 
 #[cfg(test)]

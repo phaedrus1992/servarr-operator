@@ -31,12 +31,20 @@ pub(super) async fn sync_download_clients(
     api: &CleanuparrClient,
 ) -> Result<(), TenantSafeMessage> {
     let ns = common::app_namespace(cleanuparr);
-    let (targets, mut failures) = select_targets(client, &ns, spec).await?;
+    let (targets, mut failures, existing) = select_targets(client, &ns, spec).await?;
+    let map_name = common::child_name(cleanuparr, "download-clients");
+    let mut ids = read_ids(client, cleanuparr, &map_name).await?;
+    let sync = cleanuparr.spec.cleanuparr_sync.as_ref();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        let before = ids.clone();
+        failures.extend(remove_deleted_clients(api, &mut ids, &existing).await);
+        if ids != before {
+            write_ids(client, cleanuparr, &map_name, ids.clone()).await?;
+        }
+    }
     if targets.is_empty() && failures.is_empty() {
         return Ok(());
     }
-    let map_name = common::child_name(cleanuparr, "download-clients");
-    let mut ids = read_ids(client, cleanuparr, &map_name).await?;
     let saved = api
         .list_download_clients()
         .await
@@ -65,12 +73,38 @@ pub(super) async fn sync_download_clients(
     }
 }
 
-/// The Transmission apps to register, and a failure line for each reference with no app.
+/// Remove the clients that the operator made for an app that no longer exists.
+async fn remove_deleted_clients(
+    api: &CleanuparrClient,
+    ids: &mut BTreeMap<String, String>,
+    existing: &[String],
+) -> Vec<String> {
+    let gone: Vec<String> = ids
+        .keys()
+        .filter(|name| !existing.contains(name))
+        .cloned()
+        .collect();
+    let mut failures = Vec::new();
+    for name in gone {
+        let Some(id) = ids.get(&name) else { continue };
+        match api.delete_download_client(id).await {
+            // A client that a user removed already answers 404.
+            Ok(()) | Err(servarr_api::ApiError::ApiResponse { status: 404, .. }) => {
+                ids.remove(&name);
+            }
+            Err(e) => failures.push(format!("{name}: cannot remove: {}", e.log_summary())),
+        }
+    }
+    failures
+}
+
+/// The Transmission apps to register, a failure line for each reference with no app, and the
+/// names of all Transmission apps.
 async fn select_targets(
     client: &Client,
     ns: &str,
     spec: &CleanuparrDownloadClientsSpec,
-) -> Result<(Vec<ServarrApp>, Vec<String>), TenantSafeMessage> {
+) -> Result<(Vec<ServarrApp>, Vec<String>, Vec<String>), TenantSafeMessage> {
     let apps = Api::<ServarrApp>::namespaced(client.clone(), ns)
         .list(&ListParams::default())
         .await
@@ -80,7 +114,14 @@ async fn select_targets(
                 kube_err_public_summary(&e)
             ))
         })?;
-    Ok(filter_targets(apps.items, &spec.transmission_refs))
+    let existing = apps
+        .items
+        .iter()
+        .filter(|app| app.spec.app == AppType::Transmission)
+        .map(ResourceExt::name_any)
+        .collect();
+    let (targets, missing) = filter_targets(apps.items, &spec.transmission_refs);
+    Ok((targets, missing, existing))
 }
 
 fn filter_targets(apps: Vec<ServarrApp>, refs: &[String]) -> (Vec<ServarrApp>, Vec<String>) {

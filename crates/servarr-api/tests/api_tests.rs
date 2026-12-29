@@ -1767,3 +1767,34 @@ async fn a_seerr_server_update_keeps_the_fields_that_it_does_not_set() {
         );
     }
 }
+
+#[tokio::test]
+async fn maintainerr_removes_a_server_and_reads_its_single_apps() {
+    use servarr_api::{CrossAppSync, MaintainerrClient};
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/api/settings"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({ "seerr_url": "http://seerr.media.svc:5055", "tautulli_url": null }),
+        ))
+        .mount(&server)
+        .await;
+    for route in ["/api/settings/sonarr/1", "/api/settings/seerr"] {
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .and(wiremock::matchers::path(route))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "status": "OK" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = MaintainerrClient::new(&server.uri(), "").expect("client");
+
+    let urls = client.single_urls().await.expect("urls");
+    assert_eq!(urls, (Some("http://seerr.media.svc:5055".into()), None));
+    client.remove("sonarr", "1").await.expect("sonarr");
+    client.delete_setting("seerr").await.expect("seerr");
+    assert!(client.remove("sonarr", "one").await.is_err());
+}

@@ -131,10 +131,7 @@ fn service_url(prowlarr: &ServarrApp) -> Result<String, TenantSafeMessage> {
 fn ownership_scope<'a>(apps: &'a [ProwlarrApp], namespace: &str) -> Vec<&'a ProwlarrApp> {
     apps.iter()
         .filter(|app| {
-            base_url(app)
-                .and_then(|url| url.split_once("://"))
-                .and_then(|(_, rest)| rest.split([':', '/']).next())
-                .is_some_and(|host| cross_app::made_by_operator(host, namespace))
+            base_url(app).is_some_and(|url| cross_app::url_is_from_operator(url, namespace))
         })
         .collect()
 }

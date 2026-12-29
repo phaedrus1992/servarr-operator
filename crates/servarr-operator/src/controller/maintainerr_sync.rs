@@ -62,6 +62,13 @@ pub(super) async fn sync_maintainerr_servers(
         None => None,
     };
 
+    let sync = maintainerr.spec.maintainerr_sync.as_ref();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        target
+            .remove_left_over(&found, target_ns, &mut failed)
+            .await;
+    }
+
     let registered = target
         .registered()
         .await
@@ -281,6 +288,35 @@ impl Target<'_> {
             sonarr: sonarr.into_iter().map(|s| s.name).collect(),
             radarr: radarr.into_iter().map(|s| s.name).collect(),
         })
+    }
+
+    /// Remove the Sonarr, Radarr, Seerr and Tautulli whose app is gone.
+    async fn remove_left_over(&self, found: &Discovery, namespace: &str, failed: &mut Vec<String>) {
+        const KINDS: cross_app::Kinds = &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
+        failed.extend(
+            cross_app::remove_left_over(&self.api, self.name, KINDS, found, namespace).await,
+        );
+        if !found.unreadable.is_empty() || !found.keyless.is_empty() {
+            return;
+        }
+        let (seerr, tautulli) = match self.api.single_urls().await {
+            Ok(urls) => urls,
+            Err(e) => {
+                failed.push(format!("read the settings: {}", e.log_summary()));
+                return;
+            }
+        };
+        for (url, app_type, kind) in [
+            (seerr, AppType::Seerr, "seerr"),
+            (tautulli, AppType::Tautulli, "tautulli"),
+        ] {
+            let apps = found.apps.iter().filter(|a| a.app_type == app_type);
+            if url.is_some_and(|url| cross_app::is_left_over(&url, namespace, apps))
+                && let Err(e) = self.api.delete_setting(kind).await
+            {
+                failed.push(format!("remove {kind}: {}", e.log_summary()));
+            }
+        }
     }
 
     /// Register the discovered apps.

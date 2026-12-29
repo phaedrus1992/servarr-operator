@@ -5399,6 +5399,12 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        Mock::given(method("GET"))
+            .and(path("/api/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&mock_server)
+            .await;
+
         let mock_uri = mock_server.uri();
         let result = sync_maintainerr_servers(&client, &maintainerr, "test", Some(&mock_uri)).await;
         assert!(result.is_ok());
@@ -5502,6 +5508,11 @@ mod tests {
 
     async fn mount_maintainerr_list_mocks(m_server: &MockServer) {
         Mock::given(method("GET"))
+            .and(path("/api/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(m_server)
+            .await;
+        Mock::given(method("GET"))
             .and(path("/api/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(m_server)
@@ -5516,6 +5527,7 @@ mod tests {
     fn maintainerr_app_with_plex_sync(plex_token_secret: Option<&str>) -> ServarrApp {
         let mut app = make_test_app("my-maintainerr", "test", AppType::Maintainerr);
         app.spec.maintainerr_sync = Some(servarr_crds::MaintainerrSyncSpec {
+            auto_remove: None,
             enabled: true,
             namespace_scope: None,
             plex_token_secret: plex_token_secret.map(str::to_string),

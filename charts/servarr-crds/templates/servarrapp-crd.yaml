@@ -977,6 +977,10 @@ spec:
                 description: Cleanuparr cross-app synchronization. Only applies to Cleanuparr-type apps.
                 nullable: true
                 properties:
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   downloadClients:
                     description: Register Transmission apps as Cleanuparr download clients.
                     nullable: true
@@ -1165,6 +1169,10 @@ spec:
                       registration that the operator started and did not record is adopted also
                       when false, unless Houndarr refused that registration.
                     type: boolean
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   enabled:
                     default: false
                     description: Enable Houndarr cross-app sync.
@@ -1245,6 +1253,10 @@ spec:
                 description: Maintainerr cross-app synchronization. Only applies to Maintainerr-type apps.
                 nullable: true
                 properties:
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   enabled:
                     default: false
                     description: Enable Maintainerr cross-app sync.

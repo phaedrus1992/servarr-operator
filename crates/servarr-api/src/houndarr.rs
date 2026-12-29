@@ -35,7 +35,7 @@
 use crate::bounded_body::BoundedBody;
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
+use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance, RegisteredEntry};
 
 mod bootstrap;
 mod cookies;
@@ -228,6 +228,39 @@ fn refuse_login_redirect(resp: &reqwest::Response) -> Result<(), ApiError> {
 }
 
 impl CrossAppSync for HoundarrClient {
+    /// `/api/status` reports no URL, so each entry costs one read of its edit form.
+    async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
+        let mut entries = Vec::new();
+        for instance in self.list_instances(kind).await? {
+            let form = self.get_instance_form(instance.id).await?;
+            let (name, _, url) = form.identity();
+            entries.push(RegisteredEntry {
+                id: instance.id.to_string(),
+                name: name.to_owned(),
+                url: url.to_owned(),
+            });
+        }
+        Ok(entries)
+    }
+
+    async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
+        Self::validate_kind(kind)?;
+        let resp = self
+            .client
+            .delete(format!("{}/settings/instances/{id}", self.base_url))
+            .header(reqwest::header::COOKIE, &self.cookie_header)
+            .header("X-CSRF-Token", self.csrf_token.as_str())
+            .send()
+            .await
+            .map_err(ApiError::from)?;
+        refuse_login_redirect(&resp)?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(response_error(resp).await)
+        }
+    }
+
     /// # Errors
     ///
     /// Returns `ApiError::Rejected` if `kind` is not one Houndarr
@@ -754,6 +787,25 @@ mod tests {
             ApiError::ApiResponse { status, .. } => assert_eq!(status, 422),
             other => panic!("expected ApiResponse, got: {other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn remove_sends_the_csrf_token_and_reports_a_failure() {
+        let server = MockServer::start().await;
+        mount_successful_login(&server).await;
+        Mock::given(method("DELETE"))
+            .and(path("/settings/instances/7"))
+            .and(wiremock::matchers::header_exists("X-CSRF-Token"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HoundarrClient::new(&server.uri(), "admin", "hunter2")
+            .await
+            .unwrap();
+
+        client.remove("sonarr", "7").await.expect("removed");
+        assert!(client.remove("sonarr", "8").await.is_err());
     }
 
     #[tokio::test]
