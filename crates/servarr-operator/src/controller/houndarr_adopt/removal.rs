@@ -5,7 +5,7 @@ use super::registration_map::{RegistrationMap, read_map, write_map};
 use crate::controller::cross_app::made_by_operator;
 use crate::controller::registrations::is_gone;
 use kube::{Client, ResourceExt};
-use servarr_api::{CrossAppSync, HoundarrClient};
+use servarr_api::{ApiError, CrossAppSync, HoundarrClient};
 use servarr_crds::ServarrApp;
 use tracing::info;
 
@@ -53,16 +53,32 @@ pub(in crate::controller) async fn remove_deleted(
         let Some(&id) = map.entries.get(&uid) else {
             continue;
         };
-        info!(id, "removing the Houndarr instance of a deleted app");
-        // Houndarr has one instance route for every kind.
-        let result = houndarr.remove("sonarr", &id.to_string()).await;
-        if is_gone(&result) {
-            map.entries.remove(&uid);
-            map.urls.remove(&uid);
-            changed = true;
-        } else if let Err(e) = result {
-            failed.push(format!("remove instance {id}: {}", e.log_summary()));
+        // A user can change the instance, and a new database gives the id to another one.
+        let unchanged = match houndarr.get_instance_form(id).await {
+            Ok(form) => map
+                .urls
+                .get(&uid)
+                .is_some_and(|url| form.identity().2 == url),
+            Err(ApiError::ApiResponse { status: 404, .. }) => false,
+            Err(e) => {
+                failed.push(format!("read instance {id}: {}", e.log_summary()));
+                continue;
+            }
+        };
+        if unchanged {
+            info!(id, "removing the Houndarr instance of a deleted app");
+            // Houndarr has one instance route for every kind.
+            let result = houndarr.remove("sonarr", &id.to_string()).await;
+            if !is_gone(&result) {
+                if let Err(e) = result {
+                    failed.push(format!("remove instance {id}: {}", e.log_summary()));
+                }
+                continue;
+            }
         }
+        map.entries.remove(&uid);
+        map.urls.remove(&uid);
+        changed = true;
     }
     if changed && let Err(e) = write_map(client, houndarr_app, &map).await {
         failed.push(e);

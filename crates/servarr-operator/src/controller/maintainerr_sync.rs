@@ -1,6 +1,6 @@
 //! Sync the *arr apps, Seerr, Tautulli and Plex into Maintainerr.
 
-use super::registrations::{self, Records};
+use super::registrations::{self, Deleted, Records};
 use super::*;
 use std::collections::HashSet;
 
@@ -329,7 +329,7 @@ impl Target<'_> {
                 .find(|a| a.app_type == app_type && a.base_url().trim_end_matches('/') == held);
             if let Some(app) = app {
                 // The record of a single setting is its address.
-                records.insert(kind, &app.name, held.to_owned());
+                records.insert(kind, &app.name, held, held);
             }
         }
     }
@@ -343,7 +343,7 @@ impl Target<'_> {
     ) {
         failed.extend(registrations::remove_deleted(&self.api, KINDS, existing, records).await);
         for (app_type, kind) in [(AppType::Seerr, "seerr"), (AppType::Tautulli, "tautulli")] {
-            for (name, url) in records.deleted(kind, &app_type, existing) {
+            for Deleted { name, url, .. } in records.deleted(kind, &app_type, existing) {
                 let held = match self.api.single_urls().await {
                     Ok((seerr, _)) if kind == "seerr" => seerr,
                     Ok((_, tautulli)) => tautulli,
@@ -617,7 +617,8 @@ mod tests {
             let mut records = Records::read(&kube, &owner, "media")
                 .await
                 .expect("records");
-            records.insert("seerr", "old", "http://old.media.svc:5055".into());
+            let old = "http://old.media.svc:5055";
+            records.insert("seerr", "old", old, old);
             let target = Target {
                 api: MaintainerrClient::new(&server.uri(), "").expect("client"),
                 name: "maintainerr",

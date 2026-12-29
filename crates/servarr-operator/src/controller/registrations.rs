@@ -1,14 +1,15 @@
 //! Remove the registration of a deleted app from a companion app.
 //!
 //! The operator records the id of each registration that it made, in a ConfigMap of the companion
-//! app. It removes only a recorded registration, so an entry that a user added stays.
+//! app, with the address that each one had. It removes a registration only while it still has that
+//! address, so an entry that a user added or changed stays.
 
 use super::DiscoveredApp;
 use super::cleanuparr_downloads::{read_ids, write_ids};
 use super::cross_app::Kinds;
 use kube::{Api, Client, ResourceExt, api::ListParams};
 use servarr_api::k8s::kube_err_public_summary;
-use servarr_api::{ApiError, CrossAppSync, ListEntries, TenantSafeMessage};
+use servarr_api::{ApiError, ListEntries, TenantSafeMessage};
 use servarr_crds::{AppType, ServarrApp};
 use servarr_resources::common;
 use std::collections::BTreeMap;
@@ -73,33 +74,47 @@ impl<'a> Records<'a> {
         format!("{}.{kind}.{name}", self.namespace)
     }
 
-    pub(super) fn insert(&mut self, kind: &str, name: &str, id: String) {
-        self.ids.insert(self.key(kind, name), id);
+    /// Record the id of a registration and the address that it has.
+    pub(super) fn insert(&mut self, kind: &str, name: &str, id: &str, url: &str) {
+        let url = url.trim_end_matches('/');
+        self.ids.insert(self.key(kind, name), format!("{id} {url}"));
     }
 
     pub(super) fn forget(&mut self, kind: &str, name: &str) {
         self.ids.remove(&self.key(kind, name));
     }
 
-    /// The `(app name, id)` of each record of `kind` whose app is not in `existing`.
+    /// Each record of `kind` whose app is not in `existing`.
     pub(super) fn deleted(
         &self,
         kind: &str,
         app_type: &AppType,
         existing: &[ServarrApp],
-    ) -> Vec<(String, String)> {
+    ) -> Vec<Deleted> {
         let prefix = self.key(kind, "");
         self.ids
             .iter()
-            .filter_map(|(key, id)| Some((key.strip_prefix(&prefix)?, id)))
+            .filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?, value.split_once(' ')?)))
             .filter(|(name, _)| {
                 !existing
                     .iter()
                     .any(|a| a.spec.app == *app_type && a.name_any() == *name)
             })
-            .map(|(name, id)| (name.to_owned(), id.clone()))
+            .map(|(name, (id, url))| Deleted {
+                name: name.to_owned(),
+                id: id.to_owned(),
+                url: url.to_owned(),
+            })
             .collect()
     }
+}
+
+/// The record of a registration whose app is gone.
+pub(super) struct Deleted {
+    pub(super) name: String,
+    pub(super) id: String,
+    /// The address that the operator registered.
+    pub(super) url: String,
 }
 
 /// True when the companion app no longer holds the registration.
@@ -111,7 +126,10 @@ pub(super) fn is_gone(result: &Result<(), ApiError>) -> bool {
 }
 
 /// Remove each recorded registration whose app is gone. Returns one line for each failure.
-pub(super) async fn remove_deleted<T: CrossAppSync>(
+///
+/// A registration that no longer has the recorded address is forgotten and kept: a user changed
+/// it, or the companion app gave its id to another entry.
+pub(super) async fn remove_deleted<T: ListEntries>(
     api: &T,
     kinds: Kinds,
     existing: &[ServarrApp],
@@ -119,14 +137,32 @@ pub(super) async fn remove_deleted<T: CrossAppSync>(
 ) -> Vec<String> {
     let mut failed = Vec::new();
     for (app_type, kind) in kinds {
-        for (name, id) in records.deleted(kind, app_type, existing) {
-            info!(kind, %name, "removing the registration of a deleted app");
-            let result = api.remove(kind, &id).await;
-            if is_gone(&result) {
-                records.forget(kind, &name);
-            } else if let Err(e) = result {
-                failed.push(format!("remove {kind} {name}: {}", e.log_summary()));
+        let deleted = records.deleted(kind, app_type, existing);
+        if deleted.is_empty() {
+            continue;
+        }
+        let entries = match api.list_entries(kind).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed.push(format!("list {kind} registrations: {}", e.log_summary()));
+                continue;
             }
+        };
+        for Deleted { name, id, url } in deleted {
+            let unchanged = entries
+                .iter()
+                .any(|e| e.id == id && e.url.trim_end_matches('/') == url);
+            if unchanged {
+                info!(kind, %name, "removing the registration of a deleted app");
+                let result = api.remove(kind, &id).await;
+                if !is_gone(&result) {
+                    if let Err(e) = result {
+                        failed.push(format!("remove {kind} {name}: {}", e.log_summary()));
+                    }
+                    continue;
+                }
+            }
+            records.forget(kind, &name);
         }
     }
     failed
@@ -162,7 +198,7 @@ pub(super) async fn record<T: ListEntries>(
                     && entry.url.trim_end_matches('/') == url.trim_end_matches('/')
             });
             if let Some(entry) = held {
-                records.insert(kind, &app.name, entry.id.clone());
+                records.insert(kind, &app.name, &entry.id, &entry.url);
             }
         }
     }

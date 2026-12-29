@@ -32,6 +32,16 @@ const KINDS: Kinds = &[(AppType::Sonarr, "sonarr")];
 #[tokio::test]
 async fn only_a_recorded_registration_of_a_deleted_app_is_removed() {
     let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/configuration/sonarr"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "instances": [
+                { "id": "gone-id", "name": "gone", "url": "http://gone.media.svc:8989/" },
+                { "id": "moved-id", "name": "moved", "url": "http://192.168.1.5:8989/" },
+            ]})),
+        )
+        .mount(&server)
+        .await;
     Mock::given(method("DELETE"))
         .and(path("/api/configuration/sonarr/instances/gone-id"))
         .respond_with(ResponseTemplate::new(204))
@@ -45,9 +55,10 @@ async fn only_a_recorded_registration_of_a_deleted_app_is_removed() {
         &kube,
         &owner,
         &[
-            ("media.sonarr.gone", "gone-id"),
-            ("media.sonarr.live", "live-id"),
-            ("other.sonarr.far", "far-id"),
+            ("media.sonarr.gone", "gone-id http://gone.media.svc:8989"),
+            ("media.sonarr.moved", "moved-id http://moved.media.svc:8989"),
+            ("media.sonarr.live", "live-id http://live.media.svc:8989"),
+            ("other.sonarr.far", "far-id http://far.other.svc:8989"),
         ],
     );
     // A live app with no key still exists.
@@ -64,6 +75,14 @@ async fn only_a_recorded_registration_of_a_deleted_app_is_removed() {
 async fn a_refused_removal_keeps_the_record_and_is_named() {
     for (status, kept) in [(404, 0), (500, 1)] {
         let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "instances": [
+                    { "id": "gone-id", "name": "gone", "url": "http://gone.media.svc:8989/" }
+                ]})),
+            )
+            .mount(&server)
+            .await;
         Mock::given(method("DELETE"))
             .respond_with(ResponseTemplate::new(status))
             .mount(&server)
@@ -71,7 +90,11 @@ async fn a_refused_removal_keeps_the_record_and_is_named() {
         let api = CleanuparrClient::new(&server.uri(), "key").expect("client");
         let kube = crate::testutils::build_mock_client(&server.uri()).await;
         let owner = servarr("cleanuparr", "Cleanuparr");
-        let mut records = records(&kube, &owner, &[("media.sonarr.gone", "gone-id")]);
+        let mut records = records(
+            &kube,
+            &owner,
+            &[("media.sonarr.gone", "gone-id http://gone.media.svc:8989")],
+        );
 
         let failed = remove_deleted(&api, KINDS, &[], &mut records).await;
 
@@ -113,6 +136,9 @@ async fn only_an_entry_with_the_name_and_address_of_an_app_is_recorded() {
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(
         records.ids,
-        BTreeMap::from([("media.sonarr.sonarr".to_string(), "mine".to_string())])
+        BTreeMap::from([(
+            "media.sonarr.sonarr".to_string(),
+            "mine http://sonarr.media.svc:8989".to_string()
+        )])
     );
 }

@@ -1439,32 +1439,44 @@ async fn a_failure_after_a_sent_request_is_not_a_rejection() {
 }
 
 #[tokio::test]
-async fn the_instance_of_a_deleted_app_is_removed_and_forgotten() {
-    for (status, failures) in [(200, 0), (500, 1)] {
+async fn the_instance_of_a_deleted_app_is_removed_only_while_it_has_its_address() {
+    // (address that the instance has, DELETE status, deletes, failures, saves of the map)
+    let mine = format!("http://gone.{NS}.svc:8989");
+    for (held, status, deletes, failures, saves) in [
+        (mine.as_str(), 200, 1, 0, 1),
+        (mine.as_str(), 500, 1, 1, 0),
+        ("http://192.168.1.5:8989", 200, 0, 0, 1),
+    ] {
         let server = MockServer::start().await;
         mount_configmap_list(
             &server,
             configmap_list(json!({
                 "entries": { "gone-uid": 7 },
-                "urls": { "gone-uid": format!("http://gone.{NS}.svc:8989") },
+                "urls": { "gone-uid": mine },
             })),
         )
         .await;
         mount_configmap_patch_ok(&server).await;
         let client = houndarr_client(&server).await;
+        mount_edit_form(
+            &server,
+            7,
+            form_html("gone", "sonarr", held, 7, true, true, true),
+        )
+        .await;
         Mock::given(method("DELETE"))
             .and(path("/settings/instances/7"))
             .respond_with(ResponseTemplate::new(status))
-            .expect(1)
+            .expect(deletes)
             .mount(&server)
             .await;
         let kube = crate::testutils::build_mock_client(&server.uri()).await;
 
         let failed = remove_deleted(&kube, &app(false, None), &client, &[], NS).await;
 
-        assert_eq!(failed.len(), failures, "{status}: {failed:?}");
+        assert_eq!(failed.len(), failures, "{held} {status}: {failed:?}");
         let requests = server.received_requests().await.expect("requests");
         let saved = requests.iter().filter(|r| r.method.as_str() == "PATCH");
-        assert_eq!(saved.count(), 1 - failures, "{status}");
+        assert_eq!(saved.count(), saves, "{held} {status}");
     }
 }

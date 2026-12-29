@@ -167,6 +167,27 @@ fn unreadable_names(kinds: Kinds, unreadable: &[(AppType, String, String)]) -> V
         .collect()
 }
 
+/// Record what Cleanuparr holds for each app, and remove what a deleted app left.
+async fn keep_records(
+    client: &Client,
+    cleanuparr: &ServarrApp,
+    target_ns: &str,
+    api: &servarr_api::CleanuparrClient,
+    discovered: &[DiscoveredApp],
+    auto_remove: bool,
+) -> Result<Vec<String>, TenantSafeMessage> {
+    let mut records = Records::read(client, cleanuparr, target_ns).await?;
+    let mut failed = registrations::record(api, CLEANUPARR_KINDS, discovered, &mut records).await;
+    if auto_remove {
+        let existing = registrations::existing_apps(client, target_ns).await?;
+        failed.extend(
+            registrations::remove_deleted(api, CLEANUPARR_KINDS, &existing, &mut records).await,
+        );
+    }
+    records.save().await?;
+    Ok(failed)
+}
+
 /// Sync Sonarr, Radarr, and Lidarr into Cleanuparr via its JSON `ArrConfigController` API.
 ///
 /// Called on every reconcile when `cleanuparr_sync.enabled` is true. Reuses the
@@ -211,28 +232,23 @@ pub(super) async fn sync_cleanuparr_apps(
         &discovery.apps,
     )
     .await;
-    let sync = cleanuparr.spec.cleanuparr_sync.as_ref();
-    let mut records = Records::read(client, cleanuparr, target_ns).await?;
-    let mut removal_failed = registrations::record(
+    // A failure of the records goes into the condition, and does not stop the rest of the sync.
+    let auto_remove = cleanuparr
+        .spec
+        .cleanuparr_sync
+        .as_ref()
+        .and_then(|s| s.auto_remove)
+        .unwrap_or(true);
+    let removal_failed = keep_records(
+        client,
+        cleanuparr,
+        target_ns,
         &cleanuparr_client,
-        CLEANUPARR_KINDS,
         &discovery.apps,
-        &mut records,
+        auto_remove,
     )
-    .await;
-    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
-        let existing = registrations::existing_apps(client, target_ns).await?;
-        removal_failed.extend(
-            registrations::remove_deleted(
-                &cleanuparr_client,
-                CLEANUPARR_KINDS,
-                &existing,
-                &mut records,
-            )
-            .await,
-        );
-    }
-    records.save().await?;
+    .await
+    .unwrap_or_else(|e| vec![e.to_string()]);
     let unreadable = unreadable_names(CLEANUPARR_KINDS, &discovery.unreadable);
     let failed: Vec<String> = removal_failed
         .into_iter()
@@ -346,9 +362,12 @@ pub(super) async fn sync_houndarr_apps(
     }
     let unmanaged = match adopted {
         Ok(unmanaged) => unmanaged,
+        // The message of the registration is complete, so it is not counted again.
+        Err(e) if failed.is_empty() => return Err(e),
         Err(e) => {
-            failed.insert(0, e.to_string());
-            Vec::new()
+            let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+            let rest = failure_message(count, "Houndarr", &failed);
+            return Err(TenantSafeMessage::new(format!("{e}; {rest}")));
         }
     };
     if !failed.is_empty() {
