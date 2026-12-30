@@ -177,6 +177,7 @@ async fn cleanuparr_sync_registers_what_it_can_and_reports_the_rest() {
 fn houndarr_app() -> ServarrApp {
     let mut app = companion("houndarr", AppType::Houndarr);
     app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+        auto_remove: None,
         enabled: true,
         admin_credentials_secret: Some("houndarr-admin".into()),
         ..Default::default()
@@ -315,6 +316,7 @@ async fn houndarr_sync_reports_missing_admin_credentials() {
     let server = MockServer::start().await;
     let mut app = companion("houndarr", AppType::Houndarr);
     app.spec.houndarr_sync = Some(servarr_crds::HoundarrSyncSpec {
+        auto_remove: None,
         enabled: true,
         ..Default::default()
     });

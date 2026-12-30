@@ -354,3 +354,45 @@ async fn refuses_an_id_map_that_another_owner_made() {
     assert!(error.as_ref().contains("does not own it"));
     assert!(requests_to(&server, "PATCH", MAP).await.is_empty());
 }
+
+#[tokio::test]
+async fn the_client_of_a_deleted_app_is_removed() {
+    use wiremock::matchers::{method, path};
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(method("DELETE"))
+        .and(path("/api/configuration/download_client/gone-id"))
+        .respond_with(wiremock::ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = servarr_api::CleanuparrClient::new(&server.uri(), "key").expect("client");
+    let mut ids = std::collections::BTreeMap::from([
+        ("gone".to_string(), "gone-id".to_string()),
+        ("live".to_string(), "live-id".to_string()),
+    ]);
+
+    let failed = remove_deleted_clients(&api, &mut ids, &["live".to_string()]).await;
+
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(ids.keys().collect::<Vec<_>>(), ["live"]);
+}
+
+#[tokio::test]
+async fn a_client_is_forgotten_only_when_cleanuparr_no_longer_holds_it() {
+    use wiremock::matchers::method;
+    for (status, kept) in [(404, 0), (500, 1)] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("DELETE"))
+            .respond_with(wiremock::ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let api = servarr_api::CleanuparrClient::new(&server.uri(), "key").expect("client");
+        let mut ids =
+            std::collections::BTreeMap::from([("gone".to_string(), "gone-id".to_string())]);
+
+        let failed = remove_deleted_clients(&api, &mut ids, &[]).await;
+
+        assert_eq!(ids.len(), kept, "{status}");
+        assert_eq!(failed.len(), kept, "{status}");
+    }
+}

@@ -92,16 +92,18 @@ async fn a_cleanuparr_app_with_admin_credentials_makes_no_key() {
 }
 
 #[tokio::test]
-async fn a_cleanuparr_app_without_admin_credentials_still_gets_a_key() {
+async fn a_cleanuparr_app_without_admin_credentials_makes_no_key() {
     let server = MockServer::start().await;
-    mount_get(&server, "key", 404, not_found()).await;
-    mount_create(&server, 201).await;
-
     run_for(&server, &app(AppType::Cleanuparr, Some("key"), false))
         .await
         .expect("ok");
-
-    assert_eq!(created(&server).await.len(), 1);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
 }
 
 #[tokio::test]

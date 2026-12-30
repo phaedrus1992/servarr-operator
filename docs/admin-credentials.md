@@ -106,6 +106,10 @@ spec:
 When `split4k: true` is set on a Sonarr or Radarr app, both the standard and the
 4K child instances inherit the same `adminCredentials` from the StackApp entry.
 
+A Seerr app does not inherit `defaults.adminCredentials`, because Seerr takes none.
+
+Cleanuparr and Houndarr take the account at their first setup, which the operator does for you.
+
 ---
 
 ## How Credentials Are Applied
@@ -114,19 +118,12 @@ The mechanism varies by app type.
 
 ### Servarr v3 apps (Sonarr, Radarr, Lidarr, Prowlarr)
 
-Credentials are injected as environment variables in the Deployment, using the double-underscore
-override pattern native to these apps:
+The operator writes the account with `PUT /api/v3/config/host` (Sonarr, Radarr) or
+`PUT /api/v1/config/host` (Lidarr, Prowlarr), with the authentication method `Forms`.
 
-| Env var | Source |
-|---------|--------|
-| `{APP}__AUTH__USERNAME` | `secret.username` |
-| `{APP}__AUTH__PASSWORD` | `secret.password` |
-| `{APP}__AUTH__METHOD`   | `Forms` (hardcoded) |
-
-When the Secret is rotated, the operator computes a SHA-256 checksum of the credentials and
-writes it as a pod template annotation (`servarr.dev/admin-credentials-checksum`). The changed
-annotation replaces the pod, with a short break, which causes the app to restart and pick up the new
-`secretKeyRef` values.
+When the Secret is rotated, the operator writes a checksum of the credentials as a pod template
+annotation (`servarr.dev/admin-credentials-checksum`). The changed annotation replaces the pod, with
+a short break, and the next pass writes the new account.
 
 ### API-configured apps
 
@@ -140,7 +137,7 @@ healthy, and re-applied on every reconcile.
 | Transmission | `settings.json`, written at pod start. The operator checks the result through RPC |
 | Jellyfin | Startup wizard (`POST /Startup/User`) on first run. After that, the operator logs in with the account, and changes nothing when the login works. A new password goes to `POST /Users/{id}/Password` with the old one, which the operator keeps in the `<app>-applied-admin` Secret. A new user name is not supported |
 | Tautulli | An init container writes the user name and the password hash into `config.ini` at pod start. A changed Secret restarts the pod. The operator then checks the login with `POST /auth/signin` |
-| Seerr | `PUT /api/v1/auth/local` |
+| Seerr | Not supported. Finish the setup in the web page of Seerr. The operator reports `AdminCredentialsConfigured=False` with reason `NotSupported` |
 | Bazarr | Direct API call; the operator sends the plain password, and Bazarr hashes it. Bazarr changes some values before it stores them, so the operator refuses `true`, `false`, `None`, `null` and `undefined`, and a user name such as `007`, `+7` or `1_000`. After the write, the operator logs in with the account and reports a refused login. An `api-key` Secret that you make for Bazarr must hold visible ASCII characters with no space |
 
 ### Transmission password at rest

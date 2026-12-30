@@ -142,9 +142,7 @@ pub struct ServarrAppSpec {
     /// Admin credentials for this app. References a user-created Kubernetes Secret
     /// with `username` and `password` keys. The operator reads but never owns this secret.
     ///
-    /// For Sonarr, Radarr, Lidarr, and Prowlarr: injected as `APP__AUTH__USERNAME`,
-    /// `APP__AUTH__PASSWORD`, and `APP__AUTH__METHOD=Forms` env vars (requires restart).
-    /// For other apps: applied via live API calls on every reconcile.
+    /// docs/admin-credentials.md names how each app gets the account. Some apps take none.
     #[serde(default)]
     pub admin_credentials: Option<AdminCredentialsSpec>,
 }

@@ -82,10 +82,23 @@ pub(super) async fn seerr_remove_server(
     port: i32,
     kind: SeerrKind,
 ) -> Result<bool, CleanupFailure> {
-    let existing = kind.list(seerr_client).await.cleanup_map_err_transient(
-        &format!("failed to list Seerr {} servers", kind.name()),
-        |e| e.log_summary(),
-    )?;
+    let listed = kind.list(seerr_client).await;
+    let hint = listed
+        .as_ref()
+        .err()
+        .map_or("", super::seerr_sync::key_hint);
+    let existing = listed
+        .cleanup_map_err_transient(
+            &format!("failed to list Seerr {} servers", kind.name()),
+            |e| e.log_summary(),
+        )
+        .map_err(|mut failure| {
+            if !hint.is_empty() {
+                failure.tenant_msg =
+                    servarr_api::TenantSafeMessage::new(format!("Seerr refuses the key{hint}"));
+            }
+            failure
+        })?;
     if let Some(registered) = existing
         .iter()
         .find(|s| s.hostname == app_hostname && s.port == f64::from(port))

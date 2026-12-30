@@ -27,7 +27,9 @@ use super::cross_app::{HOUNDARR_KINDS, failure_message, record_failure};
 
 mod instance_url;
 mod registration_map;
+mod removal;
 use registration_map::{RegistrationMap, read_map, write_map};
+pub(super) use removal::remove_deleted;
 
 /// The three search modes the operator wants on a managed instance, or `None`
 /// when the spec sets no `searchDefaults` (#924). A `None` leaves the modes of

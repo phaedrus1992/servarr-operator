@@ -55,7 +55,8 @@ pub(super) async fn sync_prowlarr_apps(
     // An app that could not be read is not in the list, so it would look stale.
     if auto_remove && all_read {
         let synced: HashSet<String> = discovered.iter().map(DiscoveredApp::base_url).collect();
-        sync.remove_stale(&existing, &synced, &mut failed).await;
+        let owned = ownership_scope(&existing, target_ns);
+        sync.remove_stale(&owned, &synced, &mut failed).await;
     }
 
     if !failed.is_empty() {
@@ -127,6 +128,14 @@ fn service_url(prowlarr: &ServarrApp) -> Result<String, TenantSafeMessage> {
     Ok(format!("http://{name}.{ns}.svc:{port}"))
 }
 
+fn ownership_scope<'a>(apps: &'a [ProwlarrApp], namespace: &str) -> Vec<&'a ProwlarrApp> {
+    apps.iter()
+        .filter(|app| {
+            base_url(app).is_some_and(|url| cross_app::url_is_from_operator(url, namespace))
+        })
+        .collect()
+}
+
 fn base_url(app: &ProwlarrApp) -> Option<&str> {
     field(app, "baseUrl")
 }
@@ -167,6 +176,20 @@ fn registration(app: &DiscoveredApp, prowlarr_url: &str) -> Option<ProwlarrApp> 
     })
 }
 
+/// Take the tags, the sync level and each field that the operator does not set from `held`,
+/// because Prowlarr replaces the whole application on an update.
+fn keep_user_settings(wanted: &mut ProwlarrApp, held: &ProwlarrApp) {
+    wanted.tags.clone_from(&held.tags);
+    wanted.sync_level.clone_from(&held.sync_level);
+    let theirs: Vec<ProwlarrAppField> = held
+        .fields
+        .iter()
+        .filter(|h| !wanted.fields.iter().any(|w| w.name == h.name))
+        .cloned()
+        .collect();
+    wanted.fields.extend(theirs);
+}
+
 struct Registrar {
     api: servarr_api::ProwlarrClient,
     name: String,
@@ -193,6 +216,7 @@ impl Registrar {
                 return;
             }
             Some(held) => {
+                keep_user_settings(&mut wanted, held);
                 let Some(id) = held.id else {
                     // No id means no endpoint, so do not PUT to id 0.
                     warn!(prowlarr = %self.name, app = %app.name,
@@ -222,12 +246,13 @@ impl Registrar {
     /// Delete each registration whose address no discovered app has.
     async fn remove_stale(
         &self,
-        existing: &[ProwlarrApp],
+        existing: &[&ProwlarrApp],
         synced: &HashSet<String>,
         failed: &mut Vec<String>,
     ) {
         let stale = existing
             .iter()
+            .copied()
             .filter(|a| base_url(a).is_some_and(|url| !url.is_empty() && !synced.contains(url)));
         for app in stale {
             let error = match app.id {
@@ -247,5 +272,45 @@ impl Registrar {
             };
             cross_app::record_failure(failed, "remove", &app.name, error);
         }
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::{ProwlarrApp, ProwlarrAppField, keep_user_settings};
+
+    fn app(sync_level: &str, tags: Vec<i64>, fields: &[(&str, &str)]) -> ProwlarrApp {
+        ProwlarrApp {
+            id: Some(1),
+            name: "sonarr".into(),
+            sync_level: sync_level.into(),
+            implementation: "Sonarr".into(),
+            config_contract: "SonarrSettings".into(),
+            fields: fields
+                .iter()
+                .map(|(name, value)| ProwlarrAppField {
+                    name: (*name).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+            tags,
+        }
+    }
+
+    #[test]
+    fn an_update_keeps_the_settings_of_the_user() {
+        let held = app(
+            "addOnly",
+            vec![4],
+            &[("apiKey", "old"), ("syncCategories", "5000")],
+        );
+        let mut wanted = app("fullSync", Vec::new(), &[("apiKey", "new")]);
+        keep_user_settings(&mut wanted, &held);
+        let expected = app(
+            "addOnly",
+            vec![4],
+            &[("apiKey", "new"), ("syncCategories", "5000")],
+        );
+        assert_eq!(format!("{wanted:?}"), format!("{expected:?}"));
     }
 }

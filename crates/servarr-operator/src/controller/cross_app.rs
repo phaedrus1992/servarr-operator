@@ -8,10 +8,11 @@ use servarr_crds::{AppType, ServarrApp};
 use tracing::{error, info, warn};
 
 use super::cleanuparr_downloads::sync_download_clients;
+use super::registrations::{self, Records};
 use super::{DiscoveredApp, discover_apps};
 
 /// The *arr kinds a companion app accepts, paired with the `AppType` discovery filter.
-type Kinds = &'static [(AppType, &'static str)];
+pub(super) type Kinds = &'static [(AppType, &'static str)];
 
 const CLEANUPARR_KINDS: Kinds = &[
     (AppType::Sonarr, "sonarr"),
@@ -166,6 +167,27 @@ fn unreadable_names(kinds: Kinds, unreadable: &[(AppType, String, String)]) -> V
         .collect()
 }
 
+/// Record what Cleanuparr holds for each app, and remove what a deleted app left.
+async fn keep_records(
+    client: &Client,
+    cleanuparr: &ServarrApp,
+    target_ns: &str,
+    api: &servarr_api::CleanuparrClient,
+    discovered: &[DiscoveredApp],
+    auto_remove: bool,
+) -> Result<Vec<String>, TenantSafeMessage> {
+    let mut records = Records::read(client, cleanuparr, target_ns).await?;
+    let mut failed = registrations::record(api, CLEANUPARR_KINDS, discovered, &mut records).await;
+    if auto_remove {
+        let existing = registrations::existing_apps(client, target_ns).await?;
+        failed.extend(
+            registrations::remove_deleted(api, CLEANUPARR_KINDS, &existing, &mut records).await,
+        );
+    }
+    records.save().await?;
+    Ok(failed)
+}
+
 /// Sync Sonarr, Radarr, and Lidarr into Cleanuparr via its JSON `ArrConfigController` API.
 ///
 /// Called on every reconcile when `cleanuparr_sync.enabled` is true. Reuses the
@@ -210,9 +232,30 @@ pub(super) async fn sync_cleanuparr_apps(
         &discovery.apps,
     )
     .await;
+    // A failure of the records goes into the condition, and does not stop the rest of the sync.
+    let auto_remove = cleanuparr
+        .spec
+        .cleanuparr_sync
+        .as_ref()
+        .and_then(|s| s.auto_remove)
+        .unwrap_or(true);
+    let removal_failed = keep_records(
+        client,
+        cleanuparr,
+        target_ns,
+        &cleanuparr_client,
+        &discovery.apps,
+        auto_remove,
+    )
+    .await
+    .unwrap_or_else(|e| vec![e.to_string()]);
     let unreadable = unreadable_names(CLEANUPARR_KINDS, &discovery.unreadable);
-    let failures = counts.failures + u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
-    let failed: Vec<String> = counts.failed.iter().cloned().chain(unreadable).collect();
+    let failed: Vec<String> = removal_failed
+        .into_iter()
+        .chain(counts.failed.iter().cloned())
+        .chain(unreadable)
+        .collect();
+    let failures = u32::try_from(failed.len()).unwrap_or(u32::MAX);
 
     let downloads = cleanuparr
         .spec
@@ -298,16 +341,39 @@ pub(super) async fn sync_houndarr_apps(
         .with_search_modes(search_modes(houndarr));
 
     let discovery = discover_apps(client, target_ns).await?;
-    let unmanaged =
+    let adopted =
         super::houndarr_adopt::adopt_existing(client, houndarr, &houndarr_client, &discovery.apps)
-            .await?;
-    let unreadable = unreadable_names(HOUNDARR_KINDS, &discovery.unreadable);
-    if !unreadable.is_empty() {
-        let count = u32::try_from(unreadable.len()).unwrap_or(u32::MAX);
+            .await;
+    // Removal runs after the registration, so a failure here does not stop it.
+    let mut failed = unreadable_names(HOUNDARR_KINDS, &discovery.unreadable);
+    let sync = houndarr.spec.houndarr_sync.as_ref();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        let existing = registrations::existing_apps(client, target_ns).await?;
+        failed.extend(
+            super::houndarr_adopt::remove_deleted(
+                client,
+                houndarr,
+                &houndarr_client,
+                &existing,
+                target_ns,
+            )
+            .await,
+        );
+    }
+    let unmanaged = match adopted {
+        Ok(unmanaged) => unmanaged,
+        // The message of the registration is complete, so it is not counted again.
+        Err(e) if failed.is_empty() => return Err(e),
+        Err(e) => {
+            let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+            let rest = failure_message(count, "Houndarr", &failed);
+            return Err(TenantSafeMessage::new(format!("{e}; {rest}")));
+        }
+    };
+    if !failed.is_empty() {
+        let count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
         return Err(TenantSafeMessage::new(failure_message(
-            count,
-            "Houndarr",
-            &unreadable,
+            count, "Houndarr", &failed,
         )));
     }
 
@@ -316,6 +382,67 @@ pub(super) async fn sync_houndarr_apps(
         "Houndarr sync complete");
 
     Ok(unmanaged)
+}
+
+/// True when the operator can have made an entry with this host: a Service of `namespace`.
+/// Every other entry is one that a user added, and auto-remove keeps it.
+pub(super) fn made_by_operator(hostname: &str, namespace: &str) -> bool {
+    hostname
+        .strip_suffix(&format!(".{namespace}.svc"))
+        .is_some_and(|name| !name.is_empty())
+}
+
+/// True when the host of `url` is a Service of `namespace`.
+pub(super) fn url_is_from_operator(url: &str, namespace: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split([':', '/', '?', '#']).next())
+        .is_some_and(|host| made_by_operator(host, namespace))
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::made_by_operator;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_service_of_the_namespace_is_from_the_operator(
+            name in "[a-z][a-z0-9-]{0,20}",
+            namespace in "[a-z][a-z0-9-]{0,20}",
+        ) {
+            let service = format!("{name}.{namespace}.svc");
+            prop_assert!(made_by_operator(&service, &namespace));
+            prop_assert!(!made_by_operator(&name, &namespace));
+            let outside = format!("{service}.example.com");
+            prop_assert!(!made_by_operator(&outside, &namespace));
+            let other = format!("x{namespace}");
+            prop_assert!(!made_by_operator(&service, &other));
+        }
+    }
+
+    #[test]
+    fn a_query_or_a_fragment_is_not_part_of_the_host() {
+        for url in [
+            "http://198.51.100.7?x.media.svc",
+            "http://198.51.100.7#x.media.svc",
+            "http://198.51.100.7/x.media.svc",
+            "sonarr.media.svc:8989",
+        ] {
+            assert!(!super::url_is_from_operator(url, "media"), "{url}");
+        }
+        assert!(super::url_is_from_operator(
+            "http://sonarr.media.svc:8989/x",
+            "media"
+        ));
+    }
+
+    proptest! {
+        #[test]
+        fn the_port_and_the_path_do_not_change_the_owner(port in 1u16.., path in "[a-z/]{0,12}") {
+            let url = format!("http://sonarr.media.svc:{port}/{path}");
+            prop_assert!(super::url_is_from_operator(&url, "media"));
+        }
+    }
 }
 
 #[cfg(test)]
