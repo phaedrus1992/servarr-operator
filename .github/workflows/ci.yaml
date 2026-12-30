@@ -95,6 +95,7 @@ jobs:
         run: |
           bash scripts/merge-release-pr_test.sh
           bash scripts/cut-maintenance-branch_test.sh
+          bash scripts/resolve-release-files_test.sh
           bash scripts/bump-crd-chart-on-release-pr_test.sh
           bash scripts/bump-crd-chart-version_test.sh
           bash scripts/changelog-extract.sh --self-check

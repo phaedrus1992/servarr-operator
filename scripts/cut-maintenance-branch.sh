@@ -11,6 +11,7 @@
 set -euo pipefail
 
 files=(
+  .github/workflows/forward-merge-release.yml
   .github/workflows/release-maintenance.yaml
   .github/workflows/release.yaml
   .github/workflows/_publish.yaml
@@ -21,6 +22,7 @@ files=(
   scripts/check-commit-messages.sh
   scripts/highest-release.sh
   scripts/merge-release-pr.sh
+  scripts/resolve-release-files.sh
 )
 
 if [[ "${1:-}" == --list-files ]]; then

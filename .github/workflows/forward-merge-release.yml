@@ -125,6 +125,10 @@ jobs:
           TARGETS+=("main")
           mkdir -p bundles
 
+          # A copy from the pushed branch: a target can lack the script.
+          RESOLVER="$RUNNER_TEMP/resolve-release-files.sh"
+          cp scripts/resolve-release-files.sh "$RESOLVER"
+
           # A real conflict needs human resolution — git merge --abort above
           # already discarded the attempted merge, so there is no valid
           # branch left to open a PR from. Bail with manual-resolution
@@ -187,17 +191,23 @@ jobs:
 
             git checkout -q "origin/$TARGET"
 
-            if ! MERGE_OUT=$(git merge --no-commit --no-ff "origin/$CURRENT" 2>&1); then
-              echo "$MERGE_OUT"
-              # Only unmerged paths make a conflict. A failure without them is a bad ref,
-              # unrelated histories, or a dirty work tree, and it needs its own message.
-              if [[ -z "$(git ls-files --unmerged)" ]]; then
-                git merge --abort 2>/dev/null || true
-                echo "::error::Cascade halted: merging $CURRENT into $TARGET failed without a conflict: $MERGE_OUT"
-                echo "::endgroup::"
-                HALTED="merge failure at $TARGET"
-                break
-              fi
+            MERGE_STATUS=0
+            MERGE_OUT=$(git merge --no-commit --no-ff "origin/$CURRENT" 2>&1) || MERGE_STATUS=$?
+            echo "$MERGE_OUT"
+            # Only unmerged paths make a conflict. A failure without them is a bad ref,
+            # unrelated histories, or a dirty work tree, and it needs its own message.
+            if [[ "$MERGE_STATUS" -ne 0 && -z "$(git ls-files --unmerged)" ]]; then
+              git merge --abort 2>/dev/null || true
+              echo "::error::Cascade halted: merging $CURRENT into $TARGET failed without a conflict: $MERGE_OUT"
+              echo "::endgroup::"
+              HALTED="merge failure at $TARGET"
+              break
+            fi
+
+            # A patch release changes the version files, and the target keeps its
+            # own versions. This runs on a clean merge too, which can take the
+            # version of the source.
+            if ! bash "$RESOLVER"; then
               if ! git merge --abort; then
                 echo "::error::git merge --abort failed after conflict detection — workspace may be in an inconsistent state"
               fi
@@ -207,11 +217,7 @@ jobs:
               HALTED="conflict at $TARGET"
               break
             fi
-
-            git merge --abort || true
-
-            git checkout -q "origin/$TARGET"
-            git merge --no-edit "origin/$CURRENT"
+            git commit --no-edit
 
             # Validate the merge result actually builds before handing it off.
             # A clean textual merge is not proof the code compiles.
