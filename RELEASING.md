@@ -95,7 +95,7 @@ Fix a bug on `release/N.x` first when the bug exists there.
 ## The tokens
 
 The release workflows use the `RELEASE_TOKEN` secret, because a tag or a merge from `GITHUB_TOKEN` starts no other workflow.
-The token needs write access to contents, pull requests, and workflows, and read access to actions.
+The token needs write access to contents, pull requests, issues, and workflows, and read access to actions.
 
 The forward-merge uses its own `FORWARD_MERGE_PAT` secret.
 
