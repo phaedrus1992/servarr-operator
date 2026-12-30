@@ -46,6 +46,29 @@ expect 1 "a breaking footer fails with the flag" --file "$work/msg" --forbid-bre
 message '# comment\nfix: a thing\n# ------------------------ >8 ------------------------\nBREAKING CHANGE: in the diff\n'
 expect 0 "comments and the text below the scissors line are skipped" \
   --file "$work/msg" --forbid-breaking
+message 'chore(release/1.x): release 1.4.2\n'
+expect 0 "the release commit of a release branch passes" --file "$work/msg" --forbid-breaking
+message 'fix: a thing\n\nBREAKING-CHANGE: the field is gone\n'
+expect 1 "a hyphenated breaking footer fails with the flag" --file "$work/msg" --forbid-breaking
+message 'fix: a thing\n\nfeat!: drop a field\n'
+expect 1 "a breaking line in the body fails with the flag" --file "$work/msg" --forbid-breaking
+message 'fix: a typo\n\nrelease-as: 99.0.0\n'
+expect 1 "a Release-As footer fails" --file "$work/msg"
+
+# Each listed type passes with and without a scope and a "!", and no other word does.
+for type in feat fix perf build image refactor test docs ci chore style revert; do
+  for suffix in '' '!' '(api)' '(release/2.x)!' '(a.b_c-d)'; do
+    message "${type}${suffix}: text $RANDOM\n"
+    expect 0 "\"${type}${suffix}:\" passes" --file "$work/msg"
+    message "${type}x${suffix}: text\n"
+    expect 1 "\"${type}x${suffix}:\" fails" --file "$work/msg"
+  done
+  for subject in "${type}:no space" "${type}: " "${type}(API): text" "${type} text"; do
+    message "${subject}\n"
+    expect 1 "\"${subject}\" fails" --file "$work/msg"
+  done
+done
+
 expect 2 "a missing message file is a usage error" --file "$work/none"
 expect 2 "no mode is a usage error"
 

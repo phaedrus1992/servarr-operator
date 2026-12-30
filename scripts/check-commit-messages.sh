@@ -14,8 +14,9 @@
 set -euo pipefail
 
 types='feat|fix|perf|build|image|refactor|test|docs|ci|chore|style|revert'
-subject_re="^(${types})(\\([a-z0-9._-]+\\))?!?: .+"
-breaking_re="^(${types})(\\([a-z0-9._-]+\\))?!: "
+scope='(\([a-z0-9._/-]+\))?'
+subject_re="^(${types})${scope}!?: .+"
+breaking_re="^(${types})${scope}!: "
 forbid=0
 bad=0
 
@@ -36,8 +37,15 @@ check() {
       "where <type> is one of ${types//|/, }." >&2
     bad=1
   fi
-  if ((forbid)) && { [[ "$subject" =~ $breaking_re ]] ||
-    grep -Eq '^BREAKING[ -]CHANGE: ' <<<"$message"; }; then
+  # release-please takes a version from this footer.
+  if grep -Eiq '^Release-As:' <<<"$message"; then
+    echo "$label: \"$subject\" has a \"Release-As\" footer, which sets the version by hand." \
+      "Remove the footer." >&2
+    bad=1
+  fi
+  # A line at the end of the body counts as a further change, so each line counts.
+  if ((forbid)) &&
+    grep -Eq -e "$breaking_re" -e '^BREAKING[ -]CHANGE: ' <<<"$message"; then
     echo "$label: \"$subject\" is a breaking change, and a release branch cannot" \
       "release one. Make the change on main, or remove the \"!\" and the" \
       "\"BREAKING CHANGE\" footer." >&2
@@ -75,9 +83,11 @@ base_of_head() {
   refs="$(long_lived_refs)"
   line="$(git rev-list --first-parent HEAD)" || die "git cannot read HEAD"
   local -a histories=() names=()
+  local history
   for ref in $refs; do
+    history="$(git rev-list --first-parent "$ref")" || die "git cannot read $ref"
     names+=("$ref")
-    histories+=("$(git rev-list --first-parent "$ref")")
+    histories+=("$history")
   done
   for commit in $line; do
     local i
@@ -88,6 +98,7 @@ base_of_head() {
       fi
     done
   done
+  return 1
 }
 
 check_branch() {
@@ -98,7 +109,7 @@ check_branch() {
     return 0
   fi
   if ! is_long_lived "$branch"; then
-    base="$(base_of_head)"
+    base="$(base_of_head)" || die "no long-lived branch shares a commit with HEAD"
     [[ "$base" == refs/remotes/origin/release/* ]] && forbid=1
   fi
   # Only the commits that no other long-lived branch has.
@@ -114,29 +125,29 @@ value=""
 before=""
 while (($# > 0)); do
   case "$1" in
-    --range | --file | --branch)
-      (($# > 1)) || die "$1 needs a value"
-      mode="${1#--}"
-      value="$2"
-      shift 2
-      ;;
-    --before)
-      (($# > 1)) || die "$1 needs a value"
-      before="$2"
-      shift 2
-      ;;
-    --forbid-breaking)
-      forbid=1
-      shift
-      ;;
-    *) die "unknown argument: $1" ;;
+  --range | --file | --branch)
+    (($# > 1)) || die "$1 needs a value"
+    mode="${1#--}"
+    value="$2"
+    shift 2
+    ;;
+  --before)
+    (($# > 1)) || die "$1 needs a value"
+    before="$2"
+    shift 2
+    ;;
+  --forbid-breaking)
+    forbid=1
+    shift
+    ;;
+  *) die "unknown argument: $1" ;;
   esac
 done
 
 case "$mode" in
-  range) check_revs "$value" ;;
-  file) check_file "$value" ;;
-  branch) check_branch "$value" "$before" ;;
-  *) die "give --range, --file, or --branch" ;;
+range) check_revs "$value" ;;
+file) check_file "$value" ;;
+branch) check_branch "$value" "$before" ;;
+*) die "give --range, --file, or --branch" ;;
 esac
 exit "$bad"
