@@ -1,5 +1,6 @@
 //! Sync the *arr apps, Seerr, Tautulli and Plex into Maintainerr.
 
+use super::registrations::{self, Deleted, Records};
 use super::*;
 use std::collections::HashSet;
 
@@ -68,6 +69,23 @@ pub(super) async fn sync_maintainerr_servers(
         .map_err(|e| with_notes(e, &failed, &skipped))?;
     let counts = target.register(&found.apps, &registered, &mut failed).await;
     skipped.extend(counts.skipped);
+    let mut records = Records::read(client, maintainerr, target_ns)
+        .await
+        .map_err(|e| with_notes(e, &failed, &skipped))?;
+    target.record(&found.apps, &mut records, &mut failed).await;
+    let sync = maintainerr.spec.maintainerr_sync.as_ref();
+    if sync.and_then(|s| s.auto_remove).unwrap_or(true) {
+        let existing = registrations::existing_apps(client, target_ns)
+            .await
+            .map_err(|e| with_notes(e, &failed, &skipped))?;
+        target
+            .remove_deleted(&existing, &mut records, &mut failed)
+            .await;
+    }
+    records
+        .save()
+        .await
+        .map_err(|e| with_notes(e, &failed, &skipped))?;
     let plex_configured = match plex {
         Some((plex, token)) => target.set_plex(&plex, &token, &mut failed).await,
         None => false,
@@ -108,22 +126,26 @@ fn failure_text(failures: u32, failed: &[String], skipped: &[String], in_use: &[
     format!("{message}. In use: {}", in_use.join(", "))
 }
 
-/// A client with the operator-managed API key of Maintainerr.
+/// A client that sends the key of `apiKeySecret` when one is set, for Maintainerr.
 async fn maintainerr_client(
     client: &Client,
     maintainerr: &ServarrApp,
     base_url_override: Option<&str>,
 ) -> Result<MaintainerrClient, TenantSafeMessage> {
     let ns = maintainerr.namespace().unwrap_or_else(|| "default".into());
-    let secret = servarr_resources::common::child_name(maintainerr, "api-key");
-    let key = servarr_api::read_secret_key(client, &ns, &secret, "api-key")
-        .await
-        .map_err(|e| {
-            TenantSafeMessage::new(format!(
-                "failed to read Maintainerr API key: {}",
-                e.public_summary()
-            ))
-        })?;
+    // Maintainerr takes its calls with no key, so none is needed (#1184).
+    let key = match maintainerr.spec.api_key_secret.as_deref() {
+        Some(secret) => servarr_api::read_secret_key(client, &ns, secret, "api-key")
+            .await
+            .map_err(|e| {
+                TenantSafeMessage::new(format!(
+                    "failed to read Maintainerr API key: {}. Create the Secret {secret}, or remove \
+                     apiKeySecret, because Maintainerr needs no key",
+                    e.public_summary()
+                ))
+            })?,
+        None => String::new(),
+    };
     let defaults = servarr_crds::AppDefaults::try_for_app(&maintainerr.spec.app)
         .map_err(|e| TenantSafeMessage::new(format!("failed to load app defaults: {e}")))?;
     let service = maintainerr
@@ -247,8 +269,16 @@ fn list_failed(step: &str, maintainerr: &str, e: &ApiError) -> TenantSafeMessage
     let summary = e.log_summary();
     error!(%maintainerr, step, error = %summary,
         "failed to list existing servers from Maintainerr; aborting sync to prevent duplicates");
-    TenantSafeMessage::new(format!("{step} failed: {summary}"))
+    let hint = match e {
+        ApiError::ApiResponse {
+            status: 401 | 403, ..
+        } => ". Put the API key of Maintainerr into a Secret and name it in apiKeySecret",
+        _ => "",
+    };
+    TenantSafeMessage::new(format!("{step} failed: {summary}{hint}"))
 }
+
+const KINDS: cross_app::Kinds = &[(AppType::Sonarr, "sonarr"), (AppType::Radarr, "radarr")];
 
 struct Target<'a> {
     api: MaintainerrClient,
@@ -271,6 +301,70 @@ impl Target<'_> {
             sonarr: sonarr.into_iter().map(|s| s.name).collect(),
             radarr: radarr.into_iter().map(|s| s.name).collect(),
         })
+    }
+
+    /// Record what Maintainerr holds for each discovered app.
+    async fn record(
+        &self,
+        apps: &[DiscoveredApp],
+        records: &mut Records<'_>,
+        failed: &mut Vec<String>,
+    ) {
+        failed.extend(registrations::record(&self.api, KINDS, apps, records).await);
+        let (seerr, tautulli) = match self.api.single_urls().await {
+            Ok(urls) => urls,
+            Err(e) => {
+                failed.push(format!("read the settings: {}", e.log_summary()));
+                return;
+            }
+        };
+        for (held, app_type, kind) in [
+            (seerr, AppType::Seerr, "seerr"),
+            (tautulli, AppType::Tautulli, "tautulli"),
+        ] {
+            let Some(held) = held else { continue };
+            let held = held.trim_end_matches('/');
+            let app = apps
+                .iter()
+                .find(|a| a.app_type == app_type && a.base_url().trim_end_matches('/') == held);
+            if let Some(app) = app {
+                // The record of a single setting is its address.
+                records.insert(kind, &app.name, held, held);
+            }
+        }
+    }
+
+    /// Remove the Sonarr, Radarr, Seerr and Tautulli whose app is gone.
+    async fn remove_deleted(
+        &self,
+        existing: &[ServarrApp],
+        records: &mut Records<'_>,
+        failed: &mut Vec<String>,
+    ) {
+        failed.extend(registrations::remove_deleted(&self.api, KINDS, existing, records).await);
+        for (app_type, kind) in [(AppType::Seerr, "seerr"), (AppType::Tautulli, "tautulli")] {
+            for Deleted { name, url, .. } in records.deleted(kind, &app_type, existing) {
+                let held = match self.api.single_urls().await {
+                    Ok((seerr, _)) if kind == "seerr" => seerr,
+                    Ok((_, tautulli)) => tautulli,
+                    Err(e) => {
+                        failed.push(format!("read the settings: {}", e.log_summary()));
+                        continue;
+                    }
+                };
+                // Another app took the setting, so it stays.
+                if held.is_some_and(|held| held.trim_end_matches('/') == url) {
+                    let result = self.api.delete_setting(kind).await;
+                    if let Err(e) = &result
+                        && !registrations::is_gone(&result)
+                    {
+                        failed.push(format!("remove {kind} {name}: {}", e.log_summary()));
+                        continue;
+                    }
+                }
+                records.forget(kind, &name);
+            }
+        }
     }
 
     /// Register the discovered apps.
@@ -482,5 +576,59 @@ mod tests {
                 "tautulli tautulli-b (Maintainerr holds tautulli tautulli-a)"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_seerr_of_a_deleted_app_is_removed_unless_another_took_the_setting() {
+        for (held, deletes) in [
+            ("http://old.media.svc:5055", 1),
+            ("http://new.media.svc:5055", 0),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/settings"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "seerr_url": held })),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(wiremock::matchers::method("DELETE"))
+                .and(wiremock::matchers::path("/api/settings/seerr"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "status": "OK" })),
+                )
+                .expect(deletes)
+                .mount(&server)
+                .await;
+            Mock::given(wiremock::matchers::method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "apiVersion": "v1", "kind": "ConfigMapList", "metadata": {}, "items": []
+                })))
+                .mount(&server)
+                .await;
+            let kube = crate::testutils::build_mock_client(&server.uri()).await;
+            let owner: ServarrApp = serde_json::from_value(serde_json::json!({
+                "apiVersion": "servarr.dev/v1alpha1", "kind": "ServarrApp",
+                "metadata": { "name": "maintainerr", "namespace": "media" },
+                "spec": { "app": "Maintainerr" }
+            }))
+            .expect("app");
+            let mut records = Records::read(&kube, &owner, "media")
+                .await
+                .expect("records");
+            let old = "http://old.media.svc:5055";
+            records.insert("seerr", "old", old, old);
+            let target = Target {
+                api: MaintainerrClient::new(&server.uri(), "").expect("client"),
+                name: "maintainerr",
+            };
+            let mut failed = Vec::new();
+
+            target.remove_deleted(&[], &mut records, &mut failed).await;
+
+            assert!(failed.is_empty(), "{failed:?}");
+            assert!(records.deleted("seerr", &AppType::Seerr, &[]).is_empty());
+        }
     }
 }

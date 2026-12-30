@@ -1062,8 +1062,7 @@ stringData:
 **Type:** `AdminCredentialsSpec` -- **Optional**
 
 References a Secret holding the desired admin `username` and `password`. The
-operator applies them declaratively (env-var injection for Servarr v3 apps, live
-API calls for others) and re-applies on Secret rotation. See
+operator applies them declaratively and re-applies on Secret rotation. Some apps take no account. See
 [Admin Credentials](admin-credentials.md) for the full per-app mechanism.
 
 | Sub-field | Type | Default |
@@ -1353,6 +1352,7 @@ Configures Prowlarr cross-app synchronization. Only applies to `Prowlarr`-type a
 | `autoRemove` | `bool` | `true` |
 
 When `autoRemove` is true, apps are removed from Prowlarr when their corresponding ServarrApp CRs are deleted.
+An application is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so one that you added with another host stays.
 
 A deleted app is also removed from a Prowlarr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Prowlarr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
@@ -1377,6 +1377,8 @@ spec:
 
 Configures Seerr cross-app synchronization. Only applies to `Seerr`-type apps. When enabled, the operator discovers Sonarr and Radarr instances in the target namespace and registers them as servers in Seerr with correct `is4k`/`isDefault` flags.
 
+Seerr makes its own API key. Finish the setup of Seerr, copy the key from Settings > General, and put it into the Secret of `apiKeySecret`.
+
 | Sub-field | Type | Default |
 |---|---|---|
 | `enabled` | `bool` | `false` |
@@ -1384,6 +1386,13 @@ Configures Seerr cross-app synchronization. Only applies to `Seerr`-type apps. W
 | `autoRemove` | `bool` | `true` |
 
 When `autoRemove` is true, servers are removed from Seerr when their corresponding ServarrApp CRs are deleted.
+A server is removed only when its host is `<service>.<namespace>.svc` of the synced namespace, so a server that you added with another host stays.
+
+On a server that Seerr already has, the sync sets the name, host, port, key, SSL and 4K flag.
+A new server becomes the default only when it is a main instance, with no `instance` or with `4k`, and no server of its kind is the default.
+4K servers have their own default.
+The `SeerrSyncReady` message names each server that has no profile or folder yet.
+It sets the profile and folder only when `appConfig` gives them.
 
 A deleted app is also removed from a Seerr of another namespace whose `namespaceScope` names its namespace, when the operator watches every namespace.
 While such a Seerr cannot be reached, the deleted app stays, and its `CleanupFailed` Event names the instance.
@@ -1458,7 +1467,12 @@ The sync then does not set that variable, and the message of `SubgenSyncReady` n
 
 **Type:** `MaintainerrSyncSpec` -- **Optional**
 
-Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. The operator manages Maintainerr's API key automatically -- no `apiKeySecret` is required. Registration is idempotent: already-registered servers are skipped on subsequent reconciles. Maintainerr holds one Seerr, one Tautulli and one Plex. For Seerr and Tautulli, the operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
+Configures Maintainerr cross-app synchronization. Only applies to `Maintainerr`-type apps. When enabled, the operator discovers Sonarr, Radarr, Seerr, Tautulli, and Plex instances in the target namespace and registers them in Maintainerr. split4k Sonarr/Radarr instances are registered individually. Maintainerr needs no `apiKeySecret`. When you set one, the operator sends its key. Registration is idempotent: already-registered servers are skipped on subsequent reconciles.
+With `autoRemove` (default `true`), a server, Seerr or Tautulli whose app is deleted is removed at the next sync.
+The operator removes only an entry that it recorded when it registered the app, and only while the entry has the same address.
+An entry that you added or changed stays.
+The same applies to `cleanuparrSync` and `houndarrSync`.
+Cleanuparr also loses the download client of a deleted Transmission app. Maintainerr holds one Seerr, one Tautulli and one Plex. For Seerr and Tautulli, the operator tries the instance with no `spec.instance` first, then the others by name, and syncs the first one that Maintainerr accepts. The message of `MaintainerrSyncReady` names each app that was skipped, and why. Plex is configured only with `plexTokenSecret`, and only the primary one. Without the token, the message does not name a Plex app. Sync results are reported via the `MaintainerrSyncReady` status condition.
 
 | Sub-field | Type | Default | Description |
 |---|---|---|---|
@@ -1510,7 +1524,7 @@ An update keeps the enabled state and the HTTP authentication settings that you 
 The operator changes only the clients that it created.
 It records their ids in the `<app>-download-clients` ConfigMap.
 If a client with the same name already exists, `CleanuparrSyncReady` reports the conflict. Delete or rename that client in Cleanuparr.
-The operator does not delete a client when you disable the sync or remove an app.
+The operator removes the client of a deleted Transmission app, unless `cleanuparrSync.autoRemove` is `false`. It removes no client when you disable the sync.
 After a node restart, one `Connection refused` result is normal while Transmission starts.
 
 ---

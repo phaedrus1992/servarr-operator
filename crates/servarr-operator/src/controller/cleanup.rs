@@ -305,7 +305,7 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!([{
                     "name": "my-sonarr",

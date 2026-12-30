@@ -1267,3 +1267,18 @@ fn test_admin_credentials_serde_roundtrip() {
     let deserialized: AdminCredentialsSpec = serde_json::from_str(&json).unwrap();
     assert_eq!(deserialized.secret_name, "my-admin-secret");
 }
+
+#[test]
+fn a_seerr_app_does_not_inherit_the_admin_credentials_of_the_stack() {
+    let defaults: StackDefaults =
+        serde_json::from_value(serde_json::json!({ "adminCredentials": { "secretName": "a" } }))
+            .unwrap();
+    for (app, inherits) in [("Seerr", false), ("Sonarr", true)] {
+        let stack_app: StackApp =
+            serde_json::from_value(serde_json::json!({ "app": app })).unwrap();
+        let expanded = stack_app
+            .expand("media", "default", Some(&defaults), None)
+            .unwrap();
+        assert_eq!(expanded[0].1.admin_credentials.is_some(), inherits, "{app}");
+    }
+}

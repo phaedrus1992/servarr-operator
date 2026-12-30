@@ -39,9 +39,7 @@ spec:
                   Admin credentials for this app. References a user-created Kubernetes Secret
                   with `username` and `password` keys. The operator reads but never owns this secret.
 
-                  For Sonarr, Radarr, Lidarr, and Prowlarr: injected as `APP__AUTH__USERNAME`,
-                  `APP__AUTH__PASSWORD`, and `APP__AUTH__METHOD=Forms` env vars (requires restart).
-                  For other apps: applied via live API calls on every reconcile.
+                  docs/admin-credentials.md names how each app gets the account. Some apps take none.
                 nullable: true
                 properties:
                   secretName:
@@ -979,6 +977,10 @@ spec:
                 description: Cleanuparr cross-app synchronization. Only applies to Cleanuparr-type apps.
                 nullable: true
                 properties:
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   downloadClients:
                     description: Register Transmission apps as Cleanuparr download clients.
                     nullable: true
@@ -1167,6 +1169,10 @@ spec:
                       registration that the operator started and did not record is adopted also
                       when false, unless Houndarr refused that registration.
                     type: boolean
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   enabled:
                     default: false
                     description: Enable Houndarr cross-app sync.
@@ -1247,6 +1253,10 @@ spec:
                 description: Maintainerr cross-app synchronization. Only applies to Maintainerr-type apps.
                 nullable: true
                 properties:
+                  autoRemove:
+                    description: Remove a registration that the operator made when its app is gone. On when absent.
+                    nullable: true
+                    type: boolean
                   enabled:
                     default: false
                     description: Enable Maintainerr cross-app sync.

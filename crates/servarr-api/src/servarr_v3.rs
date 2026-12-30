@@ -278,7 +278,12 @@ impl ServarrClient {
     /// `app_kind` selects which SDK crate to use for API calls.
     pub fn new(base_url: &str, api_key: &str, app_kind: AppKind) -> Result<Self, ApiError> {
         let base = base_url.trim_end_matches('/').to_string();
-        let http_url = format!("{base}/api/v3/");
+        // The calls without an SDK go to the version that the app has (#1181).
+        let version = match app_kind {
+            AppKind::Sonarr | AppKind::Radarr => "v3",
+            AppKind::Lidarr | AppKind::Prowlarr => "v1",
+        };
+        let http_url = format!("{base}/api/{version}/");
 
         let mut sonarr_config = sonarr::apis::configuration::Configuration::new();
         sonarr_config.client = sdk_client();
@@ -512,7 +517,7 @@ impl ServarrClient {
         }
     }
 
-    /// Configure Forms authentication credentials via `PUT /api/v3/config/host`.
+    /// Configure Forms authentication credentials via `PUT config/host`, on v3 for Sonarr and Radarr and on v1 for Lidarr and Prowlarr.
     ///
     /// Fetches the current host configuration, sets `authenticationMethod` to
     /// `"forms"`, and injects the username and password.  Sonarr/Radarr/Lidarr/

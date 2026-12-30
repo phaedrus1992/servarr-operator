@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ApiError;
-use crate::cross_app_sync::{CrossAppSync, RegisteredArrInstance};
+use crate::cross_app_sync::{CrossAppSync, ListEntries, RegisteredArrInstance, RegisteredEntry};
 
 /// Client for the Maintainerr auto-configuration API.
 ///
@@ -90,6 +90,15 @@ fn classify_success_body(body: String) -> Result<String, ApiError> {
     Ok(body)
 }
 
+/// The part of `/api/settings` that names the one Seerr and the one Tautulli.
+#[derive(Deserialize)]
+struct SingleSettings {
+    #[serde(default)]
+    seerr_url: Option<String>,
+    #[serde(default)]
+    tautulli_url: Option<String>,
+}
+
 /// Generic API response for server listings.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct ServerResponse {
@@ -97,6 +106,20 @@ pub struct ServerResponse {
     #[serde(rename = "serverName", alias = "name")]
     pub name: String,
     pub(crate) url: String,
+}
+
+impl ServerResponse {
+    /// The id that Maintainerr gave the server.
+    #[must_use]
+    pub fn id(&self) -> Option<i32> {
+        self.id
+    }
+
+    /// The address that the server has.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
 }
 
 impl MaintainerrClient {
@@ -108,12 +131,15 @@ impl MaintainerrClient {
         let base_url = base_url.trim_end_matches('/').to_string();
 
         let mut headers = reqwest::header::HeaderMap::new();
-        let mut value =
-            reqwest::header::HeaderValue::from_str(api_key).map_err(|_| ApiError::InvalidApiKey)?;
-        // Prevents the key from appearing in reqwest::Client's Debug output (which prints
-        // default_headers unconditionally) if this client is ever logged.
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::HeaderName::from_static("x-api-key"), value);
+        // Maintainerr takes a call with no key, and an empty header says nothing (#1184).
+        if !api_key.is_empty() {
+            let mut value = reqwest::header::HeaderValue::from_str(api_key)
+                .map_err(|_| ApiError::InvalidApiKey)?;
+            // Prevents the key from appearing in reqwest::Client's Debug output (which prints
+            // default_headers unconditionally) if this client is ever logged.
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::HeaderName::from_static("x-api-key"), value);
+        }
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
@@ -191,6 +217,38 @@ impl MaintainerrClient {
             .await
             .map_err(ApiError::from)?;
         Self::check_envelope_json(resp).await
+    }
+
+    /// Remove the Sonarr or Radarr server `id`. `kind` is `sonarr` or `radarr`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] when the request fails or Maintainerr refuses it.
+    pub async fn delete_server(&self, kind: &str, id: i32) -> Result<(), ApiError> {
+        self.delete_setting(&format!("{kind}/{id}")).await
+    }
+
+    /// The URL of the Seerr and of the Tautulli that Maintainerr holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] when the request fails or the answer does not decode.
+    pub async fn single_urls(&self) -> Result<(Option<String>, Option<String>), ApiError> {
+        let endpoint = format!("{}/api/settings", self.base_url);
+        let resp = self.client.get(&endpoint).send().await?;
+        let settings: SingleSettings = Self::check_envelope_json(resp).await?;
+        Ok((settings.seerr_url, settings.tautulli_url))
+    }
+
+    /// Remove the Seerr or the Tautulli setting. `kind` is `seerr` or `tautulli`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] when the request fails or Maintainerr refuses it.
+    pub async fn delete_setting(&self, kind: &str) -> Result<(), ApiError> {
+        let endpoint = format!("{}/api/settings/{kind}", self.base_url);
+        let resp = self.client.delete(&endpoint).send().await?;
+        Self::check_envelope(resp).await
     }
 
     // ===== Seerr Methods =====
@@ -303,7 +361,38 @@ impl MaintainerrClient {
     }
 }
 
+impl ListEntries for MaintainerrClient {
+    async fn list_entries(&self, kind: &str) -> Result<Vec<RegisteredEntry>, ApiError> {
+        let servers = match kind {
+            "sonarr" => self.list_sonarr().await?,
+            "radarr" => self.list_radarr().await?,
+            other => {
+                return Err(ApiError::Rejected(
+                    format!("Maintainerr does not support *arr kind: {other}").into(),
+                ));
+            }
+        };
+        Ok(servers
+            .into_iter()
+            .filter_map(|s| {
+                Some(RegisteredEntry {
+                    id: s.id?.to_string(),
+                    name: s.name,
+                    url: s.url,
+                })
+            })
+            .collect())
+    }
+}
+
 impl CrossAppSync for MaintainerrClient {
+    async fn remove(&self, kind: &str, id: &str) -> Result<(), ApiError> {
+        let id = id
+            .parse()
+            .map_err(|_| ApiError::Rejected("Maintainerr server ids are numbers".into()))?;
+        self.delete_server(kind, id).await
+    }
+
     /// # Errors
     ///
     /// Returns `ApiError::Rejected` for a `kind` other than `"sonarr"` or

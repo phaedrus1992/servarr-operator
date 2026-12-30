@@ -103,6 +103,7 @@ mod owned_delete;
 mod peer_blocklist;
 mod prowlarr_sync;
 mod pvc_apply;
+mod registrations;
 mod rpc_auth;
 mod rpc_password;
 mod seerr_sync;
@@ -4465,6 +4466,10 @@ mod tests {
                 "configContract": "SonarrSettings",
                 "fields": [{ "name": "baseUrl", "value": "http://old-sonarr.test.svc:8989" }],
                 "tags": []
+            }, {
+                "id": 99, "name": "by-hand", "implementation": "Sonarr",
+                "configContract": "SonarrSettings", "syncLevel": "fullSync", "tags": [],
+                "fields": [{ "name": "baseUrl", "value": "http://sonarr.example.com:8989" }]
             }])))
             .mount(&mock_server)
             .await;
@@ -5001,6 +5006,71 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "sonarr.test.svc" },
+                "radarr": { "ip": "radarr.test.svc" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let mock_uri = mock_server.uri();
+        let result = sync_bazarr_apps(&client, &bazarr, "test", Some(&mock_uri)).await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn sync_bazarr_apps_keeps_links_that_a_user_set() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+
+        let bazarr = make_test_app("my-bazarr", "test", AppType::Bazarr);
+
+        // child_name(bazarr, "api-key") = "my-bazarr-api-key"
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaces/test/secrets/my-bazarr-api-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "my-bazarr-api-key", "namespace": "test" },
+                "data": { "api-key": "c29uYXJyLWtleQ==" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/apis/servarr.dev/v1alpha1/namespaces/test/servarrapps",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrAppList",
+                "metadata": { "resourceVersion": "1" },
+                "items": []
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Neither host is a Service of the namespace, so no write is made.
+        Mock::given(method("POST"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "192.168.1.5" },
+                "radarr": { "ip": "radarr.example.com" }
+            })))
+            .mount(&mock_server)
+            .await;
+
         let mock_uri = mock_server.uri();
         let result = sync_bazarr_apps(&client, &bazarr, "test", Some(&mock_uri)).await;
         assert!(result.is_ok());
@@ -5063,6 +5133,15 @@ mod tests {
             .and(path("/api/system/settings"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(2)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/system/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sonarr": { "ip": "sonarr.test.svc" },
+                "radarr": { "ip": "radarr.test.svc" }
+            })))
             .mount(&mock_server)
             .await;
 
@@ -5395,6 +5474,12 @@ mod tests {
             .mount(&mock_server)
             .await;
 
+        Mock::given(method("GET"))
+            .and(path("/api/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&mock_server)
+            .await;
+
         let mock_uri = mock_server.uri();
         let result = sync_maintainerr_servers(&client, &maintainerr, "test", Some(&mock_uri)).await;
         assert!(result.is_ok());
@@ -5498,6 +5583,11 @@ mod tests {
 
     async fn mount_maintainerr_list_mocks(m_server: &MockServer) {
         Mock::given(method("GET"))
+            .and(path("/api/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(m_server)
+            .await;
+        Mock::given(method("GET"))
             .and(path("/api/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(m_server)
@@ -5512,6 +5602,7 @@ mod tests {
     fn maintainerr_app_with_plex_sync(plex_token_secret: Option<&str>) -> ServarrApp {
         let mut app = make_test_app("my-maintainerr", "test", AppType::Maintainerr);
         app.spec.maintainerr_sync = Some(servarr_crds::MaintainerrSyncSpec {
+            auto_remove: None,
             enabled: true,
             namespace_scope: None,
             plex_token_secret: plex_token_secret.map(str::to_string),
@@ -5583,7 +5674,6 @@ mod tests {
         let m_server = MockServer::start().await;
 
         let maintainerr = maintainerr_app_with_plex_sync(None);
-        mount_maintainerr_api_key_secret(&mock_server, &maintainerr).await;
         // The secret of this Seerr app does not exist.
         let seerr = json!([{
             "apiVersion": "servarr.dev/v1alpha1",
@@ -5604,6 +5694,36 @@ mod tests {
             message.contains("seerr my-seerr: cannot read the API key Secret"),
             "{message}"
         );
+    }
+
+    #[tokio::test]
+    async fn no_api_key_secret_is_made_for_seerr() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut app = make_test_app("my-seerr", "test", AppType::Seerr);
+        app.spec.api_key_secret = Some("seerr-key".to_string());
+
+        super::ensure_api_key_secret(&client, &app)
+            .await
+            .expect("no call to make");
+
+        let requests = mock_server.received_requests().await.expect("requests");
+        assert!(requests.is_empty(), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_maintainerr_key_secret_names_the_fix() {
+        let mock_server = MockServer::start().await;
+        let client = build_mock_client(&mock_server.uri()).await;
+        let mut maintainerr = maintainerr_app_with_plex_sync(None);
+        maintainerr.spec.api_key_secret = Some("gone".to_string());
+
+        let message = sync_maintainerr_servers(&client, &maintainerr, "test", None)
+            .await
+            .expect_err("the Secret does not exist")
+            .to_string();
+
+        assert!(message.contains("or remove apiKeySecret"), "{message}");
     }
 
     #[tokio::test]
@@ -5800,13 +5920,13 @@ mod tests {
 
         // Seerr API: list_sonarr + list_radarr at /settings/sonarr and /settings/radarr
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(&mock_server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(&mock_server)
             .await;
@@ -6174,7 +6294,7 @@ mod tests {
 
         // Seerr has the Sonarr server registered
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
                 "id": 7,
                 "name": "Sonarr Main",
@@ -6193,7 +6313,7 @@ mod tests {
             .await;
 
         Mock::given(method("DELETE"))
-            .and(path("/settings/sonarr/7"))
+            .and(path("/api/v1/settings/sonarr/7"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": 7,
                 "name": "Sonarr Main",
@@ -6787,12 +6907,12 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(&mock_server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
                 "id": 1, "name": "my-arr", "hostname": "my-arr.test.svc", "port": 7878,
                 "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -6822,13 +6942,13 @@ mod tests {
         let mock_server = MockServer::start().await;
         for kind in ["sonarr", "radarr"] {
             Mock::given(method("GET"))
-                .and(path(format!("/settings/{kind}")))
+                .and(path(format!("/api/v1/settings/{kind}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
                 .mount(&mock_server)
                 .await;
         }
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(400))
             .mount(&mock_server)
             .await;
@@ -6878,13 +6998,13 @@ mod tests {
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(existing_sonarr))
             .mount(mock_server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(existing_radarr))
             .mount(mock_server)
             .await;
@@ -6892,7 +7012,7 @@ mod tests {
         let obj_ref = seerr.object_ref(&());
         let uri = mock_server.uri();
         match sync_seerr_servers(&client, seerr, "test", &recorder, &obj_ref, Some(&uri)).await {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -6943,7 +7063,7 @@ mod tests {
         ]);
 
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -6955,7 +7075,7 @@ mod tests {
             .await;
 
         Mock::given(method("POST"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 2, "name": "my-radarr", "hostname": "my-radarr.test.svc",
                 "port": 7878, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7032,6 +7152,9 @@ mod tests {
 
         Mock::given(method("PUT"))
             .and(path_regex("/settings/sonarr/3"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "activeDirectory": "/tv", "isDefault": false }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": 3, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7114,12 +7237,21 @@ mod tests {
             "id": 9, "name": "old-sonarr", "hostname": "old-sonarr.test.svc",
             "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
             "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
+            "enableSeasonFolders": true, "isDefault": true
+        }, {
+            "id": 10, "name": "by-hand", "hostname": "sonarr.example.com",
+            "port": 8989, "apiKey": "old-key", "useSsl": false, "activeProfileId": 1,
+            "activeProfileName": "p", "activeDirectory": "/tv", "is4k": false,
             "enableSeasonFolders": true, "isDefault": false
         }]);
 
         // The discovered Sonarr is added.
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
+            // The default of the removed server goes to the new one.
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "isDefault": true }),
+            ))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7195,7 +7327,7 @@ mod tests {
         ]);
 
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7207,7 +7339,7 @@ mod tests {
             .await;
 
         Mock::given(method("POST"))
-            .and(path("/settings/radarr"))
+            .and(path("/api/v1/settings/radarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 2, "name": "my-radarr", "hostname": "my-radarr.test.svc",
                 "port": 7878, "apiKey": "k", "useSsl": false, "activeProfileId": 1,
@@ -7277,7 +7409,7 @@ mod tests {
         ]);
 
         Mock::given(method("POST"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": 1, "name": "my-sonarr", "hostname": "my-sonarr.test.svc",
                 "port": 8989, "apiKey": "k", "useSsl": false, "activeProfileId": 2,
@@ -7331,7 +7463,7 @@ mod tests {
 
         // Seerr rejects the list request.
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(500))
             .mount(&mock_server)
             .await;
@@ -8193,8 +8325,9 @@ mod tests {
         let mock_server = MockServer::start().await;
         let client = build_mock_client(&mock_server.uri()).await;
 
-        let maintainerr = make_test_app("my-maintainerr-2", "test", AppType::Maintainerr);
+        let mut maintainerr = make_test_app("my-maintainerr-2", "test", AppType::Maintainerr);
         let secret_name = servarr_resources::common::child_name(&maintainerr, "api-key");
+        maintainerr.spec.api_key_secret = Some(secret_name.clone());
 
         mount_secret_mock(&mock_server, "test", &secret_name, json!(SERDE_LEAK_MARKER)).await;
 
@@ -8654,7 +8787,7 @@ mod tests {
 
         let o_server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
                 "id": 1,
                 "name": "Other",
@@ -8792,7 +8925,7 @@ mod tests {
 
         let o_server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
                 "id": 1,
                 "name": "Sonarr",
@@ -8810,7 +8943,7 @@ mod tests {
             .mount(&o_server)
             .await;
         Mock::given(method("DELETE"))
-            .and(path("/settings/sonarr/1"))
+            .and(path("/api/v1/settings/sonarr/1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": 1,
                 "name": "Sonarr",
@@ -9243,7 +9376,7 @@ mod tests {
     async fn seerr_remove_server_list_404_is_transient_not_terminal() {
         let o_server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/settings/sonarr"))
+            .and(path("/api/v1/settings/sonarr"))
             .respond_with(ResponseTemplate::new(404).set_body_json(json!({
                 "message": "not found"
             })))

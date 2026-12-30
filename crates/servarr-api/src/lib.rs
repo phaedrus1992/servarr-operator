@@ -29,7 +29,7 @@ pub use cleanuparr::{
     validate_account,
 };
 pub use client::{ApiError, HttpClient};
-pub use cross_app_sync::{CrossAppSync, RegisteredArrInstance};
+pub use cross_app_sync::{CrossAppSync, ListEntries, RegisteredArrInstance, RegisteredEntry};
 pub use health::HealthCheck;
 pub use houndarr::{
     HoundarrBootstrap, HoundarrClient, HoundarrCreateOutcome, HoundarrLoginOutcome,

@@ -860,6 +860,7 @@ fn gateway_spec_merge_with_tls_cert_issuer() {
 #[test]
 fn maintainerr_sync_spec_roundtrip_and_camel_case() {
     let spec = MaintainerrSyncSpec {
+        auto_remove: None,
         enabled: true,
         namespace_scope: Some("media".to_string()),
         plex_token_secret: None,
@@ -893,6 +894,7 @@ proptest::proptest! {
     #[test]
     fn maintainerr_sync_spec_plex_token_secret_camel_case(s in "[a-z][a-z0-9-]{0,30}") {
         let spec = MaintainerrSyncSpec {
+            auto_remove: None,
             enabled: false,
             namespace_scope: None,
             plex_token_secret: Some(s.clone()),
@@ -922,6 +924,7 @@ proptest::proptest! {
                 })),
     ) {
         let spec = CleanuparrSyncSpec {
+            auto_remove: None,
             enabled,
             namespace_scope: namespace_scope.clone(),
             download_clients: download_clients.clone(),
@@ -951,6 +954,7 @@ proptest::proptest! {
         adopt_existing_registrations in proptest::bool::ANY,
     ) {
         let spec = HoundarrSyncSpec {
+            auto_remove: None,
             enabled,
             namespace_scope: namespace_scope.clone(),
             admin_credentials_secret: admin_credentials_secret.clone(),
@@ -1065,5 +1069,22 @@ proptest! {
         };
         let has_key = lines.iter().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
         prop_assert_eq!(user.can_log_in(), user.is_buildable() && has_key);
+    }
+}
+
+#[test]
+fn auto_remove_of_each_sync_block_reads_and_writes_its_key() {
+    for on in [true, false] {
+        let json = serde_json::json!({ "autoRemove": on });
+        let maintainerr: MaintainerrSyncSpec = serde_json::from_value(json.clone()).unwrap();
+        let cleanuparr: CleanuparrSyncSpec = serde_json::from_value(json.clone()).unwrap();
+        let houndarr: HoundarrSyncSpec = serde_json::from_value(json).unwrap();
+        for written in [
+            serde_json::to_value(maintainerr).unwrap(),
+            serde_json::to_value(cleanuparr).unwrap(),
+            serde_json::to_value(houndarr).unwrap(),
+        ] {
+            assert_eq!(written["autoRemove"], on);
+        }
     }
 }
