@@ -1465,7 +1465,6 @@ spec:
                             initialDelaySeconds: 30
                             path: /
                             periodSeconds: 10
-                            probeType: null
                             timeoutSeconds: 5
                           properties:
                             command:
@@ -1510,7 +1509,6 @@ spec:
                             initialDelaySeconds: 30
                             path: /
                             periodSeconds: 10
-                            probeType: null
                             timeoutSeconds: 5
                           properties:
                             command:

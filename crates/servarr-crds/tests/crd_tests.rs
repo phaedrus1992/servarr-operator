@@ -419,6 +419,50 @@ fn check_no_nullable_in_any_of(
     }
 }
 
+/// Kubernetes 1.37 rejects a CRD whose schema default holds a null for a
+/// property with an `enum` (`Unsupported value: null`), so no default may (#1207).
+#[test]
+fn crd_schema_defaults_hold_no_null_enum_member() {
+    use kube::CustomResourceExt;
+
+    for crd in [
+        serde_json::to_value(ServarrApp::crd()).unwrap(),
+        serde_json::to_value(MediaStack::crd()).unwrap(),
+    ] {
+        let mut violations = Vec::new();
+        null_enum_defaults(&crd, "$", &mut violations);
+        assert!(
+            violations.is_empty(),
+            "null enum members in schema defaults:\n{}",
+            violations.join("\n")
+        );
+    }
+}
+
+fn null_enum_defaults(value: &serde_json::Value, path: &str, violations: &mut Vec<String>) {
+    if let (Some(default), Some(properties)) = (value.get("default"), value.get("properties")) {
+        for (key, member) in default.as_object().into_iter().flatten() {
+            let has_enum = properties.get(key).is_some_and(|p| p.get("enum").is_some());
+            if member.is_null() && has_enum {
+                violations.push(format!("{path}.default.{key}"));
+            }
+        }
+    }
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, member) in object {
+                null_enum_defaults(member, &format!("{path}.{key}"), violations);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                null_enum_defaults(item, &format!("{path}[{index}]"), violations);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Validate that the CI smoke-test manifests deserialise cleanly against the
 /// current ServarrApp CRD.  Catches field renames / removals before they reach
 /// the kind cluster.
