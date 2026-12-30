@@ -589,7 +589,8 @@ proptest! {
     fn prop_probe_config_camel_case(v in arb_probe_config()) {
         let obj = serde_json::to_value(&v).unwrap();
         let obj = obj.as_object().unwrap();
-        prop_assert!(obj.contains_key("probeType"));
+        // An unset probe type is left out, so the schema default holds no null (#1207).
+        prop_assert_eq!(obj.contains_key("probeType"), v.probe_type.is_some());
         prop_assert!(obj.contains_key("initialDelaySeconds"));
         prop_assert!(obj.contains_key("periodSeconds"));
         prop_assert!(obj.contains_key("timeoutSeconds"));
