@@ -23,7 +23,7 @@ if [[ -z "$pr" ]]; then
 fi
 read -r _ _ head_branch <<<"$pr"
 
-git fetch -q origin "$base" "$head_branch"
+git fetch -q --tags origin "$base" "$head_branch"
 # The bump script of this run, and not the one of the PR branch.
 work="$(mktemp -d)"
 cp "$scripts/bump-crd-chart-version.sh" "$work/bump.sh"

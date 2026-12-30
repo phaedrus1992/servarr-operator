@@ -58,7 +58,7 @@ git reset -q --hard v1.0.0
 commit_at 3000 "fix: one"
 commit_at 3001 "fix: two"
 COMMIT_SEARCH_DEPTH=3 expect "a range inside the search depth passes" 0
-COMMIT_SEARCH_DEPTH=2 expect "a range that fills the search depth fails" 1
+COMMIT_SEARCH_DEPTH=2 expect "a range that fills the search depth fails" 3
 grep -q 'release-please reads only' "$work/out" || {
   echo "FAIL: the output does not name the search depth: $(<"$work/out")" >&2
   failures=$((failures + 1))

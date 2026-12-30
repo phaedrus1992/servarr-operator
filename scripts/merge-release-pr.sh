@@ -35,13 +35,15 @@ expected_base="$3"
 moved_is_ok="${4:-}"
 scripts="$(cd "$(dirname "$0")" && pwd)"
 
+# release-please makes a tag after the checkout of the job.
+git fetch -q --tags origin || fail "cannot fetch the tags of origin"
 pr="$(bash "$scripts/find-release-pr.sh" "$branch")"
 if [[ -z "$pr" ]]; then
   # release-please opens no PR when each new commit is one that it cannot read.
   missed=0
   bash "$scripts/missed-commits.sh" "$expected_base" || missed=$?
-  ((missed < 2)) || fail "cannot check the commits of ${branch} (missed-commits.sh exit ${missed})"
-  if ((missed == 1)); then
+  ((missed != 2)) || fail "cannot check the commits of ${branch} (missed-commits.sh exit ${missed})"
+  if ((missed != 0)); then
     echo "::warning::the commits above are not in a changelog, and no release PR is open. See RELEASING.md."
   fi
   echo "::notice::no release PR is open for ${branch}, so there is nothing to release"
@@ -77,6 +79,7 @@ bash "$scripts/missed-commits.sh" "$expected_base" || missed=$?
 if ((missed == 1)); then
   fail "the commits above are older than the last release, so the changelog of #${number} misses them. Check them, then merge #${number} by hand. See RELEASING.md."
 fi
+((missed != 3)) || fail "${branch} has too many commits since the last release for release-please, so #${number} is not merged. See RELEASING.md."
 ((missed == 0)) || fail "cannot check the commits of #${number} (missed-commits.sh exit ${missed})"
 
 # The last check before the merge, so that the gap for a new commit is small.

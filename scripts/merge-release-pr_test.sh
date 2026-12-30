@@ -71,6 +71,9 @@ run_case() {
 }
 
 run_case "no release PR passes and merges nothing" 0 no STUB_PRS='[]'
+# release-please makes the tag after the checkout, so only origin has it.
+git tag -d v1.0.0 >/dev/null
+run_case "a tag that the clone lacks is fetched" 0 no STUB_PRS='[]'
 GIT_COMMITTER_DATE="@500 +0000" git commit -q --allow-empty -m "image: an early bump"
 tip="$base" base="$(git rev-parse HEAD)"
 run_case "an early commit with no release PR gives a warning" 0 no STUB_PRS='[]'
@@ -108,6 +111,7 @@ grep -q "Check them, then merge #7 by hand" "$work/out" || {
 }
 base="$saved"
 git tag -d v1.0.0 >/dev/null
+git push -q origin :refs/tags/v1.0.0
 run_case "a check that cannot run is not reported as an early commit" 1 no
 grep -q "cannot check the commits" "$work/out" || {
   echo "FAIL: a missing tag does not read as a failed check" >&2

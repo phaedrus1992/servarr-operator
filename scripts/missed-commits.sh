@@ -8,7 +8,7 @@
 # not in the changelog and does not count for the version.
 #
 # Exit 0: there is no such commit. Exit 1: it names them. Exit 2: bad usage, or
-# git cannot read the history.
+# git cannot read the history. Exit 3: the range reaches the search depth.
 set -euo pipefail
 
 die() {
@@ -32,7 +32,7 @@ depth="${COMMIT_SEARCH_DEPTH:-5000}"
 count="$(git rev-list --count "v$version..$head_commit" --)" || die "cannot count the commits"
 if ((count >= depth)); then
   echo "$count commits since v$version, and release-please reads only $depth"
-  exit 1
+  exit 3
 fi
 
 old="$(awk -v released="$released" '$1 != "" && $1 + 0 <= released + 0 { sub(/^[0-9]+ /, ""); print }' \
