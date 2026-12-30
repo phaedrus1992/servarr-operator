@@ -103,6 +103,13 @@ jobs:
       - name: Check the fork workflow matches this one
         run: bash scripts/gen-fork-ci_test.sh && python3 scripts/gen-fork-ci.py --check
 
+      - name: Test the release scripts
+        run: |
+          bash scripts/merge-release-pr_test.sh
+          bash scripts/bump-crd-chart-on-release-pr_test.sh
+          bash scripts/bump-crd-chart-version_test.sh
+          bash scripts/changelog-extract.sh --self-check
+
       - name: Test the hawk script
         run: bash scripts/hawk_test.sh
 

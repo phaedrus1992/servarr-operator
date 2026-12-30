@@ -1,0 +1,60 @@
+name: Release main
+
+# Each push keeps the release PR current and tags a merged one. The monthly run
+# and the manual run also merge the release PR. See RELEASING.md.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 12 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      # A tag or a merge that GITHUB_TOKEN makes starts no other workflow.
+      - name: Check the release token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents and pull requests."
+            exit 1
+          fi
+
+      - name: Update the release PR, and tag a merged one
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.RELEASE_TOKEN }}
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bump the CRD chart version on the release PR
+        if: steps.release.outputs.pr
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          PR: ${{ steps.release.outputs.pr }}
+        run: bash scripts/bump-crd-chart-on-release-pr.sh "$(jq -r .headBranchName <<<"$PR")" main
+
+      - name: Merge the release PR
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: bash scripts/merge-release-pr.sh main

@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           if ! scripts/changelog-extract.sh "${SEMVER}" CHANGELOG.md >/dev/null; then
-            echo "::error::no CHANGELOG.md section for ${SEMVER}; did cargo-release run?" >&2
+            echo "::error::no CHANGELOG.md section for ${SEMVER}; was the release PR of release-please merged?" >&2
             exit 1
           fi
           echo "version ${SEMVER}: tag, Cargo.toml, and CHANGELOG.md agree"

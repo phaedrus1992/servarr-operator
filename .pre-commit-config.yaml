@@ -54,6 +54,14 @@ repos:
         files: ^scripts/check-commit-messages(_test)?\.sh$
         stages: [pre-push]
 
+      - id: release-script-tests
+        name: tests for the release scripts
+        entry: bash -c 'bash scripts/merge-release-pr_test.sh && bash scripts/bump-crd-chart-on-release-pr_test.sh && bash scripts/bump-crd-chart-version_test.sh && bash scripts/changelog-extract.sh --self-check'
+        language: system
+        pass_filenames: false
+        files: ^scripts/(merge-release-pr|bump-crd-chart|changelog-extract)
+        stages: [pre-push]
+
       - id: push-chart-test
         name: chart push script tests
         entry: scripts/push-chart_test.sh
