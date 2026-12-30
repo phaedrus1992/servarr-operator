@@ -29,6 +29,10 @@ on:
         description: "Git tag for the GitHub Release (required if create-github-release is true)"
         type: string
         default: ""
+      latest-tag:
+        description: "The highest release tag, which GitHub marks as the latest release"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -170,25 +174,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Bumping charts/servarr-crds/Chart.yaml's version is cargo-release's job now
-          # (scripts/bump-crd-chart-version.sh, a pre-release-hook that runs locally
-          # before the tag exists — see RELEASING.md). This step only reads the
-          # version that's already committed and decides whether templates changed
-          # since the last release, so the chart-publish step below knows whether to
-          # publish a new servarr-crds package at all. It must never bump or push:
-          # release branches require a PR for any change (#774), and a CI-side bump here
-          # duplicated the hook's job and broke every release with CRD changes (#787).
+          # The release PR carries the CRD chart version
+          # (scripts/bump-crd-chart-on-release-pr.sh). This step only reads it, and
+          # decides whether to publish a servarr-crds package. It never bumps or
+          # pushes: release branches require a PR for any change (#774, #787).
           CRD_CHART_VERSION="$(grep '^version: ' charts/servarr-crds/Chart.yaml | awk '{print $2}')"
           echo "CRD_CHART_VERSION=${CRD_CHART_VERSION}" >> "$GITHUB_ENV"
 
-          # An empty tag list is the first release. Any other `git describe` failure stops the
-          # step, so a git error cannot read as a first release and force a CRD chart publish.
-          reachable_tags="$(git tag --list 'v*' --merged 'HEAD^')"
-          if [ -z "${reachable_tags}" ]; then
-            PREV_TAG=""
-          else
-            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' HEAD^)"
-          fi
+          # The highest version below this commit. "git describe" reads only the ten
+          # newest tags, and patch releases of an older major fill that list. An
+          # empty list is the first release. A git error stops the step.
+          reachable_tags="$(git tag --list 'v*' --merged 'HEAD^' --sort=-version:refname)"
+          PREV_TAG="${reachable_tags%%$'\n'*}"
 
           if [ -z "${PREV_TAG}" ]; then
             echo "No previous release tag found — this is the first release."
@@ -198,7 +195,13 @@ jobs:
 
           echo "Previous release tag: ${PREV_TAG}"
 
-          if git diff --exit-code "${PREV_TAG}" -- charts/servarr-crds/templates/ >/dev/null 2>&1; then
+          diff_status=0
+          git diff --quiet "${PREV_TAG}" -- charts/servarr-crds/templates/ || diff_status=$?
+          if [ "$diff_status" -gt 1 ]; then
+            echo "::error::git cannot compare the CRD templates with ${PREV_TAG}"
+            exit 1
+          fi
+          if [ "$diff_status" -eq 0 ]; then
             echo "CRD templates unchanged since ${PREV_TAG}; skipping CRD chart publication."
             echo "CRD_CHART_CHANGED=false" >> "$GITHUB_ENV"
           else
@@ -244,6 +247,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release-tag }}
+          LATEST_TAG: ${{ inputs.latest-tag || inputs.release-tag }}
           CHART_VERSION: ${{ inputs.chart-version }}
           IMAGE_VERSION_LABEL: ${{ inputs.image-version-label }}
         run: |
@@ -321,7 +325,7 @@ jobs:
 
           # Idempotent: edit the release in place if the tag was re-pushed.
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-body.md --latest
+            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-body.md
             gh release upload "${RELEASE_TAG}" --clobber \
               /tmp/servarr-operator-linux-amd64 \
               /tmp/servarr-operator-linux-arm64 \
@@ -332,9 +336,11 @@ jobs:
               --title "${RELEASE_TAG}" \
               --notes-file /tmp/release-body.md \
               --verify-tag \
-              --latest \
+              --latest=false \
               /tmp/servarr-operator-linux-amd64 \
               /tmp/servarr-operator-linux-arm64 \
               /tmp/servarr-operator-darwin-amd64 \
               /tmp/servarr-operator-darwin-arm64
           fi
+          # The highest tag keeps the mark, also when an older tag is published again.
+          gh release edit "${LATEST_TAG}" --latest

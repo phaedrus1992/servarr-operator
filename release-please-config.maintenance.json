@@ -1,0 +1,109 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.13.1/schemas/config.json",
+  "commit-search-depth": 5000,
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "include-component-in-tag": false,
+      "changelog-sections": [
+        {
+          "type": "image",
+          "section": "Image Updates",
+          "hidden": false
+        },
+        {
+          "type": "feat",
+          "section": "Added",
+          "hidden": false
+        },
+        {
+          "type": "fix",
+          "section": "Fixed",
+          "hidden": false
+        },
+        {
+          "type": "revert",
+          "section": "Reverted",
+          "hidden": false
+        },
+        {
+          "type": "perf",
+          "section": "Changed",
+          "hidden": false
+        },
+        {
+          "type": "build",
+          "section": "Dependencies",
+          "hidden": false
+        },
+        {
+          "type": "chore",
+          "section": "Chores",
+          "hidden": false
+        },
+        {
+          "type": "ci",
+          "section": "CI",
+          "hidden": false
+        },
+        {
+          "type": "docs",
+          "section": "Documentation",
+          "hidden": false
+        },
+        {
+          "type": "refactor",
+          "section": "Refactoring",
+          "hidden": false
+        },
+        {
+          "type": "test",
+          "section": "Tests",
+          "hidden": false
+        },
+        {
+          "type": "style",
+          "section": "Style",
+          "hidden": false
+        }
+      ],
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='servarr-api')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='servarr-crds')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='servarr-operator')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='servarr-resources')].version"
+        },
+        {
+          "type": "generic",
+          "path": "charts/servarr-operator/Chart.yaml"
+        },
+        {
+          "type": "generic",
+          "path": "charts/servarr-crds/Chart.yaml"
+        }
+      ],
+      "versioning": "always-bump-patch",
+      "make-latest": false
+    }
+  }
+}

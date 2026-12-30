@@ -1,31 +1,27 @@
 #!/usr/bin/env bash
 #
-# cargo-release pre-release-hook: auto-bumps charts/servarr-crds/Chart.yaml's `version:`
-# field when the generated CRD templates changed since the last release but nobody bumped
-# the chart version by hand. Fixes the drift that shipped 1.4.0 with a stale CRD chart
-# version (#781, #782) from recurring on every future release.
+# Bumps the `version:` field of charts/servarr-crds/Chart.yaml when the generated CRD
+# templates changed since the last release and the version did not. The release
+# workflow runs it on the release PR (#781, #782, #1194).
 #
-# cargo-release always runs a pre-release-hook, even on a dry-run preview (no --execute) --
-# it sets DRY_RUN=true/false and leaves it to the hook to decide what to actually write.
-# See src/steps/hook.rs in crate-ci/cargo-release: "we use dry_run environmental variable
-# to run the script so here we set dry_run=false and always execute the command."
-#
-# The hook runs after pre-release-replacements and before the release commit, so any file
-# it modifies here (a tracked file) lands in that same `git commit -am` cargo-release makes.
-#
-# Env vars set by cargo-release (docs/reference.md "pre-release-hook" in that repo):
-#   PREV_VERSION    the crate version before this bump, e.g. "1.3.1"
-#   DRY_RUN         "true" during a preview run, "false" with --execute
-#   WORKSPACE_ROOT  path to the workspace root
-#
-# Usage (manual/testing): WORKSPACE_ROOT=<repo> PREV_VERSION=<x.y.z> DRY_RUN=<true|false> \
-#   scripts/bump-crd-chart-version.sh
+# Environment:
+#   WORKSPACE_ROOT  path to the workspace root (default: the git top level)
+#   PREV_VERSION    the last release, such as "1.3.1" (default: the manifest of BASE_BRANCH)
+#   BASE_BRANCH     the branch that the release PR targets (default: main)
+#   TEMPLATES_REF   the commit whose CRD templates count (default: HEAD)
 #
 set -euo pipefail
 
 WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(git rev-parse --show-toplevel)}"
-PREV_VERSION="${PREV_VERSION:?PREV_VERSION must be set (cargo-release sets this)}"
-DRY_RUN="${DRY_RUN:-false}"
+if [[ -z "${PREV_VERSION:-}" ]]; then
+  manifest_ref="origin/${BASE_BRANCH:-main}:.release-please-manifest.json"
+  if ! manifest="$(git -C "$WORKSPACE_ROOT" show "$manifest_ref")" ||
+    ! PREV_VERSION="$(jq -er '.["."]' <<<"$manifest")"; then
+    echo "error: cannot read .release-please-manifest.json from $manifest_ref." \
+      "Fetch the base branch, or set PREV_VERSION." >&2
+    exit 1
+  fi
+fi
 
 CHART_FILE="$WORKSPACE_ROOT/charts/servarr-crds/Chart.yaml"
 CRD_TEMPLATES_DIR="charts/servarr-crds/templates"
@@ -37,23 +33,27 @@ if [[ ! -f "$CHART_FILE" ]]; then
 fi
 
 if ! git -C "$WORKSPACE_ROOT" rev-parse -q --verify "refs/tags/$PREV_TAG" >/dev/null; then
-  echo "warn: tag $PREV_TAG not found, skipping CRD chart version drift check" >&2
-  exit 0
+  echo "error: the tag $PREV_TAG of the last release does not exist. Fetch the tags." >&2
+  exit 1
 fi
 
-crd_changed="$(git -C "$WORKSPACE_ROOT" diff --name-only "$PREV_TAG" HEAD -- "$CRD_TEMPLATES_DIR")"
+crd_changed="$(git -C "$WORKSPACE_ROOT" diff --name-only "$PREV_TAG" "${TEMPLATES_REF:-HEAD}" -- "$CRD_TEMPLATES_DIR")"
 if [[ -z "$crd_changed" ]]; then
   echo "ok: no CRD template changes since $PREV_TAG, servarr-crds chart version untouched"
   exit 0
 fi
 
-chart_changed="$(git -C "$WORKSPACE_ROOT" diff --name-only "$PREV_TAG" HEAD -- "charts/servarr-crds/Chart.yaml")"
-if [[ -n "$chart_changed" ]]; then
-  echo "ok: CRD templates changed since $PREV_TAG, and charts/servarr-crds/Chart.yaml was already bumped"
-  exit 0
+# release-please rewrites appVersion on each release PR, so only the version field counts.
+if ! previous_chart="$(git -C "$WORKSPACE_ROOT" show "$PREV_TAG:charts/servarr-crds/Chart.yaml")"; then
+  echo "error: cannot read charts/servarr-crds/Chart.yaml at $PREV_TAG" >&2
+  exit 1
 fi
-
-current_version="$(grep -m1 '^version: ' "$CHART_FILE" | awk '{print $2}')"
+previous_version="$(awk '/^version: / { print $2; exit }' <<<"$previous_chart")"
+current_version="$(awk '/^version: / { print $2; exit }' "$CHART_FILE")"
+if [[ -z "$previous_version" ]]; then
+  echo "error: charts/servarr-crds/Chart.yaml at $PREV_TAG has no version line" >&2
+  exit 1
+fi
 if [[ ! "$current_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   echo "error: $CHART_FILE version '$current_version' is not a plain X.Y.Z — refusing to guess a bump" >&2
   exit 1
@@ -61,13 +61,28 @@ fi
 major="${BASH_REMATCH[1]}"
 minor="${BASH_REMATCH[2]}"
 patch="${BASH_REMATCH[3]}"
-new_version="$major.$minor.$((patch + 1))"
-
-if [[ "$DRY_RUN" == "true" ]]; then
-  echo "dry run: would bump charts/servarr-crds/Chart.yaml version $current_version -> $new_version" \
-    "(CRD templates changed since $PREV_TAG with no matching bump)"
+if [[ "$current_version" != "$previous_version" ]]; then
+  echo "ok: CRD templates changed since $PREV_TAG, and charts/servarr-crds/Chart.yaml was already bumped"
   exit 0
 fi
+# main takes a new minor and a release branch takes a patch, so the two lines do
+# not give one number to two charts.
+if [[ "${BASE_BRANCH:-main}" == main ]]; then
+  minor=$((minor + 1))
+  patch=0
+else
+  patch=$((patch + 1))
+fi
+released=$'\n'
+for tag in $(git -C "$WORKSPACE_ROOT" tag -l 'v*'); do
+  if chart="$(git -C "$WORKSPACE_ROOT" show "$tag:charts/servarr-crds/Chart.yaml" 2>/dev/null)"; then
+    released+="$(awk '/^version: / { print $2; exit }' <<<"$chart")"$'\n'
+  fi
+done
+while [[ "$released" == *$'\n'"$major.$minor.$patch"$'\n'* ]]; do
+  patch=$((patch + 1))
+done
+new_version="$major.$minor.$patch"
 
 sed -i.bak "s/^version: .*/version: $new_version/" "$CHART_FILE"
 rm -f "$CHART_FILE.bak"

@@ -9,6 +9,8 @@
   ],
 
   // General Settings
+  // Without this, Renovate reads the commit style from the history.
+  semanticCommits: 'enabled',
   assigneesFromCodeOwners: true,
   baseBranchPatterns: [
     'main',
@@ -250,6 +252,19 @@
       matchDatasources: ['docker'],
       matchPackageNames: ['/^ghcr\\.io\\//'],
       minimumReleaseAgeBehaviour: 'timestamp-optional',
+    },
+    // A release needs no person, and a GHCR image has no release age. A person
+    // merges those updates.
+    {
+      matchDatasources: ['docker'],
+      matchPackageNames: ['/^ghcr\\.io\\//', '!/^ghcr\\.io\\/phaedrus1992\\//'],
+      automerge: false,
+    },
+    // The changelog puts these under "Image Updates" (release-please-config.json).
+    // This rule stays last, so no other rule replaces the type.
+    {
+      matchFileNames: ['image-defaults.toml', 'charts/servarr-operator/values.yaml', 'docs/installation.md'],
+      semanticCommitType: 'image',
     },
   ],
 

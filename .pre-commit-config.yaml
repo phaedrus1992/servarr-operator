@@ -1,9 +1,16 @@
-# Each hook runs on push, except the manual smoke-test. A plain `prek install` installs only this hook type (#1079).
-default_install_hook_types: [pre-push]
+# Each hook runs on push, except the manual smoke-test and the commit message check.
+# A plain `prek install` installs only these hook types (#1079).
+default_install_hook_types: [pre-push, commit-msg]
 
 repos:
   - repo: local
     hooks:
+      - id: commit-message
+        name: commit message (release-please reads it)
+        entry: bash scripts/check-commit-messages.sh --file
+        language: system
+        stages: [commit-msg]
+
       # ── Stage 1: fast lint ────────────────────────────────────────────────
 
       - id: cargo-fmt
@@ -37,6 +44,22 @@ repos:
         language: script
         pass_filenames: false
         files: ^charts/
+        stages: [pre-push]
+
+      - id: commit-message-script-tests
+        name: tests for check-commit-messages.sh
+        entry: bash scripts/check-commit-messages_test.sh
+        language: system
+        pass_filenames: false
+        files: ^scripts/check-commit-messages(_test)?\.sh$
+        stages: [pre-push]
+
+      - id: release-script-tests
+        name: tests for the release scripts
+        entry: bash scripts/release-script-tests.sh
+        language: system
+        pass_filenames: false
+        files: ^(scripts/|\.github/workflows/(release|_publish|forward-merge))
         stages: [pre-push]
 
       - id: push-chart-test
@@ -128,7 +151,7 @@ repos:
                   ver="${local_ref#refs/tags/v}"
                   if ! scripts/changelog-extract.sh "$ver" CHANGELOG.md > /dev/null 2>&1; then
                     echo "ERROR: tag $local_ref — no CHANGELOG.md section for version $ver" >&2
-                    echo "  Add a changelog entry, or skip this check with: SKIP=validate-tag-changelog git push" >&2
+                    echo "  Merge the release PR of release-please first, or skip this check with: SKIP=validate-tag-changelog git push" >&2
                     failed=1
                   fi
                   ;;

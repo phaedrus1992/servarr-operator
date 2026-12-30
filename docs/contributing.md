@@ -41,9 +41,11 @@ uv run --locked pytest --cov
 
 `.github/workflows/ci.yaml` runs on every push and every pull request.
 No commit-message or PR-title flag changes what runs.
-Every job runs each time: `fmt`, `actionlint`, `zizmor`, `pre-commit-config-lint`, `helm-lint`, `image-defaults-sync`, `clippy`, `hawk`, `deny`, `smoke-test`, `semgrep`, `shear`, and `test`.
+The `commit-messages` job refuses a commit subject with no type.
+Every job runs each time: `commit-messages`, `fmt`, `actionlint`, `zizmor`, `pre-commit-config-lint`, `helm-lint`, `image-defaults-sync`, `clippy`, `hawk`, `deny`, `smoke-test`, `semgrep`, `shear`, and `test`.
 
-The release pipeline is separate.
+The release pipeline is separate, and [RELEASING.md](../RELEASING.md) describes it.
+`release-main.yaml` and `release-maintenance.yaml` create the `v*` tags.
 `.github/workflows/release.yaml` runs on `v*` tags.
 It calls `_ci.yaml`, which runs the tests and builds the multi-arch binaries (amd64 and arm64), and then calls `_publish.yaml`.
 

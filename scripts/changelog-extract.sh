@@ -4,29 +4,33 @@ set -euo pipefail
 # Print the changelog body for a given version.
 # Usage: changelog-extract.sh <version> [changelog-path]
 #   <version>        e.g. 1.2.3 (no leading v)
-# Exits 1 if no matching "## [<version>]" section exists.
+# Exits 1 if no matching "## [<version>]" or "### [<version>]" section exists.
 #
 # --self-check runs an inline assertion on a fixture and exits.
 
 extract() {
   local version="$1" file="$2"
-  awk -v ver="$version" '
+  # The dots of the version are literal in the header expression.
+  awk -v ver="${version//./[.]}" '
     BEGIN { found = 0 }
-    # Header for the requested version: "## [1.2.3]" possibly followed by " - date"
-    $0 ~ "^## \\[" ver "\\]" { found = 1; next }
-    # Any later top-level section header, or the url-marker, ends the section.
-    found && (/^## \[/ || /^<!-- next-url -->/) { exit }
+    # release-please writes "## [1.2.0](url) (date)", or "###" for a patch release.
+    $0 ~ "^###? \\[" ver "\\]" { found = 1; next }
+    found && (/^###? \[[0-9]/ || /^\[[0-9]+\.[0-9]+\.[0-9]+\]: /) { exit }
     found { print }
   ' "$file"
 }
 
 self_check() {
-  local tmp out
+  local out
   tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' RETURN
+  # EXIT, because each failure path exits.
+  trap 'rm -f -- "${tmp:-}"' EXIT
   cat >"$tmp" <<'EOF'
 # Changelog
-<!-- next-header -->
+
+## [1x2x0] - 2026-01-03
+
+- Wrong section
 
 ## [1.2.0] - 2026-01-02
 
@@ -40,8 +44,7 @@ self_check() {
 
 - First thing
 
-<!-- next-url -->
-[Unreleased]: https://example/compare/v1.2.0...HEAD
+[1.1.0]: https://example/compare/v1.0.0...v1.1.0
 EOF
   out="$(extract "1.2.0" "$tmp")"
   case "$out" in
@@ -51,20 +54,39 @@ EOF
     exit 1
     ;;
   esac
-  case "$out" in
-  *"First thing"*)
-    echo "self-check FAILED: leaked into older section" >&2
+  if [[ "$out" == *"First thing"* || "$out" == *"compare"* || "$out" == *"Wrong section"* ]]; then
+    echo "self-check FAILED: an older section or a link line leaked" >&2
     exit 1
-    ;;
-  *) ;;
-  esac
-  case "$out" in
-  *"next-url"* | *"compare"*)
-    echo "self-check FAILED: leaked url marker" >&2
+  fi
+  cat >"$tmp" <<'EOF'
+# Changelog
+
+## [2.1.0](https://example/compare) (2027-01-01)
+
+### Added
+
+* New thing
+
+### [2.0.1](https://example/compare) (2026-12-30)
+
+### Fixed
+
+* Old thing
+EOF
+  out="$(extract "2.1.0" "$tmp")"
+  if [[ "$out" != *"New thing"* || "$out" == *"Old thing"* ]]; then
+    echo "self-check FAILED: release-please minor heading" >&2
     exit 1
-    ;;
-  *) ;;
-  esac
+  fi
+  out="$(extract "2.0.1" "$tmp")"
+  if [[ "$out" != *"Old thing"* ]]; then
+    echo "self-check FAILED: release-please patch heading" >&2
+    exit 1
+  fi
+  if (main "9.9.9" "$tmp") >/dev/null 2>&1; then
+    echo "self-check FAILED: a missing section passes" >&2
+    exit 1
+  fi
   echo "self-check OK"
 }
 
