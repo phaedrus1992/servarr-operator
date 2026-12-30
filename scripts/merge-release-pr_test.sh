@@ -71,6 +71,15 @@ run_case() {
 }
 
 run_case "no release PR passes and merges nothing" 0 no STUB_PRS='[]'
+GIT_COMMITTER_DATE="@500 +0000" git commit -q --allow-empty -m "image: an early bump"
+tip="$base" base="$(git rev-parse HEAD)"
+run_case "an early commit with no release PR gives a warning" 0 no STUB_PRS='[]'
+grep -q "::warning::.*no release PR" "$work/out" || {
+  echo "FAIL: no warning for an early commit with no release PR" >&2
+  failures=$((failures + 1))
+}
+base="$tip"
+git reset -q --hard "$tip"
 run_case "a fork PR with the release branch name is not merged" 0 no STUB_PRS="$fork_pr"
 run_case "a green release PR merges" 0 yes
 if ! grep -q "^pr merge 7 --merge --match-head-commit $head\$" "$work/log"; then

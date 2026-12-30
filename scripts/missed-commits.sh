@@ -26,6 +26,15 @@ released="$(git log -1 --format=%ct "v$version" --)" || die "the tag v$version d
 commits="$(git log --no-merges --format='%ct %h %s' "v$version..$head_commit" --)" ||
   die "cannot list the commits since v$version"
 
+# release-please stops after this many commits, and only logs a warning. The
+# release configs set the same number.
+depth="${COMMIT_SEARCH_DEPTH:-5000}"
+count="$(git rev-list --count "v$version..$head_commit" --)" || die "cannot count the commits"
+if ((count >= depth)); then
+  echo "$count commits since v$version, and release-please reads only $depth"
+  exit 1
+fi
+
 old="$(awk -v released="$released" '$1 != "" && $1 + 0 <= released + 0 { sub(/^[0-9]+ /, ""); print }' \
   <<<"$commits")"
 if [[ -n "$old" ]]; then

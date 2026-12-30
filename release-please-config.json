@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.13.1/schemas/config.json",
+  "commit-search-depth": 5000,
   "packages": {
     ".": {
       "release-type": "simple",

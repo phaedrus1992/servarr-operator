@@ -37,4 +37,12 @@ for type in $(jq -r '.packages["."]["changelog-sections"][].type' release-please
     exit 1
   }
 done
+# The missed-commit check and release-please stop at the same depth.
+for config in release-please-config*.json; do
+  depth="$(jq -er '."commit-search-depth"' "$config")"
+  grep -q "COMMIT_SEARCH_DEPTH:-${depth}}" scripts/missed-commits.sh || {
+    echo "FAIL: missed-commits.sh does not use the commit-search-depth of $config" >&2
+    exit 1
+  }
+done
 echo "all release script tests passed"

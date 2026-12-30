@@ -68,6 +68,11 @@ A commit that is dated before that release, and merged after it, is not in the c
 The workflow run names each such commit.
 Check them, then merge the release pull request by hand.
 A breaking change among them needs a new commit with its `BREAKING CHANGE:` footer before that merge.
+When release-please opens no pull request for such commits, the run warns.
+A new commit with one `type: subject` line for each of them releases them.
+
+release-please reads at most 5000 commits since the last release (`commit-search-depth`).
+The merge stops when a branch reaches that number.
 
 Renovate does not merge a GHCR image update of another owner on any branch.
 A person merges it, because a release needs no person.

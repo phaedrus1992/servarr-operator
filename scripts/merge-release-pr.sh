@@ -37,6 +37,13 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 
 pr="$(bash "$scripts/find-release-pr.sh" "$branch")"
 if [[ -z "$pr" ]]; then
+  # release-please opens no PR when each new commit is one that it cannot read.
+  missed=0
+  bash "$scripts/missed-commits.sh" "$expected_base" || missed=$?
+  ((missed < 2)) || fail "cannot check the commits of ${branch} (missed-commits.sh exit ${missed})"
+  if ((missed == 1)); then
+    echo "::warning::the commits above are not in a changelog, and no release PR is open. See RELEASING.md."
+  fi
   echo "::notice::no release PR is open for ${branch}, so there is nothing to release"
   exit 0
 fi
