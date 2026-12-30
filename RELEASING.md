@@ -1,69 +1,80 @@
 # Releasing
 
-Releases are tag-triggered. `cargo-release` does the local prep; the `v*` tag
-fires `.github/workflows/release.yaml`, which builds binaries and publishes the
-multi-arch image + Helm charts to GHCR and creates the GitHub Release.
+release-please makes each release.
+It reads the commit messages, keeps a release pull request open, and writes the version and the changelog there.
+Nobody writes a version number or a changelog entry by hand.
 
-## Steps
+## Which branch releases when
 
-1. Make sure `CHANGELOG.md`'s `[Unreleased]` section lists the user-facing
-  changes for this release (Keep a Changelog style: Added / Changed / Fixed /
-  Removed).
+| Branch | Holds | Releases |
+| --- | --- | --- |
+| `main` | the current major | on the first day of each month, and on demand |
+| `release/N.x` | the previous major | on each push |
 
-2. Install the tool once:
+Only the highest `release/N.x` branch releases.
 
-  ```bash
-  cargo install cargo-release
-  ```
+To release `main` now, run the `Release main` workflow by hand:
 
-3. Cut a prep branch off the newest release line (`release/N.x`, e.g.
-  `release/2.x`) and run the version bump. This bumps the shared workspace
-  version, rolls `CHANGELOG.md`, bumps both `charts/*/Chart.yaml`, and makes a
-  single `chore(release): X.Y.Z` commit. It does NOT tag or push.
+```bash
+gh workflow run release-main.yaml
+```
 
-  ```bash
-  git checkout release/2.x && git pull
-  git switch -c chore/release-prep
-  cargo release <patch|minor|major> --allow-branch chore/release-prep
-  ```
+A month with no releasing commit has no release pull request, and the run does nothing.
 
-  Add `--execute` to actually apply (cargo-release defaults to a dry run).
+## Commit messages
 
-4. Open a PR for the prep branch into `release/2.x` and merge it.
+Each commit message starts with a type: `type(scope): subject`.
+The `commit-msg` hook and the `commit-messages` CI job refuse other subjects.
 
-5. Tag the merged commit on `release/2.x` and push the tag:
+| Type | Changelog section | Version change |
+| --- | --- | --- |
+| `feat` | Added | minor |
+| `fix` | Fixed | patch |
+| `perf` | Changed | patch |
+| `image` | Image Updates | patch |
+| `build` | Dependencies | patch |
+| `chore`, `ci`, `docs`, `refactor`, `test`, `style` | hidden | none |
 
-  ```bash
-  git checkout release/2.x && git pull
-  git tag vX.Y.Z
-  git push origin vX.Y.Z
-  ```
+On `release/N.x`, each type shows in the changelog and makes a patch release.
 
-  `release.yaml` then verifies the tag matches the version and changelog,
-  builds, and publishes.
+A `!` after the type, or a `BREAKING CHANGE:` footer, makes a new major.
+Put the upgrade step for users in that footer.
+A release branch refuses a breaking commit.
 
-  Forward-merging `release/2.x` back into `main` (so `main` carries the
-  release fixes) is automated separately — see issue #124.
+One commit can list more than one change.
+Add one `type: subject` line for each further change at the end of the message body.
 
-## Notes
+## What the workflows do
 
-- `cargo-release` is configured with `publish = false`, `tag = false`,
-  `push = false` (see `release.toml`) because `main` is protected and there is
-  no crates.io publish.
-- The CHANGELOG rollover and `Chart.yaml` version bumps are configured on the
-  `servarr-operator` crate's `[package.metadata.release]` (this is a virtual
-  workspace, so the replacements are anchored to a single crate with `../../`
-  paths and run exactly once).
-- The **CRD chart** (`servarr-crds`) is versioned independently: cargo-release
-  bumps its `appVersion` (to indicate operator compatibility) directly, and its
-  `version:` field through a `pre-release-hook`
-  (`scripts/bump-crd-chart-version.sh`) that runs on every release. The hook
-  diffs `charts/servarr-crds/templates/` against the previous release tag and
-  bumps the chart's patch version only when that content changed and nobody
-  bumped it by hand already — a manual bump made ahead of the release (as in
-  #781) still takes precedence, the hook just no-ops when it finds one. The
-  publish pipeline reads the CRD chart version from its own `Chart.yaml`, so
-  no CI changes are needed for either a manual or an automatic bump.
-- The GitHub Release body is assembled in CI: the curated `CHANGELOG.md`
-  section, Helm install/upgrade instructions, the image reference, and the
-  auto-generated commit list last.
+1. A push updates the release pull request, and bumps the CRD chart version there when the CRD templates changed.
+2. The monthly run, the manual run, or a push to `release/N.x` waits for the CI run of the pull request, then merges it.
+3. release-please then creates the `vX.Y.Z` tag and the GitHub Release.
+4. The tag starts `release.yaml`, which builds the binaries and publishes the image and the Helm charts.
+5. Only the highest version tag takes the `latest` image tag and the "Latest release" mark.
+
+## A new major
+
+When `main` releases major N+1, the `Release main` workflow creates `release/N.x` at the last N tag.
+It copies the release workflows, scripts, and configs of `main` to that branch.
+The older `release/(N-1).x` branch gets no more releases.
+
+## Forward-merge
+
+A push to `release/N.x` merges forward into `main`.
+The merge keeps the version values, the changelog, and the release manifest of `main`.
+A dependency change in `Cargo.toml`, `Cargo.lock`, or a `Chart.yaml` merges as usual.
+Any other conflict stops the workflow, which prints the manual commands.
+
+Fix a bug on `release/N.x` first when the bug exists there.
+
+## The release token
+
+The workflows use the `RELEASE_TOKEN` secret, because a tag or a merge from `GITHUB_TOKEN` starts no other workflow.
+The token needs write access to contents, pull requests, and workflows.
+
+## The CRD chart
+
+The CRD chart (`servarr-crds`) has its own version.
+release-please sets only its `appVersion`.
+`scripts/bump-crd-chart-version.sh` raises its patch version on the release pull request when `charts/servarr-crds/templates/` changed since the last release.
+A version that somebody raised by hand stays.
