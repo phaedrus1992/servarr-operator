@@ -2,7 +2,9 @@
 //! expects, so a missed `servarr-crds` upgrade shows up as a clear warning instead of a
 //! silently-pruned field on the next server-side apply (#543).
 
-use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
+    CustomResourceDefinition, JSONSchemaPropsOrArray,
+};
 use kube::{Api, Client};
 use servarr_api::k8s::kube_err_summary;
 use tracing::warn;
@@ -50,18 +52,28 @@ fn staleness_reason(crd: &CustomResourceDefinition) -> Option<String> {
         .as_ref()
         .and_then(|s| s.open_api_v3_schema.as_ref())?;
 
-    let has_api_health_check = schema
+    let spec = schema
         .properties
         .as_ref()
         .and_then(|p| p.get("spec"))
-        .and_then(|spec| spec.properties.as_ref())
-        .is_some_and(|spec_props| spec_props.contains_key("apiHealthCheck"));
+        .and_then(|spec| spec.properties.as_ref());
+    // A MediaStack holds the fields of an app in each item of `spec.apps`.
+    let (path, app) = match spec.and_then(|p| p.get("apps")) {
+        Some(apps) => (
+            ".spec.apps[]",
+            match apps.items.as_ref() {
+                Some(JSONSchemaPropsOrArray::Schema(item)) => item.properties.as_ref(),
+                _ => None,
+            },
+        ),
+        None => (".spec", spec),
+    };
 
-    if has_api_health_check {
+    if app.is_some_and(|props| props.contains_key("apiHealthCheck")) {
         None
     } else {
         Some(format!(
-            "installed CRD is missing field `.spec.apiHealthCheck` (added in {ADDED_IN}); \
+            "installed CRD is missing field `{path}.apiHealthCheck` (added in {ADDED_IN}); \
              CRDs appear stale"
         ))
     }
@@ -75,7 +87,32 @@ mod tests {
         JSONSchemaProps,
     };
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+    use kube::CustomResourceExt;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_mediastack_crd_without_the_field_in_its_apps_is_stale() {
+        let apps = JSONSchemaProps {
+            items: Some(JSONSchemaPropsOrArray::Schema(Box::default())),
+            ..Default::default()
+        };
+        let mut schema = schema_with_spec_properties(&[]);
+        if let Some(spec) = schema.properties.as_mut().and_then(|p| p.get_mut("spec")) {
+            spec.properties = Some(BTreeMap::from([("apps".to_string(), apps)]));
+        }
+        let reason = staleness_reason(&crd_with_schema(CR_VERSION, Some(schema)));
+        assert!(reason.is_some_and(|r| r.contains(".spec.apps[].apiHealthCheck")));
+    }
+
+    #[test]
+    fn the_crds_of_this_build_are_not_stale() {
+        for crd in [
+            servarr_crds::ServarrApp::crd(),
+            servarr_crds::MediaStack::crd(),
+        ] {
+            assert_eq!(staleness_reason(&crd), None, "{:?}", crd.metadata.name);
+        }
+    }
 
     fn schema_with_spec_properties(props: &[&str]) -> JSONSchemaProps {
         let spec_properties = props

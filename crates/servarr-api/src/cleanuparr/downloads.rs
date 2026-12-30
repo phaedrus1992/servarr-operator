@@ -83,6 +83,16 @@ impl CleanuparrClient {
         send_json(self.client.post(self.download_url("")).json(settings)).await
     }
 
+    /// Remove a saved download client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] when the request fails or Cleanuparr rejects it.
+    pub async fn delete_download_client(&self, id: &str) -> Result<(), ApiError> {
+        let url = self.download_url(&format!("/{id}"));
+        send(self.client.delete(url)).await.map(drop)
+    }
+
     /// Replace the settings of a saved download client.
     ///
     /// # Errors

@@ -37,7 +37,7 @@ pub enum BackupRun {
     Running(i64),
 }
 
-/// The command base path. The client base is `api/v3/`, and Lidarr and Prowlarr serve `api/v1/`.
+/// The command base path. Lidarr and Prowlarr serve `api/v1/`.
 fn command_base(kind: AppKind) -> &'static str {
     match kind {
         AppKind::Sonarr | AppKind::Radarr => "",

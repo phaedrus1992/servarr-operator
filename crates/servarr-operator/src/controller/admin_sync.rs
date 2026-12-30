@@ -14,11 +14,6 @@ use crate::apply_error::apply_error;
 pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> Result<(), Error> {
     let ns = servarr_resources::common::app_namespace(app);
     let ns = ns.as_str();
-    // Cleanuparr generates its own key, so a random key made here never works. With
-    // adminCredentials, the bootstrap writes the key Secret after Cleanuparr returns its key (#785).
-    if matches!(app.spec.app, AppType::Cleanuparr) && app.spec.admin_credentials.is_some() {
-        return Ok(());
-    }
     // For Bazarr, the operator always manages the API key secret using a
     // deterministic name (<app-name>-api-key), regardless of apiKeySecret spec.
     let (secret_name, is_bazarr) = if matches!(app.spec.app, AppType::Bazarr) {
@@ -29,6 +24,15 @@ pub(super) async fn ensure_api_key_secret(client: &Client, app: &ServarrApp) -> 
             None => return Ok(()),
         }
     };
+
+    // These apps make their own keys, so a random one in the Secret cannot work. The Cleanuparr
+    // bootstrap writes the key Secret itself (#785).
+    if matches!(
+        app.spec.app,
+        AppType::Seerr | AppType::Maintainerr | AppType::Cleanuparr
+    ) {
+        return Ok(());
+    }
 
     let secret_api = Api::<Secret>::namespaced(client.clone(), ns);
 
@@ -444,11 +448,18 @@ impl Account<'_> {
     }
 
     async fn seerr(&self) -> Result<(), Failure> {
-        let api_key = self.required_api_key("Seerr").await?;
-        servarr_api::SeerrClient::new(&self.base_url, &api_key)
-            .setup_local_auth(&self.username, &self.password)
-            .await
-            .map_err(sync_failed)
+        // Seerr has no user before its setup, and it signs a user in by email, not by the
+        // user name of the Secret.
+        warn!(app = %self.app.name_any(), "admin-credentials: Seerr takes no adminCredentials");
+        Err(Failure::Report(Box::new(Condition::fail(
+            condition_types::ADMIN_CREDENTIALS_CONFIGURED,
+            "NotSupported",
+            TenantSafeMessage::new(
+                "Seerr takes no adminCredentials. Finish the setup in the web page of Seerr, \
+                 and remove adminCredentials from this app",
+            ),
+            self.now,
+        ))))
     }
 
     /// A 401 means that authentication is on and the operator holds no valid API key, for
@@ -538,11 +549,11 @@ impl Account<'_> {
 }
 
 /// Resolve the API key for a `sync_admin_credentials` arm that authenticates with one
-/// (Sabnzbd, Seerr, the *arr family). Prefers the per-reconcile shared resolution (#525);
+/// (Sabnzbd, the *arr family). Prefers the per-reconcile shared resolution (#525);
 /// falls back to a direct Secret read when none was passed, so a caller that did not resolve
 /// it still gets the pre-#525 behavior. Returns `Ok(Some(key))` on success, `Ok(None)` when
 /// `apiKeySecret` is unset — the caller applies its own unset policy (an empty key for the *arr
-/// family, a `NoApiKey` failure for SABnzbd/Seerr) — or `Err(cond)` with the shared
+/// family, a `NoApiKey` failure for SABnzbd) — or `Err(cond)` with the shared
 /// `ApiKeyReadError` Condition when the Secret read failed.
 async fn sync_api_key(
     client: &Client,
@@ -637,7 +648,7 @@ mod tests {
         for (app_type, account, expected) in [
             ("Jellyfin", false, ("Unknown", "SecretReadError")),
             ("Sabnzbd", true, ("False", "NoApiKey")),
-            ("Seerr", true, ("False", "NoApiKey")),
+            ("Seerr", true, ("False", "NotSupported")),
             ("Bazarr", true, ("Unknown", "ApiKeyReadError")),
             ("Jellyfin", true, ("Unknown", "SecretReadError")),
             ("Tautulli", true, ("False", "SyncFailed")),
