@@ -10,6 +10,7 @@
 # nothing. GH_TOKEN needs write access to contents and workflows.
 set -euo pipefail
 
+# Each workflow script goes with its test, which CI runs.
 files=(
   .github/workflows/forward-merge-release.yml
   .github/workflows/release-maintenance.yaml
@@ -17,12 +18,26 @@ files=(
   .github/workflows/_publish.yaml
   release-please-config.maintenance.json
   scripts/bump-crd-chart-on-release-pr.sh
+  scripts/bump-crd-chart-on-release-pr_test.sh
   scripts/bump-crd-chart-version.sh
+  scripts/bump-crd-chart-version_test.sh
   scripts/changelog-extract.sh
   scripts/check-commit-messages.sh
+  scripts/check-commit-messages_test.sh
+  scripts/find-release-pr.sh
   scripts/highest-release.sh
+  scripts/highest-release_test.sh
   scripts/merge-release-pr.sh
+  scripts/merge-release-pr_test.sh
+  scripts/missed-commits.sh
+  scripts/missed-commits_test.sh
+  scripts/push-chart.sh
+  scripts/push-chart_test.sh
+  scripts/release-dockerfile.sh
+  scripts/release-dockerfile_test.sh
   scripts/resolve-release-files.sh
+  scripts/resolve-release-files_test.sh
+  scripts/release-script-tests.sh
 )
 
 if [[ "${1:-}" == --list-files ]]; then
@@ -49,6 +64,10 @@ fi
 branch="release/${old_major}.x"
 heads="$(git ls-remote --heads origin "refs/heads/$branch")"
 if [[ -n "$heads" ]]; then
+  git fetch -q origin "$branch"
+  if ! git cat-file -e FETCH_HEAD:.release-please-manifest.json 2>/dev/null; then
+    echo "::warning::$branch exists with no release manifest, so it does not release"
+  fi
   exit 0
 fi
 

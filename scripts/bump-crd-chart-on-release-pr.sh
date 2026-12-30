@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
-# Bumps the CRD chart version on a release-please branch, when it needs a bump.
+# Bumps the CRD chart version on the open release PR of a branch, when it needs a bump.
 #
-# Usage: bump-crd-chart-on-release-pr.sh <release-pr-branch> <base-branch>
+# Usage: bump-crd-chart-on-release-pr.sh <base-branch>
 #
-# Needs a full clone, and GH_TOKEN with write access to push the commit.
+# Each release run calls it, so a commit that leaves the PR body unchanged, or an
+# earlier failed run, still gets the bump. Needs a full clone, and GH_TOKEN with
+# write access to push the commit.
 set -euo pipefail
 
-if (($# != 2)) || [[ -z "$1" || -z "$2" ]]; then
-  echo "usage: bump-crd-chart-on-release-pr.sh <release-pr-branch> <base-branch>" >&2
+if (($# != 1)) || [[ -z "$1" ]]; then
+  echo "usage: bump-crd-chart-on-release-pr.sh <base-branch>" >&2
   exit 2
 fi
-head_branch="$1"
-base="$2"
+base="$1"
+scripts="$(cd "$(dirname "$0")" && pwd)"
 chart=charts/servarr-crds/Chart.yaml
+
+pr="$(bash "$scripts/find-release-pr.sh" "$base")"
+if [[ -z "$pr" ]]; then
+  exit 0
+fi
+read -r _ _ head_branch <<<"$pr"
 
 git fetch -q origin "$base" "$head_branch"
 git checkout -q -B "$head_branch" "origin/$head_branch"
-BASE_BRANCH="$base" bash scripts/bump-crd-chart-version.sh
+# The PR branch can lack a later commit, so the templates come from the base.
+BASE_BRANCH="$base" TEMPLATES_REF="origin/$base" bash scripts/bump-crd-chart-version.sh
 if git diff --quiet -- "$chart"; then
   exit 0
 fi

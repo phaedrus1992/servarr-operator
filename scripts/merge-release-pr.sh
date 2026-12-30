@@ -1,45 +1,45 @@
 #!/usr/bin/env bash
 # Merges the open release-please PR of a branch after its checks pass.
 #
-# Usage: merge-release-pr.sh <branch> [--stop-if-base-moves]
+# Usage: merge-release-pr.sh <branch> --expect-base <sha> [--moved-is-ok]
 #
-# --stop-if-base-moves leaves the PR open when the branch got a commit during the
-# wait. The run for that commit puts it in the changelog and merges the PR.
+# <sha> is the branch head that the run started from. A branch that moved since
+# then holds a commit that the PR does not list. With --moved-is-ok, the run for
+# that commit merges the PR, so this run stops. Without it, this run fails.
 #
-# Needs GH_TOKEN, or a gh login, with write access to contents and pull requests.
-# RUN_WAIT_TRIES and RUN_WAIT_SECONDS set how long it waits for the CI run to start.
+# Needs a clone with the tags, and GH_TOKEN, or a gh login, with write access to
+# contents and pull requests. RUN_WAIT_TRIES and RUN_WAIT_SECONDS set how long it
+# waits for the CI run to start.
 #
-# Exit 0: merged, or no release PR is open. Exit 1: a check failed, no CI run
-# started, or the PR head moved. Exit 2: bad usage.
+# Exit 0: merged, no release PR is open, or the branch moved and that is allowed.
+# Exit 1: a check failed, no CI run started, the branch moved, the changelog
+# misses a commit, or the PR head moved. Exit 2: bad usage.
 set -euo pipefail
 
-if (($# < 1 || $# > 2)) || [[ -z "$1" || "${2:---stop-if-base-moves}" != --stop-if-base-moves ]]; then
-  echo "usage: merge-release-pr.sh <branch> [--stop-if-base-moves]" >&2
+usage() {
+  echo "usage: merge-release-pr.sh <branch> --expect-base <sha> [--moved-is-ok]" >&2
   exit 2
-fi
-branch="$1"
-stop_if_moved="${2:-}"
-base_head() { gh api "repos/{owner}/{repo}/git/ref/heads/${branch}" --jq .object.sha; }
-head_branch="release-please--branches--${branch}"
+}
 
-prs="$(gh pr list --base "$branch" --head "$head_branch" --state open \
-  --json number,headRefOid,isCrossRepository)"
-# --head also matches the same branch name in a fork.
-pr="$(jq -r '[.[] | select(.isCrossRepository | not)][0] // empty
-  | "\(.number) \(.headRefOid)"' <<<"$prs")"
+(($# == 3 || $# == 4)) && [[ -n "$1" && "$2" == --expect-base && -n "$3" ]] || usage
+[[ "${4:---moved-is-ok}" == --moved-is-ok ]] || usage
+branch="$1"
+expected_base="$3"
+moved_is_ok="${4:-}"
+scripts="$(cd "$(dirname "$0")" && pwd)"
+
+pr="$(bash "$scripts/find-release-pr.sh" "$branch")"
 if [[ -z "$pr" ]]; then
   echo "::notice::no release PR is open for ${branch}, so there is nothing to release"
   exit 0
 fi
-read -r number sha <<<"$pr"
-if [[ -n "$stop_if_moved" ]]; then
-  base_at_start="$(base_head)"
-fi
+read -r number sha _ <<<"$pr"
 
 run=""
 for ((try = 0; try < ${RUN_WAIT_TRIES:-60}; try++)); do
+  # One failed call is not the end of the wait.
   run="$(gh run list --commit "$sha" --workflow ci.yaml --limit 1 \
-    --json databaseId --jq '.[0].databaseId // empty')"
+    --json databaseId --jq '.[0].databaseId // empty')" || run=""
   [[ -n "$run" ]] && break
   sleep "${RUN_WAIT_SECONDS:-10}"
 done
@@ -58,13 +58,30 @@ if ! gh pr checks "$number" >/dev/null; then
   echo "::error::a check of release PR #${number} did not pass, so it is not merged" >&2
   exit 1
 fi
-if [[ -n "$stop_if_moved" ]]; then
-  base_now="$(base_head)"
-  if [[ "$base_now" != "$base_at_start" ]]; then
-    echo "::notice::${branch} got a commit during the checks, so the next run merges #${number}"
+
+base_now="$(gh api "repos/{owner}/{repo}/git/ref/heads/${branch}" --jq .object.sha)"
+if [[ "$base_now" != "$expected_base" ]]; then
+  if [[ -n "$moved_is_ok" ]]; then
+    echo "::notice::${branch} got a commit during the run, so the next run merges #${number}"
     exit 0
   fi
+  echo "::error::${branch} got a commit during the run, so #${number} does not list it." \
+    "Run the workflow again." >&2
+  exit 1
 fi
+
+body="$(mktemp)"
+trap 'rm -f -- "$body"' EXIT
+gh pr view "$number" --json body --jq .body >"$body"
+types=()
+[[ "$branch" == release/* ]] && types=(--all-types)
+if ! bash "$scripts/missed-commits.sh" "$expected_base" "$body" "${types[@]+"${types[@]}"}"; then
+  echo "::error::the changelog of #${number} misses the commits above." \
+    "Add a commit to ${branch} with one \"<type>: <text>\" line for each of them" \
+    "at the end of its message. See RELEASING.md." >&2
+  exit 1
+fi
+
 if ! gh pr merge "$number" --merge --match-head-commit "$sha"; then
   echo "::error::cannot merge release PR #${number} at ${sha}." \
     "If the head moved, run the workflow again." >&2

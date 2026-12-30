@@ -27,12 +27,11 @@ jobs:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           if [ -z "$RELEASE_TOKEN" ]; then
-            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents and pull requests."
+            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents, pull requests, and workflows."
             exit 1
           fi
 
       - name: Update the release PR, and tag a merged one
-        id: release
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
@@ -57,14 +56,12 @@ jobs:
           bash scripts/cut-maintenance-branch.sh "$version" "$previous"
 
       - name: Bump the CRD chart version on the release PR
-        if: steps.release.outputs.pr
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          PR: ${{ steps.release.outputs.pr }}
-        run: bash scripts/bump-crd-chart-on-release-pr.sh "$(jq -r .headBranchName <<<"$PR")" main
+        run: bash scripts/bump-crd-chart-on-release-pr.sh main
 
       - name: Merge the release PR
         if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: bash scripts/merge-release-pr.sh main
+        run: bash scripts/merge-release-pr.sh main --expect-base "$GITHUB_SHA"

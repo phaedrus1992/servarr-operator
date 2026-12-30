@@ -56,10 +56,10 @@ repos:
 
       - id: release-script-tests
         name: tests for the release scripts
-        entry: bash -c 'bash scripts/merge-release-pr_test.sh && bash scripts/cut-maintenance-branch_test.sh && bash scripts/resolve-release-files_test.sh && bash scripts/bump-crd-chart-on-release-pr_test.sh && bash scripts/bump-crd-chart-version_test.sh && bash scripts/changelog-extract.sh --self-check'
+        entry: bash scripts/release-script-tests.sh
         language: system
         pass_filenames: false
-        files: ^scripts/(merge-release-pr|bump-crd-chart|changelog-extract|cut-maintenance-branch|highest-release|resolve-release-files)
+        files: ^(scripts/|\.github/workflows/(release|_publish|forward-merge))
         stages: [pre-push]
 
       - id: push-chart-test

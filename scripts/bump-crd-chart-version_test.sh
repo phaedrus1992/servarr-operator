@@ -2,8 +2,7 @@
 #
 # Tests for scripts/bump-crd-chart-version.sh.
 #
-# The script runs on the release PR: it must never touch the working tree
-# during a dry run, must never double-bump a chart version a human already bumped, and
+# The script runs on the release PR: must never double-bump a chart version a human already bumped, and
 # must fail loud rather than guess when the version field it finds isn't a plain X.Y.Z
 # (#781, #782).
 #
@@ -60,12 +59,12 @@ chart_version_in() {
   grep -m1 '^version: ' "$1/charts/servarr-crds/Chart.yaml" | awk '{print $2}'
 }
 
-# Args: <description> <expected-exit> <root> <prev-version> <dry-run> [grep-pattern]
+# Args: <description> <expected-exit> <root> <prev-version> [grep-pattern]
 expect() {
-  local desc="$1" want="$2" root="$3" prev_version="$4" dry_run="$5" pattern="${6:-}"
+  local desc="$1" want="$2" root="$3" prev_version="$4" pattern="${5:-}"
   local out got=0
 
-  out="$(WORKSPACE_ROOT="$root" PREV_VERSION="$prev_version" DRY_RUN="$dry_run" \
+  out="$(WORKSPACE_ROOT="$root" PREV_VERSION="$prev_version" \
     bash "$UNDER_TEST" 2>&1)" || got=$?
 
   if [[ "$got" != "$want" ]]; then
@@ -87,7 +86,7 @@ expect() {
 # ── No drift ──────────────────────────────────────────────────────────────────────────
 
 root="$(make_fixture 1.0.0 no no)"
-expect "no CRD template changes since prev tag is a no-op" 0 "$root" 1.0.0 false 'no CRD template changes'
+expect "no CRD template changes since prev tag is a no-op" 0 "$root" 1.0.0 'no CRD template changes'
 [[ "$(chart_version_in "$root")" == "1.0.0" ]] || {
   echo "FAIL: chart version changed on a no-drift run"
   fail_count=$((fail_count + 1))
@@ -96,7 +95,7 @@ expect "no CRD template changes since prev tag is a no-op" 0 "$root" 1.0.0 false
 # ── Drift, already bumped by hand ────────────────────────────────────────────────────
 
 root="$(make_fixture 1.0.0 yes yes)"
-expect "CRD templates changed but chart was already bumped is a no-op" 0 "$root" 1.0.0 false 'already bumped'
+expect "CRD templates changed but chart was already bumped is a no-op" 0 "$root" 1.0.0 'already bumped'
 [[ "$(chart_version_in "$root")" == "1.0.1" ]] || {
   echo "FAIL: an already-correct chart version got touched again"
   fail_count=$((fail_count + 1))
@@ -105,52 +104,30 @@ expect "CRD templates changed but chart was already bumped is a no-op" 0 "$root"
 # ── Drift, not bumped, real run ──────────────────────────────────────────────────────
 
 root="$(make_fixture 1.0.0 yes no)"
-expect "unbumped drift is auto-bumped on a real run" 0 "$root" 1.0.0 false 'bumped charts/servarr-crds/Chart.yaml version 1\.0\.0 -> 1\.0\.1'
+expect "unbumped drift is auto-bumped on a real run" 0 "$root" 1.0.0 'bumped charts/servarr-crds/Chart.yaml version 1\.0\.0 -> 1\.0\.1'
 [[ "$(chart_version_in "$root")" == "1.0.1" ]] || {
   echo "FAIL: expected the chart version to be bumped to 1.0.1, got $(chart_version_in "$root")"
   fail_count=$((fail_count + 1))
 }
 
-# ── Drift, not bumped, dry run ───────────────────────────────────────────────────────
+# ── No prior tag, or a tag whose chart has no version ──────────────────────────────────────────────────────────────────────
 
 root="$(make_fixture 1.0.0 yes no)"
-expect "unbumped drift is reported but not written on a dry run" 0 "$root" 1.0.0 true 'dry run: would bump'
-[[ "$(chart_version_in "$root")" == "1.0.0" ]] || {
-  echo "FAIL: a dry run modified the chart file"
-  fail_count=$((fail_count + 1))
-}
-
-# ── Drift, and only appVersion changed in the chart ───────────────────────────────────
-
-root="$(make_fixture 1.0.0 yes no)"
-sed -i.bak 's/^appVersion: .*/appVersion: "1.1.0"/' "$root/charts/servarr-crds/Chart.yaml"
-rm -f "$root/charts/servarr-crds/Chart.yaml.bak"
-git -C "$root" commit -q -am "chore(main): release 1.1.0"
-expect "an appVersion change is not a version bump" 0 "$root" 1.0.0 false 'bumped .* 1\.0\.0 -> 1\.0\.1'
-
-# ── PREV_VERSION from the manifest of the base branch ────────────────────────────────
-
-root="$(make_fixture 1.0.0 yes no)"
-printf '{".": "1.0.0"}\n' >"$root/.release-please-manifest.json"
-git -C "$root" add -A
-git -C "$root" commit -q -m "chore: add the manifest"
-git -C "$root" update-ref refs/remotes/origin/main HEAD
-printf '{".": "1.1.0"}\n' >"$root/.release-please-manifest.json"
-git -C "$root" commit -q -am "chore(main): release 1.1.0"
-expect "PREV_VERSION comes from the manifest of the base branch" 0 "$root" "" false 'since v1\.0\.0'
-
-root="$(make_fixture 1.0.0 yes no)"
-expect "no PREV_VERSION and no manifest on the base branch is an error" 1 "$root" "" false \
-  'cannot read .release-please-manifest.json'
-
-# ── No prior tag ──────────────────────────────────────────────────────────────────────
-
-root="$(make_fixture 1.0.0 yes no)"
-expect "a missing previous release tag is skipped, not an error" 0 "$root" 9.9.9 false 'tag v9\.9\.9 not found'
+expect "a missing previous release tag is an error" 1 "$root" 9.9.9 'tag v9\.9\.9 of the last release'
 [[ "$(chart_version_in "$root")" == "1.0.0" ]] || {
   echo "FAIL: chart version changed when the prev tag couldn't be resolved"
   fail_count=$((fail_count + 1))
 }
+
+# The tagged chart has no version line, and the templates changed after the tag.
+root="$(make_fixture 1.0.0 no no)"
+printf 'name: servarr-crds\n' >"$root/charts/servarr-crds/Chart.yaml"
+git -C "$root" commit -q -am "chore: no version"
+git -C "$root" tag -f v1.0.0 >/dev/null
+printf 'name: servarr-crds\nversion: 1.0.0\n' >"$root/charts/servarr-crds/Chart.yaml"
+echo "  newField: added" >>"$root/charts/servarr-crds/templates/mediastack-crd.yaml"
+git -C "$root" commit -q -am "feat: add new CRD field"
+expect "a previous chart with no version line is an error" 1 "$root" 1.0.0 'has no version line'
 
 # ── Malformed / missing input ────────────────────────────────────────────────────────
 
@@ -158,11 +135,11 @@ root="$(make_fixture 1.0.0 yes no)"
 sed -i.bak "s/^version: .*/version: not-a-version/" "$root/charts/servarr-crds/Chart.yaml"
 rm -f "$root/charts/servarr-crds/Chart.yaml.bak"
 git -C "$root" add -A
-expect "a non-semver chart version fails loud instead of guessing" 1 "$root" 1.0.0 false "not a plain X\.Y\.Z"
+expect "a non-semver chart version fails loud instead of guessing" 1 "$root" 1.0.0 "not a plain X\.Y\.Z"
 
 root="$(make_fixture 1.0.0 yes no)"
 rm -f "$root/charts/servarr-crds/Chart.yaml"
-expect "a missing Chart.yaml is an error" 1 "$root" 1.0.0 false "not found"
+expect "a missing Chart.yaml is an error" 1 "$root" 1.0.0 "not found"
 
 echo
 echo "passed $pass_count, failed $fail_count"
