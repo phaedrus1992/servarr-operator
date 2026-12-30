@@ -14,8 +14,8 @@
 # start. RUN_POLL_TRIES and RUN_POLL_SECONDS set how long it waits for the end.
 #
 # Exit 0: merged, no release PR is open, or the branch moved and that is allowed.
-# Exit 1: CI failed or did not finish, the branch moved, the changelog misses a
-# commit or cannot be checked, or the PR head moved. Exit 2: bad usage.
+# Exit 1: CI failed or did not finish, the branch moved, a commit is older than
+# the last release, or the PR head moved. Exit 2: bad usage.
 set -euo pipefail
 
 usage() {
@@ -40,7 +40,7 @@ if [[ -z "$pr" ]]; then
   echo "::notice::no release PR is open for ${branch}, so there is nothing to release"
   exit 0
 fi
-read -r number sha head_branch <<<"$pr"
+read -r number sha _ <<<"$pr"
 
 run=""
 for ((try = 0; try < ${RUN_WAIT_TRIES:-60}; try++)); do
@@ -63,23 +63,14 @@ done
 [[ -n "$result" ]] || fail "CI run ${run} did not finish, or gh cannot read it, so #${number} is not merged"
 [[ "$result" == success ]] || fail "CI run ${run} ended with \"${result}\", so #${number} is not merged"
 
-# The changelog of the PR branch is complete. The PR body is cut when it is long.
-work="$(mktemp -d)"
-trap 'rm -r -f -- "$work"' EXIT
-git fetch -q origin "$head_branch" || fail "cannot fetch ${head_branch}"
-git show "${sha}:CHANGELOG.md" >"$work/changelog" || fail "cannot read the changelog of #${number}"
-manifest="$(git show "${sha}:.release-please-manifest.json")" || fail "cannot read the manifest of #${number}"
-version="$(jq -er '.["."]' <<<"$manifest")" || fail "the manifest of #${number} has no version"
-bash "$scripts/changelog-extract.sh" "$version" "$work/changelog" >"$work/section" ||
-  fail "the changelog of #${number} has no section for ${version}"
-types=()
-[[ "$branch" == release/* ]] && types=(--all-types)
+# release-please leaves out a commit that is older than the last release. A
+# person checks such a release, and merges it.
 missed=0
-bash "$scripts/missed-commits.sh" "$expected_base" "$work/section" "${types[@]+"${types[@]}"}" || missed=$?
+bash "$scripts/missed-commits.sh" "$expected_base" || missed=$?
 if ((missed == 1)); then
-  fail "the changelog of #${number} misses the commits above. Add a commit to ${branch} with one \"<type>: <text>\" line for each of them at the end of its message. See RELEASING.md."
+  fail "the commits above are older than the last release, so the changelog of #${number} misses them. Check them, then merge #${number} by hand. See RELEASING.md."
 fi
-((missed == 0)) || fail "cannot check the changelog of #${number} (missed-commits.sh exit ${missed})"
+((missed == 0)) || fail "cannot check the commits of #${number} (missed-commits.sh exit ${missed})"
 
 # The last check before the merge, so that the gap for a new commit is small.
 base_now="$(gh api "repos/{owner}/{repo}/git/ref/heads/${branch}" --jq .object.sha)"

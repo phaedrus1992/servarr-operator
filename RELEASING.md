@@ -62,17 +62,12 @@ The merge stops when the branch got a commit during the run.
 On `release/N.x`, the run for that commit merges the pull request.
 On `main`, run the `Release main` workflow again.
 
-The merge also stops when the changelog misses a commit.
+The merge also stops when a commit is older than the last release.
 release-please reads the history in commit-date order, and stops at the last release.
-A commit that is dated before that release, and merged after it, is not in the changelog.
-Add a commit with one `type: subject` line for each missed commit at the end of its message:
-
-```text
-fix: list the changes that the changelog missed
-
-fix: keep the value
-feat: add the field
-```
+A commit that is dated before that release, and merged after it, is not in the changelog and does not count for the version.
+The workflow run names each such commit.
+Check them, then merge the release pull request by hand.
+A breaking change among them needs a new commit with its `BREAKING CHANGE:` footer before that merge.
 
 Renovate does not merge a GHCR image update of another owner on any branch.
 A person merges it, because a release needs no person.

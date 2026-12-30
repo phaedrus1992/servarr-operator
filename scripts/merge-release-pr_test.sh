@@ -35,26 +35,15 @@ git clone -q "$work/origin.git" "$work/repo" 2>/dev/null
 cd "$work/repo"
 printf '{".": "1.0.0"}\n' >.release-please-manifest.json
 git add -A
-git commit -q -m "chore(main): release 1.0.0"
+GIT_COMMITTER_DATE="@1000 +0000" git commit -q -m "chore(main): release 1.0.0"
 git tag v1.0.0
 git commit -q --allow-empty -m "docs: a page"
 git commit -q --allow-empty -m "fix: keep the value"
 base="$(git rev-parse HEAD)"
 git push -q origin main main:release/1.x v1.0.0
 
-# release_branch <base branch> <changelog bullet>: prints the head of a release PR branch.
-release_branch() {
-  git switch -q -C "release-please--branches--$1" main
-  printf '{".": "1.0.1"}\n' >.release-please-manifest.json
-  printf '# Changelog\n\n## [1.0.1](url) (2027-01-01)\n\n%s\n\n## [1.0.0]\n\n* a page\n' "$2" >CHANGELOG.md
-  git add -A
-  git commit -q -m "chore($1): release 1.0.1"
-  git push -q -f origin HEAD
-  git rev-parse HEAD
-  git switch -q main
-}
-head="$(release_branch main "* keep the value ([abc](url))")"
-maintenance_head="$(release_branch release/1.x "* keep the value ([abc](url))")"
+head=abc123
+maintenance_head=def456
 
 failures=0
 pr() { printf '[{"number":7,"headRefOid":"%s","isCrossRepository":false}]' "$1"; }
@@ -96,17 +85,22 @@ run_case "a failed merge fails" 1 yes STUB_MERGE=1
 run_case "a branch that moved fails" 1 no STUB_BASE_NOW=moved
 MOVED_IS_OK=1 run_case "a branch that moved waits for the next run" 0 no STUB_BASE_NOW=moved
 MOVED_IS_OK=1 run_case "a branch that did not move merges with --moved-is-ok" 0 yes
-BRANCH=release/1.x run_case "a release branch needs each type in the changelog" 1 no \
+BRANCH=release/1.x run_case "a release branch with no early commit merges" 0 yes \
   STUB_PRS="$(pr "$maintenance_head")"
-other="$(release_branch main "* another change")"
-run_case "a commit that the changelog misses stops the merge" 1 no STUB_PRS="$(pr "$other")"
-grep -q "misses the commits above" "$work/out" || {
-  echo "FAIL: the output does not say that a commit is missed" >&2
+# A commit dated before the release tag, on top of the branch.
+GIT_COMMITTER_DATE="@500 +0000" git commit -q --allow-empty -m "fix: an early commit"
+early="$(git rev-parse HEAD)"
+saved="$base"
+base="$early"
+run_case "an early commit leaves the PR for a person" 1 no
+grep -q "Check them, then merge #7 by hand" "$work/out" || {
+  echo "FAIL: the output does not say to merge by hand" >&2
   failures=$((failures + 1))
 }
+base="$saved"
 git tag -d v1.0.0 >/dev/null
-run_case "a changelog that cannot be checked is not reported as missed" 1 no
-grep -q "cannot check the changelog" "$work/out" || {
+run_case "a check that cannot run is not reported as an early commit" 1 no
+grep -q "cannot check the commits" "$work/out" || {
   echo "FAIL: a missing tag does not read as a failed check" >&2
   failures=$((failures + 1))
 }

@@ -71,8 +71,9 @@ The forward-merge computes its tree from git objects (`scripts/resolve-release-f
 The job that pushes the merge computes the same tree again, and refuses another one.
 
 **Merge check.**
-The merge of a release PR stops when the branch moved during the run, or when the PR body misses a releasable commit.
+The merge of a release PR stops when the branch moved during the run, or when a commit is older than the last release.
 release-please reads the history in commit-date order, so it misses a commit that is dated before the last release and merged after it.
+A person checks such a release and merges it.
 
 ## release-please settings
 
