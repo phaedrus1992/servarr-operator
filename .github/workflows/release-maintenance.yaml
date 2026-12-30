@@ -47,7 +47,7 @@ jobs:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           if [ -z "$RELEASE_TOKEN" ]; then
-            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents, pull requests, and workflows."
+            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents, pull requests, and workflows, and read access to actions."
             exit 1
           fi
 

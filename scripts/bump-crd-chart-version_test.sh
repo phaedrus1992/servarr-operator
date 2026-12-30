@@ -104,9 +104,9 @@ expect "CRD templates changed but chart was already bumped is a no-op" 0 "$root"
 # ── Drift, not bumped, real run ──────────────────────────────────────────────────────
 
 root="$(make_fixture 1.0.0 yes no)"
-expect "unbumped drift is auto-bumped on a real run" 0 "$root" 1.0.0 'bumped charts/servarr-crds/Chart.yaml version 1\.0\.0 -> 1\.0\.1'
-[[ "$(chart_version_in "$root")" == "1.0.1" ]] || {
-  echo "FAIL: expected the chart version to be bumped to 1.0.1, got $(chart_version_in "$root")"
+expect "unbumped drift is auto-bumped on a real run" 0 "$root" 1.0.0 'bumped charts/servarr-crds/Chart.yaml version 1\.0\.0 -> 1\.1\.0'
+[[ "$(chart_version_in "$root")" == "1.1.0" ]] || {
+  echo "FAIL: expected the chart version to be bumped to 1.1.0, got $(chart_version_in "$root")"
   fail_count=$((fail_count + 1))
 }
 

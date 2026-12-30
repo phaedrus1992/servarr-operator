@@ -28,6 +28,10 @@ self_check() {
   cat >"$tmp" <<'EOF'
 # Changelog
 
+## [1x2x0] - 2026-01-03
+
+- Wrong section
+
 ## [1.2.0] - 2026-01-02
 
 ### Added
@@ -50,7 +54,7 @@ EOF
     exit 1
     ;;
   esac
-  if [[ "$out" == *"First thing"* || "$out" == *"compare"* ]]; then
+  if [[ "$out" == *"First thing"* || "$out" == *"compare"* || "$out" == *"Wrong section"* ]]; then
     echo "self-check FAILED: an older section or a link line leaked" >&2
     exit 1
   fi
@@ -77,6 +81,10 @@ EOF
   out="$(extract "2.0.1" "$tmp")"
   if [[ "$out" != *"Old thing"* ]]; then
     echo "self-check FAILED: release-please patch heading" >&2
+    exit 1
+  fi
+  if (main "9.9.9" "$tmp") >/dev/null 2>&1; then
+    echo "self-check FAILED: a missing section passes" >&2
     exit 1
   fi
   echo "self-check OK"

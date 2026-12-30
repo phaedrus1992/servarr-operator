@@ -43,12 +43,24 @@ if ! grep -q 'keep the value' "$work/out"; then
   failures=$((failures + 1))
 fi
 listed="* keep the value"
+expect "a text inside another entry does not count" 1 "* keep the value and more"
 commit "docs: a page" >/dev/null
 commit "Old subject with no type" >/dev/null
 expect "a hidden type is not needed on main" 0 "$listed"
 expect "each type is needed on a release branch" 1 "$listed" --all-types
 commit "refactor!: drop a field" >/dev/null
 expect "a breaking change of a hidden type is needed" 1 "$listed"
+
+git reset -q --hard v1.0.0
+commit "revert: undo the field" >/dev/null
+expect "a missing revert fails" 1 ""
+git reset -q --hard v1.0.0
+git commit -q --allow-empty -m "docs: a page" -m "BREAKING CHANGE: the field is gone"
+expect "a breaking footer on a hidden type is needed" 1 ""
+git reset -q --hard v1.0.0
+git commit -q --allow-empty -m "docs: a page" -m "fix: a further change"
+expect "a further line of the body is needed" 1 ""
+expect "a listed further line passes" 0 "* a further change"
 
 git tag -d v1.0.0 >/dev/null
 expect "a missing release tag is an error" 2 ""

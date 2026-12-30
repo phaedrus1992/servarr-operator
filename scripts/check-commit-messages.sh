@@ -104,6 +104,8 @@ base_of_head() {
 check_branch() {
   local branch="$1" before="$2" base ref
   [[ "$branch" == release/* ]] && forbid=1
+  # A manual run names no earlier head. A new branch names a head of zeros.
+  before="${before:-HEAD^}"
   if is_long_lived "$branch" && git cat-file -e "${before}^{commit}" 2>/dev/null; then
     check_revs "${before}..HEAD"
     return 0

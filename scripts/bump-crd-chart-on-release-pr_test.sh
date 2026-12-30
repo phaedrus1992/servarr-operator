@@ -40,8 +40,8 @@ git push -q origin main
 
 bash "$scripts/bump-crd-chart-on-release-pr.sh" main >/dev/null
 got="$(git show origin/release-please--branches--main:charts/servarr-crds/Chart.yaml | head -1)"
-if [[ "$got" != "version: 1.0.1" ]]; then
-  echo "FAIL: the release branch has '$got', want 'version: 1.0.1'" >&2
+if [[ "$got" != "version: 1.1.0" ]]; then
+  echo "FAIL: the release branch has '$got', want 'version: 1.1.0'" >&2
   exit 1
 fi
 before="$(git ls-remote origin refs/heads/release-please--branches--main)"
@@ -51,4 +51,13 @@ if [[ "$(git ls-remote origin refs/heads/release-please--branches--main)" != "$b
   echo "FAIL: a second run changed the release branch" >&2
   exit 1
 fi
+[[ "$(git rev-parse --abbrev-ref HEAD)" == main ]] || {
+  echo "FAIL: the script left the checkout on another branch" >&2
+  exit 1
+}
+printf '#!/usr/bin/env bash\necho "[]"\n' >"$work/gh"
+bash "$scripts/bump-crd-chart-on-release-pr.sh" main >/dev/null || {
+  echo "FAIL: no open release PR must pass" >&2
+  exit 1
+}
 echo "all bump-crd-chart-on-release-pr tests passed"

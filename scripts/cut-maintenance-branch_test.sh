@@ -65,5 +65,9 @@ bash "$scripts/cut-maintenance-branch.sh" 3.0.0 v2.10.1 >/dev/null
 [[ "$(heads)" == "$before" ]] || fail "a second run changed the branch"
 
 git push -q origin main:refs/heads/release/10.x
+git push -q origin "v2.10.1^{commit}:refs/heads/release/7.x"
+out="$(bash "$scripts/cut-maintenance-branch.sh" 8.0.0 v7.0.0)"
+[[ "$out" == *"::warning::release/7.x exists with no release manifest"* ]] ||
+  fail "a branch with no manifest gives no warning: $out"
 [[ "$(highest branch)" == release/10.x ]] || fail "branches do not sort by number"
 echo "all cut-maintenance-branch tests passed"

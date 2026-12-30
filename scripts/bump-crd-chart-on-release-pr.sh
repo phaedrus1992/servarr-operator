@@ -18,14 +18,21 @@ chart=charts/servarr-crds/Chart.yaml
 
 pr="$(bash "$scripts/find-release-pr.sh" "$base")"
 if [[ -z "$pr" ]]; then
+  echo "::notice::no release PR is open for ${base}, so the CRD chart needs no bump yet"
   exit 0
 fi
 read -r _ _ head_branch <<<"$pr"
 
 git fetch -q origin "$base" "$head_branch"
+# The bump script of this run, and not the one of the PR branch.
+work="$(mktemp -d)"
+cp "$scripts/bump-crd-chart-version.sh" "$work/bump.sh"
+start="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+# The later steps of the job run the scripts of the starting commit.
+trap 'git checkout -q -f "$start"; rm -r -f -- "$work"' EXIT
 git checkout -q -B "$head_branch" "origin/$head_branch"
 # The PR branch can lack a later commit, so the templates come from the base.
-BASE_BRANCH="$base" TEMPLATES_REF="origin/$base" bash scripts/bump-crd-chart-version.sh
+BASE_BRANCH="$base" TEMPLATES_REF="origin/$base" bash "$work/bump.sh"
 if git diff --quiet -- "$chart"; then
   exit 0
 fi

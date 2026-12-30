@@ -65,7 +65,24 @@ if [[ "$current_version" != "$previous_version" ]]; then
   echo "ok: CRD templates changed since $PREV_TAG, and charts/servarr-crds/Chart.yaml was already bumped"
   exit 0
 fi
-new_version="$major.$minor.$((patch + 1))"
+# main takes a new minor and a release branch takes a patch, so the two lines do
+# not give one number to two charts.
+if [[ "${BASE_BRANCH:-main}" == main ]]; then
+  minor=$((minor + 1))
+  patch=0
+else
+  patch=$((patch + 1))
+fi
+released=$'\n'
+for tag in $(git -C "$WORKSPACE_ROOT" tag -l 'v*'); do
+  if chart="$(git -C "$WORKSPACE_ROOT" show "$tag:charts/servarr-crds/Chart.yaml" 2>/dev/null)"; then
+    released+="$(awk '/^version: / { print $2; exit }' <<<"$chart")"$'\n'
+  fi
+done
+while [[ "$released" == *$'\n'"$major.$minor.$patch"$'\n'* ]]; do
+  patch=$((patch + 1))
+done
+new_version="$major.$minor.$patch"
 
 sed -i.bak "s/^version: .*/version: $new_version/" "$CHART_FILE"
 rm -f "$CHART_FILE.bak"

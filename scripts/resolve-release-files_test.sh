@@ -131,4 +131,45 @@ first="$(bash "$script" main release/1.x)"
 git switch -q --detach release/1.x
 [[ "$(bash "$script" main release/1.x)" == "$first" ]] || fail "the tree depends on the checkout"
 
+# A conflict in a version file stays when it is not a version line.
+new_repo
+write_release 2.0.0 3.0.0 1.1.0
+commit_all "feat: main side"
+git switch -q release/1.x
+write_release 1.0.1 1.0.9 1.0.1
+commit_all "fix: release side"
+git switch -q main
+status=0
+out="$(bash "$script" main release/1.x 2>&1)" || status=$?
+[[ "$status" == 1 && "$out" == *Cargo.toml* && "$out" == *Cargo.lock* ]] ||
+  fail "a dependency conflict gives exit $status: $out"
+
+# A file that only the source adds keeps its content.
+new_repo
+git switch -q release/1.x
+write_release 1.0.1 1.0.0 1.0.0
+mkdir -p charts/extra
+printf 'name: extra\nversion: 9.9.9\n' >charts/extra/Chart.yaml
+commit_all "feat: a new chart"
+git switch -q main
+merge_release || fail "an added chart fails"
+grep -q '^version: 9.9.9$' charts/extra/Chart.yaml || fail "the added chart changed"
+
+# Each other line of the source survives, for random dependency edits.
+for round in 1 2 3 4 5; do
+  new_repo
+  write_release 2.0.0 1.0.0 1.1.0
+  commit_all "chore(main): release 2.0.0"
+  git switch -q release/1.x
+  write_release 1.0.1 1.0.0 1.0.1
+  dependency="dep$RANDOM = \"$RANDOM\""
+  printf '%s\n' "$dependency" >>Cargo.toml
+  commit_all "fix: add a dependency"
+  git switch -q main
+  merge_release || fail "round $round: the merge fails with $dependency"
+  grep -qx "$dependency" Cargo.toml || fail "round $round: $dependency is lost"
+  [[ "$(git diff HEAD^1 -- Cargo.toml | grep -c '^[+-][^+-]')" == 1 ]] ||
+    fail "round $round: another line of Cargo.toml changed"
+done
+
 echo "all resolve-release-files tests passed"

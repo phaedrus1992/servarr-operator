@@ -181,14 +181,11 @@ jobs:
           CRD_CHART_VERSION="$(grep '^version: ' charts/servarr-crds/Chart.yaml | awk '{print $2}')"
           echo "CRD_CHART_VERSION=${CRD_CHART_VERSION}" >> "$GITHUB_ENV"
 
-          # An empty tag list is the first release. Any other `git describe` failure stops the
-          # step, so a git error cannot read as a first release and force a CRD chart publish.
-          reachable_tags="$(git tag --list 'v*' --merged 'HEAD^')"
-          if [ -z "${reachable_tags}" ]; then
-            PREV_TAG=""
-          else
-            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' HEAD^)"
-          fi
+          # The highest version below this commit. "git describe" reads only the ten
+          # newest tags, and patch releases of an older major fill that list. An
+          # empty list is the first release. A git error stops the step.
+          reachable_tags="$(git tag --list 'v*' --merged 'HEAD^' --sort=-version:refname)"
+          PREV_TAG="${reachable_tags%%$'\n'*}"
 
           if [ -z "${PREV_TAG}" ]; then
             echo "No previous release tag found — this is the first release."
@@ -345,5 +342,5 @@ jobs:
               /tmp/servarr-operator-darwin-amd64 \
               /tmp/servarr-operator-darwin-arm64
           fi
-          # release-please marks each release that it creates, a maintenance one too.
+          # The highest tag keeps the mark, also when an older tag is published again.
           gh release edit "${LATEST_TAG}" --latest

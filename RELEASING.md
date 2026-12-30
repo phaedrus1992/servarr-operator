@@ -25,6 +25,7 @@ A month with no releasing commit has no release pull request, and the run does n
 
 Each commit message starts with a type: `type(scope): subject`.
 The `commit-msg` hook and the `commit-messages` CI job refuse other subjects.
+They pass a merge commit and the default subject of `git revert`.
 
 | Type | Changelog section | Version change |
 | --- | --- | --- |
@@ -37,7 +38,7 @@ The `commit-msg` hook and the `commit-messages` CI job refuse other subjects.
 | `chore`, `ci`, `docs`, `refactor`, `test`, `style` | hidden | none |
 
 On `release/N.x`, each type shows in the changelog and makes a patch release.
-The default subject of `git revert` releases nothing, so write `revert: subject`.
+The default `git revert` subject releases nothing, so write `revert: subject`.
 The check refuses a `Release-As` footer.
 
 A `!` after the type, or a `BREAKING CHANGE:` footer, makes a new major.
@@ -73,8 +74,8 @@ fix: keep the value
 feat: add the field
 ```
 
-Renovate does not merge a GHCR image update of another owner on `release/N.x`.
-A person merges it, because that merge releases.
+Renovate does not merge a GHCR image update of another owner on any branch.
+A person merges it, because a release needs no person.
 
 ## A new major
 
@@ -91,14 +92,17 @@ Any other conflict stops the workflow, which prints the manual commands.
 
 Fix a bug on `release/N.x` first when the bug exists there.
 
-## The release token
+## The tokens
 
-The workflows use the `RELEASE_TOKEN` secret, because a tag or a merge from `GITHUB_TOKEN` starts no other workflow.
-The token needs write access to contents, pull requests, and workflows.
+The release workflows use the `RELEASE_TOKEN` secret, because a tag or a merge from `GITHUB_TOKEN` starts no other workflow.
+The token needs write access to contents, pull requests, and workflows, and read access to actions.
+
+The forward-merge uses its own `FORWARD_MERGE_PAT` secret.
 
 ## The CRD chart
 
 The CRD chart (`servarr-crds`) has its own version.
 release-please sets only its `appVersion`.
-`scripts/bump-crd-chart-version.sh` raises its patch version on the release pull request when `charts/servarr-crds/templates/` changed since the last release.
+`scripts/bump-crd-chart-version.sh` raises that version on the release pull request when `charts/servarr-crds/templates/` changed since the last release.
+`main` takes a new minor and `release/N.x` takes a patch, so the two never give one number to two charts.
 A version that somebody raised by hand stays.

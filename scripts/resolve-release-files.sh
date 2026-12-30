@@ -37,7 +37,7 @@ conflicts=()
 while IFS= read -r -d '' entry; do
   if [[ -z "$tree" ]]; then
     tree="$entry"
-  else
+  elif [[ -n "$entry" ]]; then
     conflicts+=("$entry")
   fi
 done <"$tmp/merge"

@@ -10,7 +10,7 @@
 # nothing. GH_TOKEN needs write access to contents and workflows.
 set -euo pipefail
 
-# Each workflow script goes with its test, which CI runs.
+# Each workflow script goes with its test. The ci.yaml of the old tag runs it.
 files=(
   .github/workflows/forward-merge-release.yml
   .github/workflows/release-maintenance.yaml
@@ -73,6 +73,7 @@ fi
 
 source_commit="$(git rev-parse HEAD)"
 start="$(git symbolic-ref -q --short HEAD || echo "$source_commit")"
+trap 'git checkout -q -f "$start"' EXIT
 git checkout -q -B "$branch" "$previous"
 git checkout -q "$source_commit" -- "${files[@]}"
 printf '{".": "%s"}\n' "${previous#v}" >.release-please-manifest.json
@@ -85,5 +86,4 @@ if [[ -n "${GH_TOKEN:-}" ]]; then
   gh auth setup-git
 fi
 git push -q origin "$branch"
-git checkout -q "$start"
 echo "created $branch at $previous"
