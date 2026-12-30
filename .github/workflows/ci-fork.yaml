@@ -415,6 +415,9 @@ jobs:
           # leading "kind-"), so the context must be kind-kind, not this
           # action's own default context name kind-chart-testing.
           cluster_name: kind
+          # Kubernetes 1.37 has stricter CRD schema checks than earlier releases (#1207).
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0

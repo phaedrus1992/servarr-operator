@@ -322,7 +322,7 @@ pub struct ProbeSpec {
 #[serde(rename_all = "camelCase")]
 pub struct ProbeConfig {
     /// `None` inherits the app default. An explicit value overrides it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_type: Option<ProbeType>,
     #[serde(default)]
     pub path: String,
