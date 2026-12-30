@@ -1,9 +1,16 @@
-# Each hook runs on push, except the manual smoke-test. A plain `prek install` installs only this hook type (#1079).
-default_install_hook_types: [pre-push]
+# Each hook runs on push, except the manual smoke-test and the commit message check.
+# A plain `prek install` installs only these hook types (#1079).
+default_install_hook_types: [pre-push, commit-msg]
 
 repos:
   - repo: local
     hooks:
+      - id: commit-message
+        name: commit message (release-please reads it)
+        entry: bash scripts/check-commit-messages.sh --file
+        language: system
+        stages: [commit-msg]
+
       # ── Stage 1: fast lint ────────────────────────────────────────────────
 
       - id: cargo-fmt
@@ -37,6 +44,14 @@ repos:
         language: script
         pass_filenames: false
         files: ^charts/
+        stages: [pre-push]
+
+      - id: commit-message-script-tests
+        name: tests for check-commit-messages.sh
+        entry: bash scripts/check-commit-messages_test.sh
+        language: system
+        pass_filenames: false
+        files: ^scripts/check-commit-messages(_test)?\.sh$
         stages: [pre-push]
 
       - id: push-chart-test

@@ -32,6 +32,26 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+  commit-messages:
+    name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'commit-messages' || 'commit-messages (not a fork)' }}
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the commit message check
+        run: bash scripts/check-commit-messages_test.sh
+
+      - name: Check the commit messages
+        env:
+          BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/check-commit-messages.sh --branch "$BRANCH" --before "$BEFORE"
+
   actionlint:
     name: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'actionlint' || 'actionlint (not a fork)' }}
     if: github.event.pull_request.head.repo.full_name != github.repository
