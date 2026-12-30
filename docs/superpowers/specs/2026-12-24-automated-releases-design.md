@@ -67,6 +67,13 @@ Actions that run with `GITHUB_TOKEN` do not start other workflows.
 release-please MUST use a personal access token or a GitHub App token.
 The repository already has `FORWARD_MERGE_PAT`. Its permissions are not checked.
 
+The forward-merge computes its tree from git objects (`scripts/resolve-release-files.sh`).
+The job that pushes the merge computes the same tree again, and refuses another one.
+
+**Merge check.**
+The merge of a release PR stops when the branch moved during the run, or when the PR body misses a releasable commit.
+release-please reads the history in commit-date order, so it misses a commit that is dated before the last release and merged after it.
+
 ## release-please settings
 
 - `release-type: simple`. The `rust` type and the `cargo-workspace` plugin need a version in each crate, and this workspace uses one inherited version (`src/plugins/cargo-workspace.ts:148` at `v17.13.1`).

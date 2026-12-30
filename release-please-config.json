@@ -21,6 +21,11 @@
           "hidden": false
         },
         {
+          "type": "revert",
+          "section": "Reverted",
+          "hidden": false
+        },
+        {
           "type": "perf",
           "section": "Changed",
           "hidden": false

@@ -174,14 +174,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Bumping charts/servarr-crds/Chart.yaml's version is cargo-release's job now
-          # (scripts/bump-crd-chart-version.sh, a pre-release-hook that runs locally
-          # before the tag exists — see RELEASING.md). This step only reads the
-          # version that's already committed and decides whether templates changed
-          # since the last release, so the chart-publish step below knows whether to
-          # publish a new servarr-crds package at all. It must never bump or push:
-          # release branches require a PR for any change (#774), and a CI-side bump here
-          # duplicated the hook's job and broke every release with CRD changes (#787).
+          # The release PR carries the CRD chart version
+          # (scripts/bump-crd-chart-on-release-pr.sh). This step only reads it, and
+          # decides whether to publish a servarr-crds package. It never bumps or
+          # pushes: release branches require a PR for any change (#774, #787).
           CRD_CHART_VERSION="$(grep '^version: ' charts/servarr-crds/Chart.yaml | awk '{print $2}')"
           echo "CRD_CHART_VERSION=${CRD_CHART_VERSION}" >> "$GITHUB_ENV"
 
@@ -202,7 +198,13 @@ jobs:
 
           echo "Previous release tag: ${PREV_TAG}"
 
-          if git diff --exit-code "${PREV_TAG}" -- charts/servarr-crds/templates/ >/dev/null 2>&1; then
+          diff_status=0
+          git diff --quiet "${PREV_TAG}" -- charts/servarr-crds/templates/ || diff_status=$?
+          if [ "$diff_status" -gt 1 ]; then
+            echo "::error::git cannot compare the CRD templates with ${PREV_TAG}"
+            exit 1
+          fi
+          if [ "$diff_status" -eq 0 ]; then
             echo "CRD templates unchanged since ${PREV_TAG}; skipping CRD chart publication."
             echo "CRD_CHART_CHANGED=false" >> "$GITHUB_ENV"
           else

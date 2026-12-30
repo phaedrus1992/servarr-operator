@@ -253,6 +253,14 @@
       matchPackageNames: ['/^ghcr\\.io\\//'],
       minimumReleaseAgeBehaviour: 'timestamp-optional',
     },
+    // A merge on a release branch releases with no person in between, and a GHCR
+    // image has no release age. A person merges those updates.
+    {
+      matchBaseBranches: ['/^release\\/.*/'],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['/^ghcr\\.io\\//', '!/^ghcr\\.io\\/phaedrus1992\\//'],
+      automerge: false,
+    },
     // The changelog puts these under "Image Updates" (release-please-config.json).
     // This rule stays last, so no other rule replaces the type.
     {

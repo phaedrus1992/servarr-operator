@@ -21,6 +21,11 @@
           "hidden": false
         },
         {
+          "type": "revert",
+          "section": "Reverted",
+          "hidden": false
+        },
+        {
           "type": "perf",
           "section": "Changed",
           "hidden": false
@@ -96,7 +101,8 @@
           "path": "charts/servarr-crds/Chart.yaml"
         }
       ],
-      "versioning": "always-bump-patch"
+      "versioning": "always-bump-patch",
+      "make-latest": false
     }
   }
 }

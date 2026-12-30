@@ -30,12 +30,15 @@ The `commit-msg` hook and the `commit-messages` CI job refuse other subjects.
 | --- | --- | --- |
 | `feat` | Added | minor |
 | `fix` | Fixed | patch |
+| `revert` | Reverted | patch |
 | `perf` | Changed | patch |
 | `image` | Image Updates | patch |
 | `build` | Dependencies | patch |
 | `chore`, `ci`, `docs`, `refactor`, `test`, `style` | hidden | none |
 
 On `release/N.x`, each type shows in the changelog and makes a patch release.
+The default subject of `git revert` releases nothing, so write `revert: subject`.
+The check refuses a `Release-As` footer.
 
 A `!` after the type, or a `BREAKING CHANGE:` footer, makes a new major.
 Put the upgrade step for users in that footer.
@@ -46,11 +49,32 @@ Add one `type: subject` line for each further change at the end of the message b
 
 ## What the workflows do
 
-1. A push updates the release pull request, and bumps the CRD chart version there when the CRD templates changed.
+1. A push updates the release pull request. Each run bumps the CRD chart version there when the CRD templates changed.
 2. The monthly run, the manual run, or a push to `release/N.x` waits for the CI run of the pull request, then merges it.
 3. release-please then creates the `vX.Y.Z` tag and the GitHub Release.
 4. The tag starts `release.yaml`, which builds the binaries and publishes the image and the Helm charts.
 5. Only the highest version tag takes the `latest` image tag and the "Latest release" mark.
+
+## When the merge stops
+
+The merge stops when the branch got a commit during the run.
+On `release/N.x`, the run for that commit merges the pull request.
+On `main`, run the `Release main` workflow again.
+
+The merge also stops when the changelog misses a commit.
+release-please reads the history in commit-date order, and stops at the last release.
+A commit that is dated before that release, and merged after it, is not in the changelog.
+Add a commit with one `type: subject` line for each missed commit at the end of its message:
+
+```text
+fix: list the changes that the changelog missed
+
+fix: keep the value
+feat: add the field
+```
+
+Renovate does not merge a GHCR image update of another owner on `release/N.x`.
+A person merges it, because that merge releases.
 
 ## A new major
 

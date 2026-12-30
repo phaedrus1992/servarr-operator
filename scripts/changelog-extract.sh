@@ -10,7 +10,8 @@ set -euo pipefail
 
 extract() {
   local version="$1" file="$2"
-  awk -v ver="$version" '
+  # The dots of the version are literal in the header expression.
+  awk -v ver="${version//./[.]}" '
     BEGIN { found = 0 }
     # release-please writes "## [1.2.0](url) (date)", or "###" for a patch release.
     $0 ~ "^###? \\[" ver "\\]" { found = 1; next }
@@ -20,9 +21,10 @@ extract() {
 }
 
 self_check() {
-  local tmp out
+  local out
   tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' RETURN
+  # EXIT, because each failure path exits.
+  trap 'rm -f -- "${tmp:-}"' EXIT
   cat >"$tmp" <<'EOF'
 # Changelog
 
@@ -48,20 +50,10 @@ EOF
     exit 1
     ;;
   esac
-  case "$out" in
-  *"First thing"*)
-    echo "self-check FAILED: leaked into older section" >&2
+  if [[ "$out" == *"First thing"* || "$out" == *"compare"* ]]; then
+    echo "self-check FAILED: an older section or a link line leaked" >&2
     exit 1
-    ;;
-  *) ;;
-  esac
-  case "$out" in
-  *"compare"*)
-    echo "self-check FAILED: leaked a link line" >&2
-    exit 1
-    ;;
-  *) ;;
-  esac
+  fi
   cat >"$tmp" <<'EOF'
 # Changelog
 
