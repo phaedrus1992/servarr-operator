@@ -1,0 +1,73 @@
+name: Release maintenance
+
+# The previous major releases a patch for each push. See RELEASING.md.
+on:
+  push:
+    branches: ['release/*.x']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only the highest release/N.x releases. An older one gets no more releases.
+      - name: Check that this branch still releases
+        id: branch
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          highest="$(bash scripts/highest-release.sh branch)"
+          if [ "$highest" = "$BRANCH" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$BRANCH gets no more releases, because $highest is newer"
+          fi
+
+      # A tag or a merge that GITHUB_TOKEN makes starts no other workflow.
+      - name: Check the release token
+        if: steps.branch.outputs.current
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::the RELEASE_TOKEN secret is not set. Create it with write access to contents and pull requests."
+            exit 1
+          fi
+
+      - name: Update the release PR, and tag a merged one
+        if: steps.branch.outputs.current
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.RELEASE_TOKEN }}
+          target-branch: ${{ github.ref_name }}
+          config-file: release-please-config.maintenance.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Bump the CRD chart version on the release PR
+        if: steps.release.outputs.pr
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          PR: ${{ steps.release.outputs.pr }}
+          BRANCH: ${{ github.ref_name }}
+        run: bash scripts/bump-crd-chart-on-release-pr.sh "$(jq -r .headBranchName <<<"$PR")" "$BRANCH"
+
+      - name: Merge the release PR
+        if: steps.branch.outputs.current
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          BRANCH: ${{ github.ref_name }}
+        run: bash scripts/merge-release-pr.sh "$BRANCH" --stop-if-base-moves

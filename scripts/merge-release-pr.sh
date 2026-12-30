@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Merges the open release-please PR of a branch after its checks pass.
 #
-# Usage: merge-release-pr.sh <branch>
+# Usage: merge-release-pr.sh <branch> [--stop-if-base-moves]
+#
+# --stop-if-base-moves leaves the PR open when the branch got a commit during the
+# wait. The run for that commit puts it in the changelog and merges the PR.
 #
 # Needs GH_TOKEN, or a gh login, with write access to contents and pull requests.
 # RUN_WAIT_TRIES and RUN_WAIT_SECONDS set how long it waits for the CI run to start.
@@ -10,11 +13,13 @@
 # started, or the PR head moved. Exit 2: bad usage.
 set -euo pipefail
 
-if (($# != 1)) || [[ -z "$1" ]]; then
-  echo "usage: merge-release-pr.sh <branch>" >&2
+if (($# < 1 || $# > 2)) || [[ -z "$1" || "${2:---stop-if-base-moves}" != --stop-if-base-moves ]]; then
+  echo "usage: merge-release-pr.sh <branch> [--stop-if-base-moves]" >&2
   exit 2
 fi
 branch="$1"
+stop_if_moved="${2:-}"
+base_head() { gh api "repos/{owner}/{repo}/git/ref/heads/${branch}" --jq .object.sha; }
 head_branch="release-please--branches--${branch}"
 
 prs="$(gh pr list --base "$branch" --head "$head_branch" --state open \
@@ -27,6 +32,9 @@ if [[ -z "$pr" ]]; then
   exit 0
 fi
 read -r number sha <<<"$pr"
+if [[ -n "$stop_if_moved" ]]; then
+  base_at_start="$(base_head)"
+fi
 
 run=""
 for ((try = 0; try < ${RUN_WAIT_TRIES:-60}; try++)); do
@@ -49,6 +57,13 @@ fi
 if ! gh pr checks "$number" >/dev/null; then
   echo "::error::a check of release PR #${number} did not pass, so it is not merged" >&2
   exit 1
+fi
+if [[ -n "$stop_if_moved" ]]; then
+  base_now="$(base_head)"
+  if [[ "$base_now" != "$base_at_start" ]]; then
+    echo "::notice::${branch} got a commit during the checks, so the next run merges #${number}"
+    exit 0
+  fi
 fi
 if ! gh pr merge "$number" --merge --match-head-commit "$sha"; then
   echo "::error::cannot merge release PR #${number} at ${sha}." \

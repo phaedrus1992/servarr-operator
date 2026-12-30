@@ -16,6 +16,14 @@ case "$1 $2" in
   "run watch") exit "${STUB_WATCH:-0}" ;;
   "pr checks") exit "${STUB_CHECKS:-0}" ;;
   "pr merge") exit "${STUB_MERGE:-0}" ;;
+  api\ *)
+    if [[ -n "${STUB_MOVES:-}" && -f "$STUB_LOG.seen" ]]; then
+      echo moved
+    else
+      : >"$STUB_LOG.seen"
+      echo base1
+    fi
+    ;;
   *) exit 99 ;;
 esac
 EOF
@@ -30,8 +38,9 @@ run_case() {
   local name="$1" want="$2" merged="$3" got=0 saw=no
   shift 3
   : >"$work/log"
+  rm -f "$work/log.seen"
   env PATH="$work:$PATH" STUB_LOG="$work/log" STUB_PRS="$release_pr" STUB_RUN=42 \
-    RUN_WAIT_TRIES=2 RUN_WAIT_SECONDS=0 "$@" bash "$script" main >"$work/out" 2>&1 || got=$?
+    RUN_WAIT_TRIES=2 RUN_WAIT_SECONDS=0 "$@" bash "$script" main ${FLAG:+"$FLAG"} >"$work/out" 2>&1 || got=$?
   grep -q '^pr merge' "$work/log" && saw=yes
   if [[ "$got" != "$want" || "$saw" != "$merged" ]]; then
     echo "FAIL: $name: exit $got (want $want), merge $saw (want $merged)" >&2
@@ -51,6 +60,8 @@ run_case "a red CI run merges nothing and fails" 1 no STUB_WATCH=1
 run_case "a red check merges nothing and fails" 1 no STUB_CHECKS=1
 run_case "no CI run for the head fails" 1 no STUB_RUN=
 run_case "a head that moved fails" 1 yes STUB_MERGE=1
+FLAG=--stop-if-base-moves run_case "a still branch merges with the flag" 0 yes
+FLAG=--stop-if-base-moves run_case "a moved branch leaves the PR open" 0 no STUB_MOVES=1
 
 if ((failures > 0)); then
   echo "$failures test(s) failed" >&2

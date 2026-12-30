@@ -46,6 +46,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Each run checks, so a failed run is repaired by the next one.
+      - name: Cut the maintenance branch after a new major
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(jq -er '.["."]' .release-please-manifest.json)"
+          previous="$(bash scripts/highest-release.sh tag-below "${version%%.*}")"
+          bash scripts/cut-maintenance-branch.sh "$version" "$previous"
+
       - name: Bump the CRD chart version on the release PR
         if: steps.release.outputs.pr
         env:

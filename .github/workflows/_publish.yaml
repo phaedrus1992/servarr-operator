@@ -29,6 +29,10 @@ on:
         description: "Git tag for the GitHub Release (required if create-github-release is true)"
         type: string
         default: ""
+      latest-tag:
+        description: "The highest release tag, which GitHub marks as the latest release"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -244,6 +248,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release-tag }}
+          LATEST_TAG: ${{ inputs.latest-tag || inputs.release-tag }}
           CHART_VERSION: ${{ inputs.chart-version }}
           IMAGE_VERSION_LABEL: ${{ inputs.image-version-label }}
         run: |
@@ -321,7 +326,7 @@ jobs:
 
           # Idempotent: edit the release in place if the tag was re-pushed.
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-body.md --latest
+            gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-body.md
             gh release upload "${RELEASE_TAG}" --clobber \
               /tmp/servarr-operator-linux-amd64 \
               /tmp/servarr-operator-linux-arm64 \
@@ -332,9 +337,11 @@ jobs:
               --title "${RELEASE_TAG}" \
               --notes-file /tmp/release-body.md \
               --verify-tag \
-              --latest \
+              --latest=false \
               /tmp/servarr-operator-linux-amd64 \
               /tmp/servarr-operator-linux-arm64 \
               /tmp/servarr-operator-darwin-amd64 \
               /tmp/servarr-operator-darwin-arm64
           fi
+          # release-please marks each release that it creates, a maintenance one too.
+          gh release edit "${LATEST_TAG}" --latest

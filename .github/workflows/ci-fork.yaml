@@ -106,6 +106,7 @@ jobs:
       - name: Test the release scripts
         run: |
           bash scripts/merge-release-pr_test.sh
+          bash scripts/cut-maintenance-branch_test.sh
           bash scripts/bump-crd-chart-on-release-pr_test.sh
           bash scripts/bump-crd-chart-version_test.sh
           bash scripts/changelog-extract.sh --self-check
