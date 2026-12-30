@@ -138,7 +138,8 @@ jobs:
             echo "::error::Merge conflict: $src into $tgt has conflicts. Resolve manually:"
             echo "::error::  git fetch origin && git checkout $tgt && git reset --hard origin/$tgt"
             echo "::error::  git merge origin/$src"
-            echo "::error::  # resolve conflicts, then: git push origin $tgt"
+            echo "::error::  # keep the versions, CHANGELOG.md and the release manifest of $tgt"
+            echo "::error::  # resolve the other conflicts, then: git push origin $tgt"
           }
 
           # A merge with no textual conflict can still be semantically broken —
@@ -189,35 +190,24 @@ jobs:
               continue
             fi
 
-            git checkout -q "origin/$TARGET"
-
             MERGE_STATUS=0
-            MERGE_OUT=$(git merge --no-commit --no-ff "origin/$CURRENT" 2>&1) || MERGE_STATUS=$?
-            echo "$MERGE_OUT"
-            # Only unmerged paths make a conflict. A failure without them is a bad ref,
-            # unrelated histories, or a dirty work tree, and it needs its own message.
-            if [[ "$MERGE_STATUS" -ne 0 && -z "$(git ls-files --unmerged)" ]]; then
-              git merge --abort 2>/dev/null || true
-              echo "::error::Cascade halted: merging $CURRENT into $TARGET failed without a conflict: $MERGE_OUT"
-              echo "::endgroup::"
-              HALTED="merge failure at $TARGET"
-              break
-            fi
-
-            # A patch release changes the version files, and the target keeps its
-            # own versions. This runs on a clean merge too, which can take the
-            # version of the source.
-            if ! bash "$RESOLVER"; then
-              if ! git merge --abort; then
-                echo "::error::git merge --abort failed after conflict detection — workspace may be in an inconsistent state"
-              fi
+            TREE=$(bash "$RESOLVER" "$TARGET_SHA" "$CURRENT_SHA") || MERGE_STATUS=$?
+            if [[ "$MERGE_STATUS" -eq 1 ]]; then
               bail_on_conflict "$CURRENT" "$TARGET"
               echo "::error::Cascade halted: conflict merging $CURRENT into $TARGET"
               echo "::endgroup::"
               HALTED="conflict at $TARGET"
               break
             fi
-            git commit --no-edit
+            if [[ "$MERGE_STATUS" -ne 0 ]]; then
+              echo "::error::Cascade halted: cannot compute the merge of $CURRENT into $TARGET (resolve-release-files.sh exit $MERGE_STATUS)"
+              echo "::endgroup::"
+              HALTED="merge failure at $TARGET"
+              break
+            fi
+            MERGE_COMMIT=$(git commit-tree "$TREE" -p "$TARGET_SHA" -p "$CURRENT_SHA" \
+              -m "Merge remote-tracking branch 'origin/$CURRENT' into $TARGET")
+            git checkout -q "$MERGE_COMMIT"
 
             # Validate the merge result actually builds before handing it off.
             # A clean textual merge is not proof the code compiles.
@@ -411,6 +401,10 @@ jobs:
 
           HALTED=""
 
+          # A copy from the checkout of the pushed branch, never from a bundle.
+          RESOLVER="$RUNNER_TEMP/resolve-release-files.sh"
+          cp scripts/resolve-release-files.sh "$RESOLVER"
+
           while IFS= read -r TARGET; do
             [[ -z "$TARGET" ]] && continue
             echo "::group::Push $CURRENT → $TARGET"
@@ -508,21 +502,11 @@ jobs:
             # Genuine parents don't prove genuine content: `git commit-tree
             # <any-tree> -p $MERGE_PARENT1 -p $MERGE_PARENT2` builds a commit
             # that passes every check above while carrying arbitrary file
-            # content (#779). `git merge-tree --write-tree` recomputes what a
-            # clean merge of the two verified parents produces — no working
-            # tree, no hooks, no code execution from either side — and its
-            # result must match the pushed commit's own tree. This assumes
-            # verify-merge's real `git merge` and this recomputation run the
-            # same git version — true in practice since both jobs use
-            # `ubuntu-latest` within the same workflow run, though GitHub
-            # doesn't document that as a guarantee. A mismatch here almost
-            # always means tampered content; treat a suspected version-skew
-            # false positive as something to investigate, not assume away.
-            if ! EXPECTED_TREE=$(git merge-tree --write-tree "$MERGE_PARENT1" "$MERGE_PARENT2" 2>/dev/null); then
-              MERGE_TREE_ERR=$(git merge-tree --write-tree "$MERGE_PARENT1" "$MERGE_PARENT2" 2>&1 >/dev/null || true)
+            # content (#779). The resolver computes the tree again from the two
+            # verified parents. It reads git objects only, and checks out
+            # nothing. A mismatch here almost always means tampered content.
+            if ! EXPECTED_TREE=$(bash "$RESOLVER" "$MERGE_PARENT1" "$MERGE_PARENT2"); then
               echo "::error::Cascade halted: could not recompute the merge tree for $MERGE_SHA — refusing to push"
-              echo "::error::  git merge-tree --write-tree $MERGE_PARENT1 $MERGE_PARENT2"
-              echo "::error::$MERGE_TREE_ERR"
               echo "::endgroup::"
               HALTED="tree recomputation failed for $TARGET"
               break

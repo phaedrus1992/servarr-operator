@@ -62,7 +62,13 @@ commit_all() {
   git commit -q -m "$1"
 }
 
-merge_release() { git merge -q --no-commit --no-ff release/1.x >/dev/null 2>&1 || true; }
+# Commits the merge of release/1.x with the tree of the script.
+merge_release() {
+  local tree commit
+  tree="$(bash "$script" main release/1.x)" || return
+  commit="$(git commit-tree "$tree" -p main -p release/1.x -m "Merge branch 'release/1.x'")"
+  git reset -q --keep "$commit"
+}
 
 # A patch release on the old line, with a dependency bump.
 new_repo
@@ -72,16 +78,14 @@ git switch -q release/1.x
 write_release 1.0.1 1.0.9 1.0.1
 commit_all "fix: bump serde"
 git switch -q main
-merge_release
-bash "$script" >/dev/null || fail "a version-only conflict stays"
-git commit -q --no-edit
+merge_release || fail "a version-only conflict stays"
 grep -q '^version = "2.0.0"$' Cargo.toml || fail "Cargo.toml lost the target version"
 grep -q '=1.0.9' Cargo.toml || fail "the dependency bump is lost in Cargo.toml"
 grep -q '"1.0.9"' < <(grep -A1 '"serde"' Cargo.lock) || fail "the dependency bump is lost in Cargo.lock"
 grep -q '"2.0.0"' < <(grep -A1 '"servarr-api"' Cargo.lock) || fail "Cargo.lock lost the local version"
 grep -q '^version: 2.0.0 ' charts/servarr-operator/Chart.yaml || fail "the chart version moved"
 grep -q '^version: 1.1.0$' charts/servarr-crds/Chart.yaml || fail "the CRD chart version moved"
-grep -q '2.0.0' .release-please-manifest.json || fail "the manifest moved"
+grep -q '"\.": "2\.0\.0"' .release-please-manifest.json || fail "the manifest moved"
 grep -q '\[2.0.0\]' CHANGELOG.md || fail "the changelog moved"
 
 # The target did not change since the merge base, so git merges cleanly.
@@ -91,11 +95,9 @@ git switch -q release/1.x
 write_release 1.0.1 1.0.0 1.0.1
 commit_all "chore(main): release 1.0.1"
 git switch -q main
-merge_release
-bash "$script" >/dev/null || fail "a clean merge fails"
-git commit -q --no-edit
+merge_release || fail "a clean merge fails"
 grep -q '^version = "1.0.0"$' Cargo.toml || fail "a clean merge moved the version"
-grep -q '1.0.0' .release-please-manifest.json || fail "a clean merge moved the manifest"
+grep -q '"\.": "1\.0\.0"' .release-please-manifest.json || fail "a clean merge moved the manifest"
 
 # A real conflict stays.
 new_repo
@@ -107,11 +109,26 @@ echo release >code.txt
 write_release 1.0.1 1.0.0 1.0.0
 commit_all "fix: release side"
 git switch -q main
-merge_release
-if out="$(bash "$script" 2>&1)"; then
-  fail "a code conflict passes"
-fi
+status=0
+out="$(bash "$script" main release/1.x 2>&1)" || status=$?
+[[ "$status" == 1 ]] || fail "a code conflict gives exit $status, want 1: $out"
 [[ "$out" == *code.txt* ]] || fail "the output does not name code.txt: $out"
 [[ "$out" != *Cargo.toml* ]] || fail "Cargo.toml stays in conflict: $out"
+
+status=0
+bash "$script" main no-such-branch >/dev/null 2>&1 || status=$?
+[[ "$status" == 3 ]] || fail "a commit that git cannot read gives exit $status, want 3"
+
+# The merge computes the same tree with no checkout of either side.
+new_repo
+write_release 2.0.0 1.0.0 1.1.0
+commit_all "chore(main): release 2.0.0"
+git switch -q release/1.x
+write_release 1.0.1 1.0.9 1.0.1
+commit_all "fix: bump serde"
+git switch -q main
+first="$(bash "$script" main release/1.x)"
+git switch -q --detach release/1.x
+[[ "$(bash "$script" main release/1.x)" == "$first" ]] || fail "the tree depends on the checkout"
 
 echo "all resolve-release-files tests passed"
