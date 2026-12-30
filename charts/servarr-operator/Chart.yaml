@@ -2,8 +2,8 @@ apiVersion: v2
 name: servarr-operator
 description: Kubernetes operator for managing Servarr media automation apps
 type: application
-version: 2.0.0
-appVersion: "2.0.0"
+version: 2.0.0 # x-release-please-version
+appVersion: "2.0.0" # x-release-please-version
 dependencies:
   - name: node-feature-discovery
     alias: nfd

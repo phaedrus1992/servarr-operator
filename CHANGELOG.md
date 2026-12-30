@@ -5,36 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-<!-- next-header -->
-
-## [Unreleased] - ReleaseDate
-
-### Image Updates
-
-- **Radarr**: `6.4.4` -> `7.0.3`
-  - 7.0.0 is a major release: bumps .NET to 10, adds Remember Me for OIDC login, fixes wildcard IP addresses in Allowed Hosts, calculates custom score using renamed filename before importing, and adds a Trakt Smart List import list
-- **SABnzbd**: `5.1.2` -> `5.1.3`
-- **Prowlarr**: `2.7.0` -> `3.1.0`
-  - 3.0.0 is a major release: bumps .NET to 10 and nodejs to 24, removes special handling of reflinks for BTRFS and ZFS, adds reflink support for ZFS, and bumps the minimum Postgres version to 15 for FluentMigrator
-- **Jackett**: `0.25.112` -> `0.25.204`
-- **Bazarr**: `1.6.1` -> `1.6.3`
-- **Subgen**: `2026.12.5` -> `2026.12.14`
-- **Transmission**: `4.1.3` -> `4.1.4`
-- **Unpackerr**: `0.16.1` -> `v1.1.1`
-  - 1.0.0 is a major release: adds a web UI and HTTP API on port 5656, removes Whisparr as its own app (move to a Radarr instance), changes Starr apps, folders, webhooks, and command hooks to named keys, requires an API key for Prometheus `/metrics`, and stops Docker from auto-polling folders every second
-  - 1.1.0 removes `UN_DELETE_DELAY` and the top-level `delete_delay` (set the delay on each instance), improves Syncthing support, and adds a command hook that can wait before extracting
-- **Cleanuparr**: `2.11.3` -> `2.11.5`
-
-### Changed
-
-- Write Transmission `settings.json` with mode `0644` in place of `0660`, and set the config directory to `0755`. Each user that can reach the volume can read the file, which holds the salted hash of the RPC password.
-
-### Fixed
-
-- Apply Transmission RPC authentication before the daemon starts. The LinuxServer init now sees the `FILE__USER`/`FILE__PASS` credentials before it rewrites `settings.json`, so an `adminCredentials` change no longer leaves RPC auth off.
-- Replace the pod on update when the app has a config volume. The old and new instance no longer write the same config, which could leave Transmission with RPC auth off after an `adminCredentials` change.
-- Probe Transmission over TCP when it has no admin credentials. The RPC IP whitelist could reject the kubelet HTTP probe with 403, so a ready app stayed `NotReady`. An app with admin credentials keeps the exec probe that sends them.
-
 ## [2.0.0] - 2026-12-28
 
 **Security note:** releases 1.0.0 to 1.4.1 have holes in the SSH bastion `rsync` and `restricted-rsync` users and in the NFS server paths. A bastion user could change and delete files, and anyone who can edit a `MediaStack` with an NFS server could run commands as root. Upgrade to this release. The Security and Fixed sections below have the details and what changes for existing users.
@@ -996,8 +966,6 @@ to stop leaking raw upstream/Kubernetes errors into tenant-visible status and Ev
   multi-arch container image and Helm charts (CRDs + operator) published to GHCR
   on each `v*` tag.
 
-<!-- next-url -->
-[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.1...v2.0.0
 [1.4.1]: https://github.com/phaedrus1992/servarr-operator/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/phaedrus1992/servarr-operator/compare/v1.3.1...v1.4.0

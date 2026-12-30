@@ -9,34 +9,6 @@ repository.workspace = true
 name = "servarr-operator"
 path = "src/main.rs"
 
-# Workspace-level release replacements are anchored here (single crate) so they
-# run exactly once. Paths are relative to this crate's manifest dir; ../../
-# reaches the workspace root. Shared policy lives in /release.toml.
-[package.metadata.release]
-pre-release-replacements = [
-  # Keep a Changelog rollover (cargo-release FAQ pattern).
-  { file = "../../CHANGELOG.md", search = "Unreleased", replace = "{{version}}", min = 1 },
-  { file = "../../CHANGELOG.md", search = "\\.\\.\\.HEAD", replace = "...v{{version}}", exactly = 1 },
-  { file = "../../CHANGELOG.md", search = "ReleaseDate", replace = "{{date}}", exactly = 1 },
-  { file = "../../CHANGELOG.md", search = "<!-- next-header -->", replace = "<!-- next-header -->\n\n## [Unreleased] - ReleaseDate", exactly = 1 },
-  { file = "../../CHANGELOG.md", search = "<!-- next-url -->", replace = "<!-- next-url -->\n[Unreleased]: https://github.com/phaedrus1992/servarr-operator/compare/v{{version}}...HEAD", exactly = 1 },
-
-  # Keep the operator Helm chart version in sync with the release.
-  # The CRD chart (servarr-crds) is versioned independently — its version is
-  # only bumped when CRD files actually change (schema, validation rules, etc.).
-  # Its appVersion is still bumped here to indicate operator compatibility.
-  { file = "../../charts/servarr-crds/Chart.yaml", search = "^appVersion: .*$", replace = "appVersion: \"{{version}}\"", exactly = 1 },
-  { file = "../../charts/servarr-operator/Chart.yaml", search = "^version: .*$", replace = "version: {{version}}", exactly = 1 },
-  { file = "../../charts/servarr-operator/Chart.yaml", search = "^appVersion: .*$", replace = "appVersion: \"{{version}}\"", exactly = 1 },
-]
-
-# Runs after the replacements above and before the release commit (cargo-release always
-# runs a pre-release-hook, even on a dry-run preview -- the script itself checks $DRY_RUN).
-# Auto-bumps charts/servarr-crds/Chart.yaml's `version:` field when the generated CRD
-# templates changed since the last release but nobody bumped the chart version by hand.
-# See scripts/bump-crd-chart-version.sh.
-pre-release-hook = ["bash", "../../scripts/bump-crd-chart-version.sh"]
-
 [features]
 # Exposes Context::for_test and its with_* builder methods, which skip Context::new's
 # WATCH_NAMESPACE validation. Enabled only by this crate's own dev-dependency below, so no

@@ -2,7 +2,7 @@
 #
 # Tests for scripts/bump-crd-chart-version.sh.
 #
-# The script is a cargo-release pre-release-hook: it must never touch the working tree
+# The script runs on the release PR: it must never touch the working tree
 # during a dry run, must never double-bump a chart version a human already bumped, and
 # must fail loud rather than guess when the version field it finds isn't a plain X.Y.Z
 # (#781, #782).
@@ -119,6 +119,29 @@ expect "unbumped drift is reported but not written on a dry run" 0 "$root" 1.0.0
   echo "FAIL: a dry run modified the chart file"
   fail_count=$((fail_count + 1))
 }
+
+# ── Drift, and only appVersion changed in the chart ───────────────────────────────────
+
+root="$(make_fixture 1.0.0 yes no)"
+sed -i.bak 's/^appVersion: .*/appVersion: "1.1.0"/' "$root/charts/servarr-crds/Chart.yaml"
+rm -f "$root/charts/servarr-crds/Chart.yaml.bak"
+git -C "$root" commit -q -am "chore(main): release 1.1.0"
+expect "an appVersion change is not a version bump" 0 "$root" 1.0.0 false 'bumped .* 1\.0\.0 -> 1\.0\.1'
+
+# ── PREV_VERSION from the manifest of the base branch ────────────────────────────────
+
+root="$(make_fixture 1.0.0 yes no)"
+printf '{".": "1.0.0"}\n' >"$root/.release-please-manifest.json"
+git -C "$root" add -A
+git -C "$root" commit -q -m "chore: add the manifest"
+git -C "$root" update-ref refs/remotes/origin/main HEAD
+printf '{".": "1.1.0"}\n' >"$root/.release-please-manifest.json"
+git -C "$root" commit -q -am "chore(main): release 1.1.0"
+expect "PREV_VERSION comes from the manifest of the base branch" 0 "$root" "" false 'since v1\.0\.0'
+
+root="$(make_fixture 1.0.0 yes no)"
+expect "no PREV_VERSION and no manifest on the base branch is an error" 1 "$root" "" false \
+  'cannot read .release-please-manifest.json'
 
 # ── No prior tag ──────────────────────────────────────────────────────────────────────
 
