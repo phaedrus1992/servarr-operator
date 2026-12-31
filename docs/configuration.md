@@ -811,7 +811,8 @@ See [Upgrading to 2.0](upgrade-2.0.md).
 The operator keeps the public keys in the Secret `<name>-authorized-keys`.
 When you remove a user, the operator removes their key from that Secret, for a `SshBastion` and a `FileServer`.
 The operator does not change a Secret of that name that a person made.
-When a user has a public key, the reconcile reports that Secret as an error.
+When a user has a public key, the reconcile stops at that Secret, and the status condition `SecretsOwned` is `False` and names it.
+The same condition names a `<name>-rpc-password` Secret that the app does not own.
 
 ```yaml
 spec:
