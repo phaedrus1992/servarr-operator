@@ -2,26 +2,34 @@
 
 use super::*;
 
-/// Names the refused Secret in a status condition. The reconcile returns before the usual
-/// status write, and the next full status write drops the condition.
+/// Names the refused Secret in a status condition, and marks the app not Ready.
+///
+/// The reconcile returns before the usual status write, and the next full status write
+/// replaces these conditions. The spec is not applied, so `observedGeneration` keeps its
+/// value.
 pub(super) async fn report(pass: &Pass<'_>, error: &Error) {
     if !matches!(error, Error::SecretNotOwned(_)) {
         return;
     }
-    let prior = pass.app.status.clone().unwrap_or_default();
-    let mut status = prior.clone();
-    status.observed_generation = pass.app.metadata.generation.unwrap_or(0);
-    // Its own field manager writes it, so this apply must not claim it.
-    status.cleanuparr_rule_record = None;
-    let mut condition = Condition::fail(
-        condition_types::SECRETS_OWNED,
-        "SecretNotOwned",
-        TenantSafeMessage::new(error.public_summary()),
-        &chrono_now(),
-    );
-    // An unchanged time keeps the patch a no-op, so it starts no new reconcile.
-    condition.keep_time(&prior.conditions);
-    status.set_condition(condition);
+    let mut status = pass
+        .app
+        .status
+        .clone()
+        .unwrap_or_default()
+        .without_rule_record();
+    status.ready = false;
+    let now = chrono_now();
+    for kind in [condition_types::SECRETS_OWNED, condition_types::READY] {
+        let mut condition = Condition::fail(
+            kind,
+            "SecretNotOwned",
+            TenantSafeMessage::new(error.public_summary()),
+            &now,
+        );
+        // An unchanged time keeps the patch a no-op, so it starts no new reconcile.
+        condition.keep_time(&status.conditions);
+        status.set_condition(condition);
+    }
 
     let patch = serde_json::json!({
         "apiVersion": "servarr.dev/v1alpha1",
@@ -34,7 +42,8 @@ pub(super) async fn report(pass: &Pass<'_>, error: &Error) {
         .patch_status(&pass.name, &params, &Patch::Apply(patch))
         .await
     {
-        warn!(name = %pass.name, error = %kube_err_summary(&e),
+        warn!(name = %pass.name, ns = %pass.ns, refusal = %error.public_summary(),
+            error = %kube_err_summary(&e),
             "cannot write the status condition of a refused Secret");
     }
 }

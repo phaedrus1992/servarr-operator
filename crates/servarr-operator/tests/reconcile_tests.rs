@@ -4722,16 +4722,11 @@ fn key_app(app: AppType, users: &[(&str, &str)]) -> servarr_crds::ServarrAppSpec
 }
 
 /// Reconciles the app named `bastion` while the Secret holds `live`. Returns whether the
-/// reconcile succeeded, the content type and body of each patch of the Secret, and the
-/// conditions that the reconcile wrote to the status.
+/// reconcile succeeded, and the content type and body of each patch of the Secret.
 async fn patches_of_key_secret(
     spec: ServarrAppSpec,
     live: serde_json::Value,
-) -> (
-    bool,
-    Vec<(String, serde_json::Value)>,
-    Vec<serde_json::Value>,
-) {
+) -> (bool, Vec<(String, serde_json::Value)>) {
     let mock_server = MockServer::start().await;
     let ctx = test_context(mock_client(&mock_server.uri()).await);
     let mut app = ServarrApp::new("bastion", spec);
@@ -4762,13 +4757,6 @@ async fn patches_of_key_secret(
     let result = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
 
     let requests = mock_server.received_requests().await.unwrap_or_default();
-    let conditions = requests
-        .iter()
-        .filter(|r| r.url.path().ends_with("/servarrapps/bastion/status"))
-        .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
-        .flat_map(|body| body["status"]["conditions"].as_array().cloned())
-        .flatten()
-        .collect();
     let patches = requests
         .iter()
         .filter(|r| r.url.path() == BASTION_SECRET && r.method.as_str() == "PATCH")
@@ -4778,7 +4766,7 @@ async fn patches_of_key_secret(
             (kind.unwrap_or_default().to_string(), body)
         })
         .collect();
-    (result.is_ok(), patches, conditions)
+    (result.is_ok(), patches)
 }
 
 /// The body of each merge patch of the Secret after a reconcile that succeeds.
@@ -4787,7 +4775,7 @@ async fn merge_patches(
     users: &[(&str, &str)],
     live: serde_json::Value,
 ) -> Vec<serde_json::Value> {
-    let (succeeded, patches, _) = patches_of_key_secret(key_app(app, users), live).await;
+    let (succeeded, patches) = patches_of_key_secret(key_app(app, users), live).await;
     assert!(succeeded, "reconcile failed");
     patches
         .into_iter()
@@ -4851,7 +4839,7 @@ async fn the_operator_does_not_take_over_a_secret_that_a_user_made() {
     let mut live = key_secret("uid-bastion", &["bob"]);
     live["metadata"]["ownerReferences"] = json!([]);
     let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
-    let (succeeded, patches, _) = patches_of_key_secret(spec, live).await;
+    let (succeeded, patches) = patches_of_key_secret(spec, live).await;
     assert!(!succeeded, "the reconcile must report the name conflict");
     assert!(patches.is_empty(), "got {patches:?}");
 }
@@ -4872,24 +4860,133 @@ async fn a_labeled_secret_of_another_owner_is_not_taken_over() {
         "app.kubernetes.io/instance": "bastion"
     });
     let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
-    let (succeeded, patches, _) = patches_of_key_secret(spec, live).await;
+    let (succeeded, patches) = patches_of_key_secret(spec, live).await;
     assert!(!succeeded, "the reconcile must report the name conflict");
     assert!(patches.is_empty(), "got {patches:?}");
+}
+
+/// The status that a reconcile writes for an app whose Secret it refuses.
+async fn refused_status(
+    app: ServarrApp,
+    secrets: &[(&str, serde_json::Value)],
+) -> serde_json::Value {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let name = app.metadata.name.clone().unwrap_or_default();
+    mount_common_mocks(&mock_server, &name, "test", "app").await;
+    for (secret, body) in secrets {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/namespaces/test/secrets/{secret}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+            .mount(&mock_server)
+            .await;
+    }
+
+    let result = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+    let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("does not own it"), "got {error:?}");
+
+    mock_server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.url
+                .path()
+                .ends_with(&format!("/servarrapps/{name}/status"))
+        })
+        .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+        .map(|body| body["status"].clone())
+        .next_back()
+        .expect("a status write")
+}
+
+fn condition<'a>(status: &'a serde_json::Value, kind: &str) -> &'a serde_json::Value {
+    status["conditions"]
+        .as_array()
+        .and_then(|all| all.iter().find(|c| c["conditionType"] == kind))
+        .unwrap_or_else(|| panic!("no {kind} condition in {status}"))
+}
+
+fn test_app(name: &str, spec: ServarrAppSpec) -> ServarrApp {
+    let mut app = ServarrApp::new(name, spec);
+    app.metadata.namespace = Some("test".into());
+    app.metadata.uid = Some(format!("uid-{name}"));
+    app.metadata.resource_version = Some("1".into());
+    app.metadata.generation = Some(2);
+    app
+}
+
+/// A bastion that was Ready at generation 1, and a hand-made key Secret.
+fn ready_bastion_with_a_foreign_secret() -> (ServarrApp, serde_json::Value) {
+    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
+    let mut app = test_app("bastion", spec);
+    let mut prior = servarr_crds::ServarrAppStatus {
+        ready: true,
+        observed_generation: 1,
+        ..Default::default()
+    };
+    prior.set_condition(servarr_crds::Condition::ok(
+        "Ready",
+        "DeploymentReady",
+        servarr_api::TenantSafeMessage::new("1 replica(s) ready"),
+        "then",
+    ));
+    app.status = Some(prior);
+    let mut live = key_secret("uid-bastion", &["bob"]);
+    live["metadata"]["ownerReferences"] = json!([]);
+    (app, live)
 }
 
 /// The reconcile stops before the usual status write, so the refusal writes its own.
 #[tokio::test]
 async fn a_refused_secret_is_named_by_a_status_condition() {
-    let mut live = key_secret("uid-bastion", &["bob"]);
-    live["metadata"]["ownerReferences"] = json!([]);
-    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
-    let (_, _, conditions) = patches_of_key_secret(spec, live).await;
-    let refusal = conditions
-        .iter()
-        .find(|c| c["conditionType"] == "SecretsOwned")
-        .unwrap_or_else(|| panic!("no SecretsOwned condition in {conditions:?}"));
+    let (app, live) = ready_bastion_with_a_foreign_secret();
+    let status = refused_status(app, &[("bastion-authorized-keys", live)]).await;
+    let refusal = condition(&status, "SecretsOwned");
     assert_eq!(refusal["status"], "False");
     assert_eq!(refusal["reason"], "SecretNotOwned");
     let message = refusal["message"].as_str().unwrap_or_default();
     assert!(message.contains("bastion-authorized-keys"), "got {message}");
+}
+
+/// The refused spec was not applied, so it is not observed and the app is not Ready.
+#[tokio::test]
+async fn a_refused_spec_is_not_reported_as_applied() {
+    let (app, live) = ready_bastion_with_a_foreign_secret();
+    let status = refused_status(app, &[("bastion-authorized-keys", live)]).await;
+    assert_eq!(status["observedGeneration"], 1);
+    assert_eq!(status["ready"], false);
+    assert_eq!(condition(&status, "Ready")["status"], "False");
+}
+
+#[tokio::test]
+async fn a_refused_rpc_password_secret_is_named_too() {
+    use servarr_crds::AdminCredentialsSpec;
+
+    let spec = ServarrAppSpec {
+        app: AppType::Transmission,
+        admin_credentials: Some(AdminCredentialsSpec {
+            secret_name: "admin".into(),
+        }),
+        ..Default::default()
+    };
+    let admin = json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "admin", "namespace": "test"},
+        "data": {"username": "YWRtaW4=", "password": "aHVudGVyMg=="}
+    });
+    let mut foreign = key_secret("uid-other", &["password"]);
+    foreign["metadata"]["name"] = json!("tx-rpc-password");
+    let secrets = [("admin", admin), ("tx-rpc-password", foreign)];
+    let status = refused_status(test_app("tx", spec), &secrets).await;
+    let message = condition(&status, "SecretsOwned")["message"].clone();
+    assert!(
+        message
+            .as_str()
+            .is_some_and(|m| m.contains("tx-rpc-password")),
+        "got {message}"
+    );
 }
