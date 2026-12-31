@@ -183,7 +183,7 @@ pub async fn reconcile(stack: Arc<MediaStack>, ctx: Arc<Context>) -> Result<Acti
 
     let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &ns);
     let stuck_orphans =
-        cleanup_orphaned_children(&sa_api, &pvc_api, &name, &desired_children, &existing).await;
+        cleanup_orphaned_children(&sa_api, &pvc_api, &stack, &desired_children, &existing).await;
 
     let rollout = rollout::roll_out(&stack, &sa_api, &pp, &tiers).await?;
 
@@ -263,12 +263,13 @@ fn is_not_found(e: &kube::Error) -> bool {
     servarr_api::k8s::is_kube_not_found(e)
 }
 
-/// Whether the MediaStack `name` owns `child`, as it owns each app that it creates.
-fn owned_by_stack(child: &ServarrApp, name: &str) -> bool {
+/// Whether `stack` owns `child`, as it owns each app that it creates.
+fn owned_by_stack(child: &ServarrApp, stack: &MediaStack) -> bool {
+    let uid = stack.metadata.uid.as_ref();
     child
         .owner_references()
         .iter()
-        .any(|r| r.kind == "MediaStack" && r.name == name)
+        .any(|r| r.kind == "MediaStack" && Some(&r.uid) == uid)
 }
 
 /// Whether `pvc`'s ownerReferences include `child_uid`. Used by the #719 fallback lookup to
@@ -476,10 +477,12 @@ impl StuckOrphans {
 async fn cleanup_orphaned_children(
     sa_api: &Api<ServarrApp>,
     pvc_api: &Api<PersistentVolumeClaim>,
-    name: &str,
+    stack: &MediaStack,
     desired_children: &HashSet<String>,
     existing: &ObjectList<ServarrApp>,
 ) -> StuckOrphans {
+    let stack_name = stack.name_any();
+    let name = stack_name.as_str();
     let mut stuck_orphans = StuckOrphans::default();
     for child in existing {
         let child_name = child.name_any();
@@ -487,7 +490,9 @@ async fn cleanup_orphaned_children(
             continue;
         }
         // The label alone is not proof. A user can set it on an app that they made by hand.
-        if !owned_by_stack(child, name) {
+        if !owned_by_stack(child, stack) {
+            warn!(%name, child = %child_name,
+                "keeping a labeled ServarrApp that this MediaStack does not own");
             continue;
         }
         info!(%name, child = %child_name, "deleting orphaned child ServarrApp");
@@ -996,6 +1001,12 @@ mod tests {
     // MediaStack apply, child apply/get, or gauge list.
     // ------------------------------------------------------------------
 
+    fn owner_stack() -> MediaStack {
+        let mut stack = MediaStack::new("stack", Default::default());
+        stack.metadata.uid = Some("stack-uid".to_string());
+        stack
+    }
+
     fn make_orphan(name: &str, ns: &str) -> ServarrApp {
         let mut app = ServarrApp::new(
             name,
@@ -1030,8 +1041,14 @@ mod tests {
         hand_made.metadata.owner_references = None;
         let existing = orphan_list(vec![hand_made]);
 
-        let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &HashSet::new(), &existing).await;
+        let stuck = cleanup_orphaned_children(
+            &sa_api,
+            &pvc_api,
+            &owner_stack(),
+            &HashSet::new(),
+            &existing,
+        )
+        .await;
 
         assert!(stuck.is_empty(), "got {stuck:?}");
         let requests = mock_server.received_requests().await.unwrap_or_default();
@@ -1039,6 +1056,38 @@ mod tests {
             requests.is_empty(),
             "the stack must not touch an app that it does not own: {requests:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_an_app_that_another_object_owns() {
+        let mock_server = wiremock::MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&mock_server.uri()).await;
+        let sa_api = Api::<ServarrApp>::namespaced(client.clone(), "test");
+        let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), "test");
+
+        let others = [("MediaStack", "old-uid"), ("ServarrApp", "stack-uid")];
+        let apps = others.map(|(kind, uid)| {
+            let mut app = make_orphan("files", "test");
+            for owner in app.metadata.owner_references.iter_mut().flatten() {
+                owner.kind = kind.to_string();
+                owner.uid = uid.to_string();
+            }
+            app
+        });
+        let existing = orphan_list(apps.to_vec());
+
+        let stuck = cleanup_orphaned_children(
+            &sa_api,
+            &pvc_api,
+            &owner_stack(),
+            &HashSet::new(),
+            &existing,
+        )
+        .await;
+        assert!(stuck.is_empty(), "got {stuck:?}");
+
+        let requests = mock_server.received_requests().await.unwrap_or_default();
+        assert!(requests.is_empty(), "got {requests:?}");
     }
 
     fn orphan_list(orphans: Vec<ServarrApp>) -> ObjectList<ServarrApp> {
@@ -1084,7 +1133,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert!(
             stuck.is_empty(),
@@ -1125,7 +1174,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert_eq!(stuck.delete_failed, vec!["orphan-app".to_string()]);
         assert!(stuck.forbidden.is_empty(), "got {stuck:?}");
@@ -1159,7 +1208,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert_eq!(stuck.forbidden, vec!["orphan-app".to_string()]);
         assert!(stuck.transient.is_empty(), "got {stuck:?}");
@@ -1194,7 +1243,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert_eq!(stuck.forbidden, vec!["orphan-app".to_string()]);
         assert!(stuck.transient.is_empty(), "got {stuck:?}");
@@ -1227,7 +1276,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert_eq!(stuck.transient, vec!["orphan-app".to_string()]);
         assert!(stuck.forbidden.is_empty(), "got {stuck:?}");
@@ -1280,7 +1329,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert_eq!(
             stuck.transient,
@@ -1381,7 +1430,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert!(
             stuck.is_empty(),
@@ -1467,7 +1516,7 @@ mod tests {
         let desired: HashSet<String> = HashSet::new();
 
         let stuck =
-            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &desired, &existing).await;
+            cleanup_orphaned_children(&sa_api, &pvc_api, &owner_stack(), &desired, &existing).await;
 
         assert!(
             stuck.is_empty(),

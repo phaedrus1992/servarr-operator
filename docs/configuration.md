@@ -810,6 +810,7 @@ See [Upgrading to 2.0](upgrade-2.0.md).
 
 The operator keeps the public keys in the Secret `<name>-authorized-keys`.
 When you remove a user, the operator removes their key from that Secret, for a `SshBastion` and a `FileServer`.
+The operator does not change a Secret of that name that a person made, and the reconcile reports it as an error.
 
 ```yaml
 spec:

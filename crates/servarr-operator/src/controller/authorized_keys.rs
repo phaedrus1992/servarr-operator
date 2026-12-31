@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use k8s_openapi::api::core::v1::Secret;
 
+use super::rpc_password::is_owned_by;
 use super::*;
 
 const WHAT: &str = "authorized-keys Secret";
@@ -22,37 +23,65 @@ pub(super) async fn apply(pass: &Pass<'_>) -> Result<(), Error> {
         .flat_map(|secret| secret.data.iter().flatten())
         .map(|(user, _)| user.clone())
         .collect();
-    pass.apply(wanted, WHAT).await?;
-    remove_stale_keys(pass, &users).await
-}
-
-async fn remove_stale_keys(pass: &Pass<'_>, users: &BTreeSet<String>) -> Result<(), Error> {
     let name = servarr_resources::common::child_name(pass.app, "authorized-keys");
     let api = Api::<Secret>::namespaced(pass.client.clone(), &pass.ns);
-    let Some(live) = api.get_opt(&name).await.map_err(Error::Kube)? else {
-        return Ok(());
-    };
-    // A Secret of the same name that a user made keeps its keys.
-    let owned = live
-        .owner_references()
-        .iter()
-        .any(|r| Some(&r.uid) == pass.app.metadata.uid.as_ref());
+    // Read before the apply, which gives any Secret of this name the owner and the labels.
+    let live = api.get_opt(&name).await.map_err(failed(&name))?;
+    if live.as_ref().is_some_and(|live| !is_ours(live, pass.app)) {
+        // A Secret of the same name that a user made keeps its keys.
+        return match wanted {
+            Some(_) => Err(Error::SecretNotOwned(name)),
+            None => Ok(()),
+        };
+    }
+    pass.apply(wanted, WHAT).await?;
+    match live {
+        Some(live) => remove_stale_keys(&api, &name, &live, &users).await,
+        None => Ok(()),
+    }
+}
+
+/// A restore can drop the `ownerReference` of a Secret and keep its labels.
+fn is_ours(secret: &Secret, app: &ServarrApp) -> bool {
+    let labels = servarr_resources::common::labels(app);
+    is_owned_by(secret, app)
+        || ["app.kubernetes.io/managed-by", "app.kubernetes.io/instance"]
+            .iter()
+            .all(|key| secret.labels().get(*key) == labels.get(*key))
+}
+
+fn failed(name: &str) -> impl FnOnce(kube::Error) -> Error {
+    let what = format!("{WHAT} {name}");
+    move |source| Error::Apply {
+        what,
+        source: Box::new(source),
+    }
+}
+
+async fn remove_stale_keys(
+    api: &Api<Secret>,
+    name: &str,
+    live: &Secret,
+    users: &BTreeSet<String>,
+) -> Result<(), Error> {
     let stale: serde_json::Map<String, serde_json::Value> = live
         .data
         .iter()
         .flatten()
-        .filter(|(user, _)| owned && !users.contains(*user))
+        .filter(|(user, _)| !users.contains(*user))
         .map(|(user, _)| (user.clone(), serde_json::Value::Null))
         .collect();
     if stale.is_empty() {
         return Ok(());
     }
+    let removed: Vec<String> = stale.keys().cloned().collect();
     api.patch(
-        &name,
+        name,
         &PatchParams::default(),
         &Patch::Merge(serde_json::json!({ "data": stale })),
     )
     .await
-    .map_err(Error::Kube)?;
+    .map_err(failed(name))?;
+    tracing::info!(secret = %name, users = ?removed, "removed public keys");
     Ok(())
 }
