@@ -4852,3 +4852,17 @@ async fn a_current_secret_gets_no_second_patch() {
     let patches = merge_patches(AppType::SshBastion, &[("alice", KEY)], live).await;
     assert!(patches.is_empty(), "got {patches:?}");
 }
+
+/// The labels count only when no object owns the Secret.
+#[tokio::test]
+async fn a_labeled_secret_of_another_owner_is_not_taken_over() {
+    let mut live = key_secret("uid-other", &["bob"]);
+    live["metadata"]["labels"] = json!({
+        "app.kubernetes.io/managed-by": "servarr-operator",
+        "app.kubernetes.io/instance": "bastion"
+    });
+    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
+    let (succeeded, patches) = patches_of_key_secret(spec, live).await;
+    assert!(!succeeded, "the reconcile must report the name conflict");
+    assert!(patches.is_empty(), "got {patches:?}");
+}

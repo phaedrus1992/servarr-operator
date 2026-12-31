@@ -41,13 +41,16 @@ pub(super) async fn apply(pass: &Pass<'_>) -> Result<(), Error> {
     }
 }
 
-/// A restore can drop the `ownerReference` of a Secret and keep its labels.
+/// A restore can drop the `ownerReference` of a Secret and keep its labels. The labels
+/// count only for a Secret that no object owns.
 fn is_ours(secret: &Secret, app: &ServarrApp) -> bool {
+    if !secret.owner_references().is_empty() {
+        return is_owned_by(secret, app);
+    }
     let labels = servarr_resources::common::labels(app);
-    is_owned_by(secret, app)
-        || ["app.kubernetes.io/managed-by", "app.kubernetes.io/instance"]
-            .iter()
-            .all(|key| secret.labels().get(*key) == labels.get(*key))
+    ["app.kubernetes.io/managed-by", "app.kubernetes.io/instance"]
+        .iter()
+        .all(|key| secret.labels().get(*key) == labels.get(*key))
 }
 
 fn failed(name: &str) -> impl FnOnce(kube::Error) -> Error {
