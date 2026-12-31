@@ -29,6 +29,7 @@ use crate::metrics::{
 };
 
 mod advisories;
+mod authorized_keys;
 mod children;
 mod finalizers;
 mod pass;

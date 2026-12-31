@@ -4648,3 +4648,125 @@ async fn test_media_stack_reports_a_bad_nfs_storage_size() {
     assert!(body.contains(r#""reason":"InvalidSpec""#), "{body}");
     assert!(!body.contains("tierBlockedSince"), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// The authorized-keys Secret holds the keys of the current users only
+// ---------------------------------------------------------------------------
+
+const BASTION_SECRET: &str = "/api/v1/namespaces/test/secrets/bastion-authorized-keys";
+
+fn key_secret(owner_uid: &str, users: &[&str]) -> serde_json::Value {
+    let data: serde_json::Map<String, serde_json::Value> = users
+        .iter()
+        .map(|user| (user.to_string(), json!("c3NoLWVkMjU1MTkgQUFBQQ==")))
+        .collect();
+    json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": "bastion-authorized-keys",
+            "namespace": "test",
+            "ownerReferences": [{
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "name": "bastion",
+                "uid": owner_uid,
+                "controller": true
+            }]
+        },
+        "data": data
+    })
+}
+
+/// Reconciles a jump host with these users while the Secret holds `live`, and returns
+/// the body of each merge patch of the Secret.
+async fn merge_patches_of_key_secret(
+    users: &[&str],
+    live: serde_json::Value,
+) -> Vec<serde_json::Value> {
+    use servarr_crds::{AppConfig, SshBastionConfig, SshMode, SshUser};
+
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let users = users
+        .iter()
+        .map(|name| SshUser {
+            name: name.to_string(),
+            uid: 1000,
+            gid: 1000,
+            mode: SshMode::Shell,
+            shell: None,
+            public_keys: "ssh-ed25519 AAAA".into(),
+            restricted_rsync: None,
+        })
+        .collect();
+    let spec = ServarrAppSpec {
+        app: AppType::SshBastion,
+        app_config: Some(AppConfig::SshBastion(SshBastionConfig {
+            users,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut app = ServarrApp::new("bastion", spec);
+    app.metadata.namespace = Some("test".into());
+    app.metadata.uid = Some("uid-bastion".into());
+    app.metadata.resource_version = Some("1".into());
+    app.metadata.generation = Some(1);
+
+    mount_common_mocks(&mock_server, "bastion", "test", "ssh-bastion").await;
+    for verb in ["GET", "PATCH"] {
+        Mock::given(method(verb))
+            .and(path(BASTION_SECRET))
+            .respond_with(ResponseTemplate::new(200).set_body_json(live.clone()))
+            .mount(&mock_server)
+            .await;
+    }
+
+    let result = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+    assert!(result.is_ok(), "reconcile failed: {result:?}");
+
+    mock_server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.url.path() == BASTION_SECRET && r.method.as_str() == "PATCH")
+        .filter(|r| {
+            r.headers
+                .get("content-type")
+                .is_some_and(|v| v == "application/merge-patch+json")
+        })
+        .map(|r| serde_json::from_slice(&r.body).expect("json body"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_removed_user_leaves_no_key_in_the_secret() {
+    let live = key_secret("uid-bastion", &["alice", "bob"]);
+    let patches = merge_patches_of_key_secret(&["alice"], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+#[tokio::test]
+async fn the_last_removed_user_leaves_no_key_in_the_secret() {
+    let live = key_secret("uid-bastion", &["bob"]);
+    let patches = merge_patches_of_key_secret(&[], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+#[tokio::test]
+async fn a_secret_that_the_app_does_not_own_keeps_its_keys() {
+    let live = key_secret("uid-other", &["bob"]);
+    assert!(merge_patches_of_key_secret(&[], live).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_current_secret_gets_no_second_patch() {
+    let live = key_secret("uid-bastion", &["alice"]);
+    assert!(
+        merge_patches_of_key_secret(&["alice"], live)
+            .await
+            .is_empty()
+    );
+}
