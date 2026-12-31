@@ -263,6 +263,14 @@ fn is_not_found(e: &kube::Error) -> bool {
     servarr_api::k8s::is_kube_not_found(e)
 }
 
+/// Whether the MediaStack `name` owns `child`, as it owns each app that it creates.
+fn owned_by_stack(child: &ServarrApp, name: &str) -> bool {
+    child
+        .owner_references()
+        .iter()
+        .any(|r| r.kind == "MediaStack" && r.name == name)
+}
+
 /// Whether `pvc`'s ownerReferences include `child_uid`. Used by the #719 fallback lookup to
 /// scope a namespace-wide PVC list down to only what this specific child actually owns --
 /// stricter than a label match, which a third-party PVC (e.g. from Helm) could satisfy without
@@ -478,6 +486,10 @@ async fn cleanup_orphaned_children(
         if desired_children.contains(&child_name) {
             continue;
         }
+        // The label alone is not proof. A user can set it on an app that they made by hand.
+        if !owned_by_stack(child, name) {
+            continue;
+        }
         info!(%name, child = %child_name, "deleting orphaned child ServarrApp");
         // Detach this child's PVCs from the ownership chain before deleting the CR.
         // The child's config PVC is owned by it via ownerReference
@@ -598,6 +610,7 @@ fn chrono_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
     #[test]
     fn print_crd_returns_ok() {
@@ -995,7 +1008,37 @@ mod tests {
         // `pvc::build_all` -> `common::owner_reference` needs a UID to build the
         // ownerReference.
         app.metadata.uid = Some("test-uid".to_string());
+        app.metadata.owner_references = Some(vec![OwnerReference {
+            api_version: "servarr.dev/v1alpha1".to_string(),
+            kind: "MediaStack".to_string(),
+            name: "stack".to_string(),
+            uid: "stack-uid".to_string(),
+            controller: Some(true),
+            ..Default::default()
+        }]);
         app
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_a_labeled_app_that_the_stack_does_not_own() {
+        let mock_server = wiremock::MockServer::start().await;
+        let client = crate::testutils::build_mock_client(&mock_server.uri()).await;
+        let sa_api = Api::<ServarrApp>::namespaced(client.clone(), "test");
+        let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), "test");
+
+        let mut hand_made = make_orphan("files", "test");
+        hand_made.metadata.owner_references = None;
+        let existing = orphan_list(vec![hand_made]);
+
+        let stuck =
+            cleanup_orphaned_children(&sa_api, &pvc_api, "stack", &HashSet::new(), &existing).await;
+
+        assert!(stuck.is_empty(), "got {stuck:?}");
+        let requests = mock_server.received_requests().await.unwrap_or_default();
+        assert!(
+            requests.is_empty(),
+            "the stack must not touch an app that it does not own: {requests:?}"
+        );
     }
 
     fn orphan_list(orphans: Vec<ServarrApp>) -> ObjectList<ServarrApp> {

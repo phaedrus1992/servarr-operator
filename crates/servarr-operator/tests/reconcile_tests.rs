@@ -2312,7 +2312,14 @@ async fn mount_orphan_stack_mocks(
                         "name": orphan_name,
                         "namespace": ns,
                         "uid": "sa-uid-orphan",
-                        "resourceVersion": "201"
+                        "resourceVersion": "201",
+                        "ownerReferences": [{
+                            "apiVersion": "servarr.dev/v1alpha1",
+                            "kind": "MediaStack",
+                            "name": stack_name,
+                            "uid": "stack-uid",
+                            "controller": true
+                        }]
                     },
                     "spec": { "app": "Radarr" }
                 }
