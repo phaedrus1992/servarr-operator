@@ -389,3 +389,55 @@ fn a_user_with_no_key_line_gets_no_account() {
     assert!(conf.lines().any(|l| l == "AllowUsers alice"), "{conf}");
     assert_eq!(file_server::skipped(&app), ["bob"]);
 }
+
+/// Runs the script of the host key step on a folder whose keys have the mode that
+/// `fsGroup` gives them, and returns the modes that `sshd` then finds.
+fn private_key_modes(app: &ServarrApp) -> Vec<u32> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let init = pod(app).init_containers.unwrap_or_default();
+    let step = init
+        .iter()
+        .find(|c| c.name == "generate-host-keys")
+        .expect("generate-host-keys init container");
+    assert!(
+        step.volume_mounts
+            .iter()
+            .flatten()
+            .any(|m| m.name == "host-keys" && m.mount_path == "/etc/ssh/keys")
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keys = ["rsa", "ecdsa", "ed25519"].map(|t| dir.path().join(format!("ssh_host_{t}_key")));
+    for key in &keys {
+        std::fs::write(key, "key").expect("write");
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o660)).expect("chmod");
+    }
+    let script = step
+        .command
+        .as_ref()
+        .and_then(|c| c.last())
+        .expect("script")
+        .replace("/etc/ssh/keys", dir.path().to_str().expect("utf-8 path"));
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .status()
+        .expect("sh");
+    assert!(status.success(), "the script failed: {status}");
+    keys.iter()
+        .map(|k| std::fs::metadata(k).expect("stat").permissions().mode() & 0o777)
+        .collect()
+}
+
+#[test]
+fn private_host_keys_are_readable_by_the_owner_only_at_start() {
+    let app = app(vec![user("alice", 1000, &["movies"])], vec![nfs("movies")]);
+    assert_eq!(private_key_modes(&app), [0o600; 3]);
+}
+
+#[test]
+fn the_jump_host_sets_the_key_modes_too() {
+    let mut jump_host = app(vec![], vec![]);
+    jump_host.spec.app = AppType::SshBastion;
+    jump_host.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig::default()));
+    assert_eq!(private_key_modes(&jump_host), [0o600; 3]);
+}

@@ -978,3 +978,21 @@ While `BootstrapReady` is not `True`, the operator limits the first-run setup ro
 If the operator cannot reach Houndarr, check the operator pod label.
 The chart sets it to `app.kubernetes.io/name: servarr-operator`.
 A cluster that does not enforce NetworkPolicy leaves these routes open.
+
+## 16. FileServer or SshBastion Exits with "no hostkeys available"
+
+### Symptom
+
+The pod restarts again and again.
+The log shows `UNPROTECTED PRIVATE KEY FILE` and `sshd: no hostkeys available -- exiting`.
+
+### Cause
+
+The pod sets `fsGroup: 0`, and Kubernetes then gives the files of a volume mode `0660` when it mounts the volume.
+`sshd` refuses a private key that root owns and the group can read.
+Versions 2.0.0 and earlier do not set the key modes again after the mount.
+
+### Fix
+
+Upgrade the operator.
+The `generate-host-keys` init container sets each private host key to `0600` at every start, and the key itself does not change.
