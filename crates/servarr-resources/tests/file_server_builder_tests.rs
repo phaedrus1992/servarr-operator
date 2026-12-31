@@ -392,7 +392,7 @@ fn a_user_with_no_key_line_gets_no_account() {
 
 /// Runs the script of the host key step on a folder whose keys have the mode that
 /// `fsGroup` gives them, and returns the modes that `sshd` then finds.
-fn private_key_modes(app: &ServarrApp) -> Vec<u32> {
+fn private_key_modes(app: &ServarrApp, content: &str) -> Vec<u32> {
     use std::os::unix::fs::PermissionsExt;
 
     let init = pod(app).init_containers.unwrap_or_default();
@@ -409,7 +409,7 @@ fn private_key_modes(app: &ServarrApp) -> Vec<u32> {
     let dir = tempfile::tempdir().expect("tempdir");
     let keys = ["rsa", "ecdsa", "ed25519"].map(|t| dir.path().join(format!("ssh_host_{t}_key")));
     for key in &keys {
-        std::fs::write(key, "key").expect("write");
+        std::fs::write(key, content).expect("write");
         std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o660)).expect("chmod");
     }
     let script = step
@@ -423,6 +423,10 @@ fn private_key_modes(app: &ServarrApp) -> Vec<u32> {
         .status()
         .expect("sh");
     assert!(status.success(), "the script failed: {status}");
+    for key in &keys {
+        let size = std::fs::metadata(key).expect("stat").len();
+        assert!(size > 0, "{} is empty", key.display());
+    }
     keys.iter()
         .map(|k| std::fs::metadata(k).expect("stat").permissions().mode() & 0o777)
         .collect()
@@ -431,7 +435,7 @@ fn private_key_modes(app: &ServarrApp) -> Vec<u32> {
 #[test]
 fn private_host_keys_are_readable_by_the_owner_only_at_start() {
     let app = app(vec![user("alice", 1000, &["movies"])], vec![nfs("movies")]);
-    assert_eq!(private_key_modes(&app), [0o600; 3]);
+    assert_eq!(private_key_modes(&app, "key"), [0o600; 3]);
 }
 
 #[test]
@@ -439,5 +443,36 @@ fn the_jump_host_sets_the_key_modes_too() {
     let mut jump_host = app(vec![], vec![]);
     jump_host.spec.app = AppType::SshBastion;
     jump_host.spec.app_config = Some(AppConfig::SshBastion(SshBastionConfig::default()));
-    assert_eq!(private_key_modes(&jump_host), [0o600; 3]);
+    assert_eq!(private_key_modes(&jump_host, "key"), [0o600; 3]);
+}
+
+/// A first start that stopped early leaves an empty key, which `sshd` cannot read.
+#[test]
+fn an_empty_key_is_made_again() {
+    let app = app(vec![user("alice", 1000, &["movies"])], vec![nfs("movies")]);
+    assert_eq!(private_key_modes(&app, ""), [0o600; 3]);
+}
+
+#[test]
+fn a_removed_host_key_volume_leaves_no_step_that_mounts_it() {
+    let mut app = app(vec![user("alice", 1000, &["movies"])], vec![nfs("movies")]);
+    if let Some(persistence) = app.spec.persistence.as_mut() {
+        persistence.removed_default_volumes = vec![HOST_KEYS_VOLUME.into()];
+    }
+    let pod = pod(&app);
+    let volumes: Vec<String> = pod
+        .volumes
+        .iter()
+        .flatten()
+        .map(|v| v.name.clone())
+        .collect();
+    for container in pod.init_containers.iter().flatten().chain(&pod.containers) {
+        for mount in container.volume_mounts.iter().flatten() {
+            assert!(
+                volumes.contains(&mount.name),
+                "no volume for {}",
+                mount.name
+            );
+        }
+    }
 }

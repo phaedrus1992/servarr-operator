@@ -1,7 +1,7 @@
 //! The init containers of the two `sshd` apps.
 
 use k8s_openapi::api::core::v1::{Container, SecurityContext, VolumeMount};
-use servarr_crds::{AppConfig, AppType, HOST_KEYS_VOLUME, ServarrApp};
+use servarr_crds::{AppConfig, AppType, HOST_KEYS_VOLUME, PersistenceSpec, ServarrApp};
 
 use super::entry_patch::ENTRY_PATCH_SCRIPT;
 use super::security::shell_to_apk_package;
@@ -16,12 +16,16 @@ mkdir -p "$KEY_DIR"
 # Generate host keys if they don't exist
 for type in rsa ecdsa ed25519; do
   key_file="$KEY_DIR/ssh_host_${type}_key"
-  if [ ! -f "$key_file" ]; then
+  # An empty file is left by a first start that stopped early. It holds no identity.
+  if [ ! -s "$key_file" ]; then
     echo "Generating $type host key..."
+    rm -f "$key_file" "$key_file.pub"
     ssh-keygen -t "$type" -f "$key_file" -N "" -q
   fi
   if [ -O "$key_file" ]; then
     chmod 600 "$key_file"
+  else
+    echo "Another user owns $key_file, so its mode does not change."
   fi
 done
 echo "Host keys ready."
@@ -31,10 +35,16 @@ echo "Host keys ready."
 pub(super) fn push_host_key_step(
     init: &mut Vec<Container>,
     app: &ServarrApp,
+    persistence: &PersistenceSpec,
     image: &str,
     security_context: &SecurityContext,
 ) {
-    if !matches!(app.spec.app, AppType::FileServer | AppType::SshBastion) {
+    // `removedDefaultVolumes` can drop the volume, and then the image makes its own keys.
+    let kept = persistence
+        .volumes
+        .iter()
+        .any(|v| v.name == HOST_KEYS_VOLUME);
+    if !kept || !matches!(app.spec.app, AppType::FileServer | AppType::SshBastion) {
         return;
     }
     init.push(Container {
@@ -59,7 +69,7 @@ pub(super) fn push_bastion_steps(
     security_context: &SecurityContext,
 ) {
     let ssh_config = match app.spec.app_config {
-        Some(AppConfig::SshBastion(ref sc)) => sc,
+        Some(AppConfig::SshBastion(ref sc)) if app.spec.app == AppType::SshBastion => sc,
         _ => return,
     };
 

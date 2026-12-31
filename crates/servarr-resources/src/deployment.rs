@@ -151,7 +151,13 @@ pub fn build(
     let k8s_resources = pod::resources(app, resources);
 
     let mut init_containers = build_init_containers(app, &image, &container_security, uid, gid);
-    ssh_init::push_host_key_step(&mut init_containers, app, &image, &container_security);
+    ssh_init::push_host_key_step(
+        &mut init_containers,
+        app,
+        &persistence,
+        &image,
+        &container_security,
+    );
     ssh_init::push_bastion_steps(&mut init_containers, app, &image, &container_security);
 
     config_mount::follow(
