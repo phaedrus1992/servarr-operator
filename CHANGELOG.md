@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.1](https://github.com/phaedrus1992/servarr-operator/compare/v2.0.0...v2.0.1) (2027-01-01)
+
+
+### Image Updates
+
+* update Bazarr 1.6.1 to 1.6.3 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Cleanuparr 2.11.3 to 2.11.5 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Jackett 0.25.112 to 0.25.204 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Prowlarr 2.7.0 to 3.1.0, a major release on .NET 10 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Radarr 6.4.4 to 7.0.3, a major release on .NET 10 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update SABnzbd 5.1.2 to 5.1.3 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Subgen 2026.12.5 to 2026.12.14 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Transmission 4.1.3 to 4.1.4 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* update Unpackerr 0.16.1 to v1.1.1, a major release with named keys and a web UI on port 5656 ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+
+
+### Fixed
+
+* **crds:** install the CRDs on Kubernetes 1.37 ([bcfbc47](https://github.com/phaedrus1992/servarr-operator/commit/bcfbc4771395a53323a3f39a2fa4340567e00d71))
+* **crds:** install the CRDs on Kubernetes 1.37 ([86b0317](https://github.com/phaedrus1992/servarr-operator/commit/86b0317b82b85edcc7d58b51cf1eca468c725ba5)), refs [#1207](https://github.com/phaedrus1992/servarr-operator/issues/1207)
+* FileServer host key mode, stack cleanup, and stale user keys ([53c47b8](https://github.com/phaedrus1992/servarr-operator/commit/53c47b88eee4a5e0f999b6a220cc3fc4fda94d43))
+* **mediastack:** keep an app that the stack does not own ([cdc6341](https://github.com/phaedrus1992/servarr-operator/commit/cdc634173cee7a0a612be8382e2873856234be87))
+* **resources:** set sshd host keys to 0600 at every start ([0c61eeb](https://github.com/phaedrus1992/servarr-operator/commit/0c61eeb3496a74ff163b3964dea8d5e68c236255))
+* **resources:** skip the host key step when host-keys is removed ([aa14afa](https://github.com/phaedrus1992/servarr-operator/commit/aa14afaf00e37a5097124270ec50e8d3d914fd84))
+* **secrets:** refuse a key Secret that a person made ([4a2d408](https://github.com/phaedrus1992/servarr-operator/commit/4a2d40892cde2662959615edfa9e2dfc8709d371))
+* **secrets:** remove the key of a removed user from the key Secret ([1a8357b](https://github.com/phaedrus1992/servarr-operator/commit/1a8357bc118cca99c85505d0afced5b7d37840f2))
+* **secrets:** trust the operator labels only on an unowned Secret ([acf7e05](https://github.com/phaedrus1992/servarr-operator/commit/acf7e05b85c0cde2171e139497ab9f7247fdcb1b))
+* **status:** keep a refused spec unobserved and not Ready ([65a0806](https://github.com/phaedrus1992/servarr-operator/commit/65a0806e61948f2faf0375cc91892aaffb4ac8d6))
+* **status:** name a refused Secret in a status condition ([0b132c0](https://github.com/phaedrus1992/servarr-operator/commit/0b132c0b6a71904ffb9a9f390465e689e66bc9ef))
+* **transmission:** apply RPC authentication before the daemon starts ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* **transmission:** probe over TCP when the app has no admin credentials ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+* **transmission:** replace the pod on update when the app has a config volume ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+
+
+### Changed
+
+* **transmission:** write settings.json with mode 0644 in place of 0660, so each user of the volume can read the RPC password hash ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2))
+
+
+### Dependencies
+
+* configure release-please in place of cargo-release ([7309950](https://github.com/phaedrus1992/servarr-operator/commit/73099502df96cac86eca71f21c31449d15c277d2)), refs [#1194](https://github.com/phaedrus1992/servarr-operator/issues/1194)
+* **renovate:** mark image updates for the changelog ([9259a69](https://github.com/phaedrus1992/servarr-operator/commit/9259a69939863cd369a46c13fabe663c05012d54)), refs [#1194](https://github.com/phaedrus1992/servarr-operator/issues/1194)
+
 ## [2.0.0] - 2026-12-28
 
 **Security note:** releases 1.0.0 to 1.4.1 have holes in the SSH bastion `rsync` and `restricted-rsync` users and in the NFS server paths. A bastion user could change and delete files, and anyone who can edit a `MediaStack` with an NFS server could run commands as root. Upgrade to this release. The Security and Fixed sections below have the details and what changes for existing users.
