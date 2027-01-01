@@ -17,8 +17,7 @@ pub(super) async fn apply_prerequisites(pass: &Pass<'_>) -> Result<(), Error> {
         &pass.obj_ref,
     )
     .await?;
-    let keys = servarr_resources::secret::build_authorized_keys(pass.app);
-    pass.apply(keys, "authorized-keys Secret").await?;
+    authorized_keys::apply(pass).await?;
     let sshd = servarr_resources::file_server::build_config(pass.app);
     pass.apply(sshd, "sshd settings ConfigMap").await?;
     apply_config_maps(pass).await

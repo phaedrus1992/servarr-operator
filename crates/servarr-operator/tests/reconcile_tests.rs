@@ -2312,7 +2312,14 @@ async fn mount_orphan_stack_mocks(
                         "name": orphan_name,
                         "namespace": ns,
                         "uid": "sa-uid-orphan",
-                        "resourceVersion": "201"
+                        "resourceVersion": "201",
+                        "ownerReferences": [{
+                            "apiVersion": "servarr.dev/v1alpha1",
+                            "kind": "MediaStack",
+                            "name": stack_name,
+                            "uid": "stack-uid-12345",
+                            "controller": true
+                        }]
                     },
                     "spec": { "app": "Radarr" }
                 }
@@ -4640,4 +4647,346 @@ async fn test_media_stack_reports_a_bad_nfs_storage_size() {
     assert!(body.contains(r#""phase":"Degraded""#), "{body}");
     assert!(body.contains(r#""reason":"InvalidSpec""#), "{body}");
     assert!(!body.contains("tierBlockedSince"), "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// The authorized-keys Secret holds the keys of the current users only
+// ---------------------------------------------------------------------------
+
+const BASTION_SECRET: &str = "/api/v1/namespaces/test/secrets/bastion-authorized-keys";
+
+fn key_secret(owner_uid: &str, users: &[&str]) -> serde_json::Value {
+    let data: serde_json::Map<String, serde_json::Value> = users
+        .iter()
+        .map(|user| (user.to_string(), json!("c3NoLWVkMjU1MTkgQUFBQQ==")))
+        .collect();
+    json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": "bastion-authorized-keys",
+            "namespace": "test",
+            "ownerReferences": [{
+                "apiVersion": "servarr.dev/v1alpha1",
+                "kind": "ServarrApp",
+                "name": "bastion",
+                "uid": owner_uid,
+                "controller": true
+            }]
+        },
+        "data": data
+    })
+}
+
+/// A jump host or a file server with these users and public keys.
+fn key_app(app: AppType, users: &[(&str, &str)]) -> servarr_crds::ServarrAppSpec {
+    use servarr_crds::{AppConfig, FileServerConfig, FileUser, SshBastionConfig, SshMode, SshUser};
+
+    let app_config = if app == AppType::FileServer {
+        AppConfig::FileServer(FileServerConfig {
+            users: users
+                .iter()
+                .map(|(name, keys)| FileUser {
+                    name: name.to_string(),
+                    uid: 1000,
+                    gid: 1000,
+                    public_keys: keys.to_string(),
+                    folders: vec![],
+                    all_folders: false,
+                })
+                .collect(),
+            ..Default::default()
+        })
+    } else {
+        AppConfig::SshBastion(SshBastionConfig {
+            users: users
+                .iter()
+                .map(|(name, keys)| SshUser {
+                    name: name.to_string(),
+                    uid: 1000,
+                    gid: 1000,
+                    mode: SshMode::Shell,
+                    shell: None,
+                    public_keys: keys.to_string(),
+                    restricted_rsync: None,
+                })
+                .collect(),
+            ..Default::default()
+        })
+    };
+    ServarrAppSpec {
+        app,
+        app_config: Some(app_config),
+        ..Default::default()
+    }
+}
+
+/// Reconciles the app named `bastion` while the Secret holds `live`. Returns whether the
+/// reconcile succeeded, and the content type and body of each patch of the Secret.
+async fn patches_of_key_secret(
+    spec: ServarrAppSpec,
+    live: serde_json::Value,
+) -> (bool, Vec<(String, serde_json::Value)>) {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let mut app = ServarrApp::new("bastion", spec);
+    app.metadata.namespace = Some("test".into());
+    app.metadata.uid = Some("uid-bastion".into());
+    app.metadata.resource_version = Some("1".into());
+    app.metadata.generation = Some(1);
+
+    mount_common_mocks(&mock_server, "bastion", "test", "ssh-bastion").await;
+    for verb in ["GET", "PATCH"] {
+        Mock::given(method(verb))
+            .and(path(BASTION_SECRET))
+            .respond_with(ResponseTemplate::new(200).set_body_json(live.clone()))
+            .mount(&mock_server)
+            .await;
+    }
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/api/v1/namespaces/test/configmaps/bastion-file-server",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(configmap_response("bastion-file-server", "test")),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let result = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    let patches = requests
+        .iter()
+        .filter(|r| r.url.path() == BASTION_SECRET && r.method.as_str() == "PATCH")
+        .map(|r| {
+            let kind = r.headers.get("content-type").and_then(|v| v.to_str().ok());
+            let body = serde_json::from_slice(&r.body).unwrap_or(serde_json::Value::Null);
+            (kind.unwrap_or_default().to_string(), body)
+        })
+        .collect();
+    (result.is_ok(), patches)
+}
+
+/// The body of each merge patch of the Secret after a reconcile that succeeds.
+async fn merge_patches(
+    app: AppType,
+    users: &[(&str, &str)],
+    live: serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let (succeeded, patches) = patches_of_key_secret(key_app(app, users), live).await;
+    assert!(succeeded, "reconcile failed");
+    patches
+        .into_iter()
+        .filter(|(kind, _)| kind == "application/merge-patch+json")
+        .map(|(_, body)| body)
+        .collect()
+}
+
+const KEY: &str = "ssh-ed25519 AAAA";
+
+#[tokio::test]
+async fn a_removed_user_leaves_no_key_in_the_secret() {
+    let live = key_secret("uid-bastion", &["alice", "bob"]);
+    let patches = merge_patches(AppType::SshBastion, &[("alice", KEY)], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+#[tokio::test]
+async fn the_last_removed_user_leaves_no_key_in_the_secret() {
+    let live = key_secret("uid-bastion", &["bob"]);
+    let patches = merge_patches(AppType::SshBastion, &[], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+#[tokio::test]
+async fn a_user_with_no_public_key_leaves_no_key_in_the_secret() {
+    let live = key_secret("uid-bastion", &["alice", "bob"]);
+    let patches = merge_patches(AppType::SshBastion, &[("alice", "")], live).await;
+    assert_eq!(patches, [json!({"data": {"alice": null, "bob": null}})]);
+}
+
+#[tokio::test]
+async fn a_file_server_removes_the_key_of_a_removed_user() {
+    let live = key_secret("uid-bastion", &["alice", "bob"]);
+    let patches = merge_patches(AppType::FileServer, &[("alice", KEY)], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+/// A restore can drop the ownerReference and keep the labels.
+#[tokio::test]
+async fn a_restored_secret_with_the_operator_labels_is_cleaned() {
+    let mut live = key_secret("uid-bastion", &["alice", "bob"]);
+    live["metadata"]["ownerReferences"] = json!([]);
+    live["metadata"]["labels"] = json!({
+        "app.kubernetes.io/managed-by": "servarr-operator",
+        "app.kubernetes.io/instance": "bastion"
+    });
+    let patches = merge_patches(AppType::SshBastion, &[("alice", KEY)], live).await;
+    assert_eq!(patches, [json!({"data": {"bob": null}})]);
+}
+
+#[tokio::test]
+async fn a_secret_that_the_app_does_not_own_keeps_its_keys() {
+    let live = key_secret("uid-other", &["bob"]);
+    let patches = merge_patches(AppType::SshBastion, &[], live).await;
+    assert!(patches.is_empty(), "got {patches:?}");
+}
+
+#[tokio::test]
+async fn the_operator_does_not_take_over_a_secret_that_a_user_made() {
+    let mut live = key_secret("uid-bastion", &["bob"]);
+    live["metadata"]["ownerReferences"] = json!([]);
+    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
+    let (succeeded, patches) = patches_of_key_secret(spec, live).await;
+    assert!(!succeeded, "the reconcile must report the name conflict");
+    assert!(patches.is_empty(), "got {patches:?}");
+}
+
+#[tokio::test]
+async fn a_current_secret_gets_no_second_patch() {
+    let live = key_secret("uid-bastion", &["alice"]);
+    let patches = merge_patches(AppType::SshBastion, &[("alice", KEY)], live).await;
+    assert!(patches.is_empty(), "got {patches:?}");
+}
+
+/// The labels count only when no object owns the Secret.
+#[tokio::test]
+async fn a_labeled_secret_of_another_owner_is_not_taken_over() {
+    let mut live = key_secret("uid-other", &["bob"]);
+    live["metadata"]["labels"] = json!({
+        "app.kubernetes.io/managed-by": "servarr-operator",
+        "app.kubernetes.io/instance": "bastion"
+    });
+    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
+    let (succeeded, patches) = patches_of_key_secret(spec, live).await;
+    assert!(!succeeded, "the reconcile must report the name conflict");
+    assert!(patches.is_empty(), "got {patches:?}");
+}
+
+/// The status that a reconcile writes for an app whose Secret it refuses.
+async fn refused_status(
+    app: ServarrApp,
+    secrets: &[(&str, serde_json::Value)],
+) -> serde_json::Value {
+    let mock_server = MockServer::start().await;
+    let ctx = test_context(mock_client(&mock_server.uri()).await);
+    let name = app.metadata.name.clone().unwrap_or_default();
+    mount_common_mocks(&mock_server, &name, "test", "app").await;
+    for (secret, body) in secrets {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/namespaces/test/secrets/{secret}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+            .mount(&mock_server)
+            .await;
+    }
+
+    let result = servarr_operator::controller::reconcile(Arc::new(app), ctx).await;
+    let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("does not own it"), "got {error:?}");
+
+    mock_server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.url
+                .path()
+                .ends_with(&format!("/servarrapps/{name}/status"))
+        })
+        .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+        .map(|body| body["status"].clone())
+        .next_back()
+        .expect("a status write")
+}
+
+fn condition<'a>(status: &'a serde_json::Value, kind: &str) -> &'a serde_json::Value {
+    status["conditions"]
+        .as_array()
+        .and_then(|all| all.iter().find(|c| c["conditionType"] == kind))
+        .unwrap_or_else(|| panic!("no {kind} condition in {status}"))
+}
+
+fn test_app(name: &str, spec: ServarrAppSpec) -> ServarrApp {
+    let mut app = ServarrApp::new(name, spec);
+    app.metadata.namespace = Some("test".into());
+    app.metadata.uid = Some(format!("uid-{name}"));
+    app.metadata.resource_version = Some("1".into());
+    app.metadata.generation = Some(2);
+    app
+}
+
+/// A bastion that was Ready at generation 1, and a hand-made key Secret.
+fn ready_bastion_with_a_foreign_secret() -> (ServarrApp, serde_json::Value) {
+    let spec = key_app(AppType::SshBastion, &[("alice", KEY)]);
+    let mut app = test_app("bastion", spec);
+    let mut prior = servarr_crds::ServarrAppStatus {
+        ready: true,
+        observed_generation: 1,
+        ..Default::default()
+    };
+    prior.set_condition(servarr_crds::Condition::ok(
+        "Ready",
+        "DeploymentReady",
+        servarr_api::TenantSafeMessage::new("1 replica(s) ready"),
+        "then",
+    ));
+    app.status = Some(prior);
+    let mut live = key_secret("uid-bastion", &["bob"]);
+    live["metadata"]["ownerReferences"] = json!([]);
+    (app, live)
+}
+
+/// The reconcile stops before the usual status write, so the refusal writes its own.
+#[tokio::test]
+async fn a_refused_secret_is_named_by_a_status_condition() {
+    let (app, live) = ready_bastion_with_a_foreign_secret();
+    let status = refused_status(app, &[("bastion-authorized-keys", live)]).await;
+    let refusal = condition(&status, "SecretsOwned");
+    assert_eq!(refusal["status"], "False");
+    assert_eq!(refusal["reason"], "SecretNotOwned");
+    let message = refusal["message"].as_str().unwrap_or_default();
+    assert!(message.contains("bastion-authorized-keys"), "got {message}");
+}
+
+/// The refused spec was not applied, so it is not observed and the app is not Ready.
+#[tokio::test]
+async fn a_refused_spec_is_not_reported_as_applied() {
+    let (app, live) = ready_bastion_with_a_foreign_secret();
+    let status = refused_status(app, &[("bastion-authorized-keys", live)]).await;
+    assert_eq!(status["observedGeneration"], 1);
+    assert_eq!(status["ready"], false);
+    assert_eq!(condition(&status, "Ready")["status"], "False");
+}
+
+#[tokio::test]
+async fn a_refused_rpc_password_secret_is_named_too() {
+    use servarr_crds::AdminCredentialsSpec;
+
+    let spec = ServarrAppSpec {
+        app: AppType::Transmission,
+        admin_credentials: Some(AdminCredentialsSpec {
+            secret_name: "admin".into(),
+        }),
+        ..Default::default()
+    };
+    let admin = json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "admin", "namespace": "test"},
+        "data": {"username": "YWRtaW4=", "password": "aHVudGVyMg=="}
+    });
+    let mut foreign = key_secret("uid-other", &["password"]);
+    foreign["metadata"]["name"] = json!("tx-rpc-password");
+    let secrets = [("admin", admin), ("tx-rpc-password", foreign)];
+    let status = refused_status(test_app("tx", spec), &secrets).await;
+    let message = condition(&status, "SecretsOwned")["message"].clone();
+    assert!(
+        message
+            .as_str()
+            .is_some_and(|m| m.contains("tx-rpc-password")),
+        "got {message}"
+    );
 }

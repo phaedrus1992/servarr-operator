@@ -808,6 +808,13 @@ For file access, use a [`FileServer`](#variant-fileserver).
 A stored user with another mode gets no account, and the `SshUsersSkipped` condition names the user.
 See [Upgrading to 2.0](upgrade-2.0.md).
 
+The operator keeps the public keys in the Secret `<name>-authorized-keys`.
+When you remove a user, the operator removes their key from that Secret, for a `SshBastion` and a `FileServer`.
+The operator does not change a Secret of that name that a person made or that another object owns.
+When a user that gets an account has a public key, the reconcile stops at that Secret.
+The app is then not `Ready`, and the status condition `SecretsOwned` is `False` and names the Secret.
+The same condition names a `<name>-rpc-password` Secret that the app does not own.
+
 ```yaml
 spec:
   app: SshBastion

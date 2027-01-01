@@ -85,6 +85,8 @@ pub mod condition_types {
     /// Config-claim storage resolution for apps with an embedded database (#820).
     /// True = every protected config claim has a resolved StorageClass.
     pub const CONFIG_STORAGE_READY: &str = "ConfigStorageReady";
+    /// False = the reconcile stopped at a Secret that the app does not own.
+    pub const SECRETS_OWNED: &str = "SecretsOwned";
     pub const PROGRESSING: &str = "Progressing";
     pub const DEGRADED: &str = "Degraded";
     /// True = the SSH bastion gave no account to a listed user.

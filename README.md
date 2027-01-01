@@ -62,6 +62,9 @@ Deploy a full media stack with shared defaults and tiered rollout. Apps are
 brought up in dependency order: media servers first, then download clients,
 then media managers, then ancillary services.
 
+When you remove an app from `spec.apps`, the operator deletes the `ServarrApp` that the stack made for it.
+It leaves alone a `ServarrApp` that the stack does not own, even one with the label `servarr.dev/stack`.
+
 ```yaml
 apiVersion: servarr.dev/v1alpha1
 kind: MediaStack

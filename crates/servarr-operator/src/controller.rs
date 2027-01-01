@@ -29,11 +29,13 @@ use crate::metrics::{
 };
 
 mod advisories;
+mod authorized_keys;
 mod children;
 mod finalizers;
 mod pass;
 use pass::Pass;
 mod events;
+mod refusal;
 mod report;
 mod workload;
 #[cfg(test)]
@@ -323,7 +325,10 @@ pub async fn reconcile(app: Arc<ServarrApp>, ctx: Arc<Context>) -> Result<Action
         return Ok(action);
     }
     let restore = restore_requested(&pass).await;
-    children::apply_prerequisites(&pass).await?;
+    if let Err(error) = children::apply_prerequisites(&pass).await {
+        refusal::report(&pass, &error).await;
+        return Err(error);
+    }
     let deployment = servarr_resources::deployment::build(&app, &ctx.image_overrides)
         .map_err(Error::AppDefaults)?;
     advisories::publish(&pass).await;

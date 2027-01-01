@@ -19,13 +19,13 @@ use crate::common;
 use crate::seerr_migration;
 
 mod entry_patch;
-use entry_patch::ENTRY_PATCH_SCRIPT;
+mod ssh_init;
 
 mod probe;
 use probe::{build_probe, build_startup_probe, maybe_override_probes_for_auth};
 
 mod security;
-use security::{build_security_contexts, shell_to_apk_package};
+use security::build_security_contexts;
 
 /// Compute a SHA-256 checksum of any config data that should trigger a pod restart.
 pub fn config_checksum(app: &ServarrApp) -> Option<String> {
@@ -151,9 +151,14 @@ pub fn build(
     let k8s_resources = pod::resources(app, resources);
 
     let mut init_containers = build_init_containers(app, &image, &container_security, uid, gid);
-    if matches!(app.spec.app, AppType::SshBastion) {
-        build_ssh_bastion_init_containers(&mut init_containers, app, &image, &container_security);
-    }
+    ssh_init::push_host_key_step(
+        &mut init_containers,
+        app,
+        &persistence,
+        &image,
+        &container_security,
+    );
+    ssh_init::push_bastion_steps(&mut init_containers, app, &image, &container_security);
 
     config_mount::follow(
         &app.name_any(),
@@ -937,152 +942,4 @@ fn build_init_containers(
     }
 
     init
-}
-
-/// Build SSH bastion init containers for host key generation and entry.sh patching.
-fn build_ssh_bastion_init_containers(
-    init: &mut Vec<Container>,
-    app: &ServarrApp,
-    image: &str,
-    security_context: &SecurityContext,
-) {
-    let ssh_config = match app.spec.app_config {
-        Some(AppConfig::SshBastion(ref sc)) => sc,
-        _ => return,
-    };
-
-    // Host key generation init container
-    let keygen_script = r#"#!/bin/sh
-set -e
-KEY_DIR="/etc/ssh/keys"
-mkdir -p "$KEY_DIR"
-# Generate host keys if they don't exist
-for type in rsa ecdsa ed25519; do
-  key_file="$KEY_DIR/ssh_host_${type}_key"
-  if [ ! -f "$key_file" ]; then
-    echo "Generating $type host key..."
-    ssh-keygen -t "$type" -f "$key_file" -N "" -q
-  fi
-done
-echo "Host keys ready."
-"#;
-
-    init.push(Container {
-        name: "generate-host-keys".into(),
-        image: Some(image.to_string()),
-        command: Some(vec!["/bin/sh".into(), "-c".into(), keygen_script.into()]),
-        security_context: Some(security_context.clone()),
-        volume_mounts: Some(vec![VolumeMount {
-            name: "host-keys".into(),
-            mount_path: "/etc/ssh/keys".into(),
-            ..Default::default()
-        }]),
-        ..Default::default()
-    });
-
-    if ssh_config.users.iter().any(|u| !u.public_keys.is_empty()) {
-        // Copy authorized_keys from Secret staging path to emptyDir with proper permissions.
-        // sshd StrictModes requires non-world-writable directory; 700 satisfies it.
-        let copy_keys_script = r#"#!/bin/sh
-set -e
-mkdir -p /etc/authorized_keys
-for f in /etc/authorized_keys.src/*; do cp "$f" /etc/authorized_keys/; done
-chmod 700 /etc/authorized_keys
-chmod 644 /etc/authorized_keys/*
-chown -R root:root /etc/authorized_keys
-echo "Authorized keys copied and permissions set."
-"#;
-
-        init.push(Container {
-            name: "copy-authorized-keys".into(),
-            image: Some(image.to_string()),
-            command: Some(vec!["/bin/sh".into(), "-c".into(), copy_keys_script.into()]),
-            security_context: Some(security_context.clone()),
-            volume_mounts: Some(vec![
-                VolumeMount {
-                    name: "authorized-keys-src".into(),
-                    mount_path: "/etc/authorized_keys.src".into(),
-                    read_only: Some(true),
-                    ..Default::default()
-                },
-                VolumeMount {
-                    name: "authorized-keys".into(),
-                    mount_path: "/etc/authorized_keys".into(),
-                    ..Default::default()
-                },
-            ]),
-            ..Default::default()
-        });
-    }
-
-    // Patch entry.sh to no longer skip chown/chmod on authorized_keys
-    // (they're now in a writable emptyDir with proper permissions from copy-authorized-keys)
-    let mut patch_script = String::from(ENTRY_PATCH_SCRIPT);
-
-    // Collect any non-default shells requested by users and install their packages.
-    let shell_packages: Vec<&str> = ssh_config
-        .users
-        .iter()
-        .filter_map(|u| shell_to_apk_package(u.shell.as_deref()))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-
-    if !shell_packages.is_empty() {
-        // The names come from shell_to_apk_package, a fixed list. No spec value reaches the shell.
-        let pkgs = shell_packages.join(" ");
-        patch_script.push_str(&format!(
-            "# Install shells requested by users\napk add --no-cache {pkgs} >/dev/null || {{ echo 'Cannot install shells {pkgs}: apk add failed. Check that the pod can reach the Alpine package mirror.' >&2; exit 1; }}\n"
-        ));
-    }
-
-    init.push(Container {
-        name: "patch-entry".into(),
-        image: Some(image.to_string()),
-        command: Some(vec!["/bin/sh".into(), "-c".into(), patch_script]),
-        security_context: Some(security_context.clone()),
-        ..Default::default()
-    });
-
-    // Set up per-user ~/.ssh directories with correct ownership and permissions.
-    // The PVCs are mounted read-write; this init container initialises them on first boot
-    // and is idempotent on subsequent restarts.
-    let shell_users = &ssh_config.users;
-    if !shell_users.is_empty() {
-        let setup_cmds: String = shell_users
-            .iter()
-            .map(|u| {
-                format!(
-                    "mkdir -p /home/{name}/.ssh\nchown 0:0 /home/{name}/.ssh\nchmod 700 /home/{name}/.ssh\nchown {uid}:{gid} /home/{name}/.ssh",
-                    name = u.name,
-                    uid = u.uid,
-                    gid = u.gid,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // The pod has no FOWNER, so the mode changes only while root owns the folder, and
-        // a restart finds a folder that the user owns.
-        let setup_script =
-            format!("#!/bin/sh\nset -e\n{setup_cmds}\necho 'SSH home dirs ready.'\n");
-
-        let setup_mounts: Vec<VolumeMount> = shell_users
-            .iter()
-            .map(|u| VolumeMount {
-                name: format!("ssh-home-{}", u.name),
-                mount_path: format!("/home/{}/.ssh", u.name),
-                ..Default::default()
-            })
-            .collect();
-
-        init.push(Container {
-            name: "setup-ssh-home".into(),
-            image: Some(image.to_string()),
-            command: Some(vec!["/bin/sh".into(), "-c".into(), setup_script]),
-            security_context: Some(security_context.clone()),
-            volume_mounts: Some(setup_mounts),
-            ..Default::default()
-        });
-    }
 }
