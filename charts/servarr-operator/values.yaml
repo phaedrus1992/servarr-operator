@@ -98,10 +98,10 @@ defaultImages:
     tag: "2.7.0"
   sabnzbd:
     repository: linuxserver/sabnzbd
-    tag: "5.1.2"
+    tag: "5.2.0"
   transmission:
     repository: linuxserver/transmission
-    tag: "4.1.3"
+    tag: "4.1.4"
   tautulli:
     repository: linuxserver/tautulli
     tag: "2.19.1"
@@ -110,25 +110,25 @@ defaultImages:
     tag: "v3.5.2"
   maintainerr:
     repository: ghcr.io/maintainerr/maintainerr
-    tag: "3.34.0"
+    tag: "3.36.0"
   jackett:
     repository: linuxserver/jackett
-    tag: "0.25.112"
+    tag: "0.25.282"
   bazarr:
     repository: linuxserver/bazarr
-    tag: "1.6.1"
+    tag: "1.6.2"
   subgen:
     repository: mccloud/subgen
-    tag: "2026.12.5"
+    tag: "2026.12.19"
   unpackerr:
     repository: ghcr.io/unpackerr/unpackerr
     tag: "0.16.1"
   cleanuparr:
     repository: ghcr.io/cleanuparr/cleanuparr
-    tag: "2.11.3"
+    tag: "2.11.5"
   houndarr:
     repository: ghcr.io/av1155/houndarr
-    tag: "v1.14.0"
+    tag: "v1.15.0"
   jellyfin:
     repository: linuxserver/jellyfin
     tag: "10.11.11"
