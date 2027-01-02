@@ -42,14 +42,14 @@ downloads = false
 
 [sabnzbd]
 repository = "linuxserver/sabnzbd"
-tag = "5.1.2"
+tag = "5.2.0"
 port = 8080
 security = "linuxserver"
 downloads = true
 
 [transmission]
 repository = "linuxserver/transmission"
-tag = "4.1.3"
+tag = "4.1.4"
 port = 9091
 security = "linuxserver"
 downloads = true
@@ -72,14 +72,14 @@ probe_path = "/api/v1/settings/public"
 
 [maintainerr]
 repository = "ghcr.io/maintainerr/maintainerr"
-tag = "3.34.0"
+tag = "3.36.0"
 port = 6246
 security = "nonroot"
 downloads = false
 
 [jackett]
 repository = "linuxserver/jackett"
-tag = "0.25.112"
+tag = "0.25.282"
 port = 9117
 security = "linuxserver"
 downloads = false
@@ -87,7 +87,7 @@ probe_path = "/health"
 
 [bazarr]
 repository = "linuxserver/bazarr"
-tag = "1.6.1"
+tag = "1.6.2"
 port = 6767
 security = "linuxserver"
 downloads = false
@@ -95,7 +95,7 @@ probe_path = "/api/system/ping"
 
 [subgen]
 repository = "mccloud/subgen"
-tag = "2026.12.5"
+tag = "2026.12.19"
 port = 9000
 security = "nonroot"
 downloads = false
@@ -110,14 +110,14 @@ downloads = true
 
 [cleanuparr]
 repository = "ghcr.io/cleanuparr/cleanuparr"
-tag = "2.11.3"
+tag = "2.11.5"
 port = 11011
 security = "nonroot"
 downloads = true
 
 [houndarr]
 repository = "ghcr.io/av1155/houndarr"
-tag = "v1.14.0"
+tag = "v1.15.0"
 port = 8877
 security = "nonroot"
 downloads = false
